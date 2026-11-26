@@ -88,6 +88,11 @@ to judge.
 - If a decision needs a choice or several marks, put the options inside the
   artifact (radios, checkboxes, a comment field, a send button) instead of asking
   the same thing in prose. Do not move ordinary questions into artifacts.
+- Answers from a survey go through the pane's own channel: `dsh-artifact-draft`
+  on every change and `dsh-artifact-answer` on the send button, saved under
+  `.dsh/artifact-panes/answers/` (drafts in `drafts/`). `localStorage` is only a
+  local cache for viewing outside the pane; never collect answers from it, because
+  the artifact runs in a sandboxed iframe without its own origin.
 - UI work: before/after screenshots and what to look at. Protocols: a table of
   messages (name, direction, payload, errors).
 - Skip it for a one-line fix or anything a short table in the chat explains.
