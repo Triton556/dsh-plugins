@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MCP OAuth",
+    "description": "Подключает MCP-серверы с интерактивным входом OAuth 2.1. Агент открывает вход в браузере, токены хранятся только в macOS Keychain, а инструменты сервера появляются как mcp__<serverName>__<tool>.",
+    "detail": "docs/DETAIL.md"
+  }
+}

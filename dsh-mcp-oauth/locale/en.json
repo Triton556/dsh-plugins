@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MCP OAuth",
+    "description": "Connects MCP servers that require an interactive OAuth 2.1 sign-in. The agent starts the browser login, tokens are kept only in the macOS Keychain, and the server's tools appear as mcp__<serverName>__<tool>.",
+    "detail": "docs/DETAIL.md"
+  }
+}
