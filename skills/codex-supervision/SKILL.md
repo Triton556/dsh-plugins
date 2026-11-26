@@ -52,12 +52,17 @@ description: Надзор за работой Codex по эталону — пр
 
 Приоритет: `cli` → `app` → `handoff`.
 
-- `cli` — тред свободен или нужен новый, запуск через `subcodex` (zsh-функция
-  из `~/.raip/environment.sh`, ходит через прокси и добавляет `--no-daemon`):
-  `subcodex exec "…"`, `subcodex exec resume <id> "…"`, `subcodex exec fork`,
-  `subcodex exec review`. Из bash-инструмента — `zsh -ic 'subcodex …'` или шим
-  `~/Documents/deepseek-harness/.agent-runs/codex-subcodex-shim.zsh`. Нужен VPN:
-  без него функция отказывается запускаться.
+- `cli` — через `subcodex` (zsh-функция из `~/.raip/environment.sh`, ходит через
+  прокси и добавляет `--no-daemon`). Два режима:
+  - **интерактивный:** `subcodex` (новый тред) или `subcodex resume <id>` в PTY —
+    сообщения печатаются в TUI, живая правка и остановка работают как в
+    десктопе. Запускать в своём terminal-сеансе; нужен TTY и VPN.
+  - **неинтерактивный:** `subcodex exec "…"`, `subcodex exec resume <id> "…"`,
+    `subcodex exec fork`, `subcodex exec review` — для разовых прогонов.
+    Дописать в уже запущенный прогон нельзя: корректировка = остановить процесс
+    и `resume`/`fork`, либо ждать завершения.
+  Из bash-инструмента — `zsh -ic 'subcodex …'` или шим
+  `~/Documents/deepseek-harness/.agent-runs/codex-subcodex-shim.zsh`.
 
   Перед первым CLI-кругом — проверка живости:
   `zsh -ic 'subcodex --version'`. Ошибка про прокси или VPN — включить VPN либо
