@@ -8,7 +8,7 @@
  * `mcp__<serverName>__<tool>`. A `<serverName>_mcp_auth` tool lets the agent
  * start the sign-in, report its state, or forget it.
  *
- * Nothing here is DOA-specific: endpoint, client id, scopes, callback port and
+ * Endpoint, client id, scopes, callback port and
  * Keychain item are configuration, so the same package serves any MCP server
  * with OAuth.
  *
@@ -63,7 +63,7 @@ export function resolveConfig(input = {}) {
   }
   const serverName = input.serverName
   if (typeof serverName !== 'string' || !SERVER_NAME_PATTERN.test(serverName)) {
-    throw new TypeError(`mcp-oauth: serverName must match ${String(SERVER_NAME_PATTERN)} (got ${JSON.stringify(serverName)})`)
+    throw new TypeError(`mcp-oauth: serverName must match ${String(SERVER_NAME_PATTERN)}`)
   }
   const label = `mcp-oauth(${serverName})`
   const url = input.url
@@ -74,7 +74,8 @@ export function resolveConfig(input = {}) {
   } catch {
     throw new TypeError(`${label}: url is not a valid URL`)
   }
-  const allowInsecureHttp = input.allowInsecureHttp === true
+  if (parsedUrl.username || parsedUrl.password || parsedUrl.hash) throw new TypeError(`${label}: MCP url must omit credentials and fragment`)
+  const allowInsecureHttp = input.allowInsecureHttp === true && ['127.0.0.1', '[::1]', 'localhost'].includes(parsedUrl.hostname)
   if (parsedUrl.protocol !== 'https:' && !(allowInsecureHttp && parsedUrl.protocol === 'http:')) {
     throw new TypeError(`${label}: url must use https:`)
   }
@@ -90,7 +91,7 @@ export function resolveConfig(input = {}) {
     throw new TypeError(`${label}: callbackPort must be an integer between 1 and 65535`)
   }
   const callbackPath = input.callbackPath === undefined ? DEFAULT_CALLBACK_PATH : input.callbackPath
-  if (typeof callbackPath !== 'string' || !callbackPath.startsWith('/')) {
+  if (typeof callbackPath !== 'string' || !/^\/(?!\/)[A-Za-z0-9_./~-]*$/u.test(callbackPath) || new URL(callbackPath, 'http://localhost').pathname !== callbackPath) {
     throw new TypeError(`${label}: callbackPath must start with /`)
   }
   const keychainInput = input.keychain === undefined ? {} : input.keychain
@@ -106,9 +107,9 @@ export function resolveConfig(input = {}) {
   if (typeof keychain.account !== 'string') throw new TypeError(`${label}: keychain.account must be a string`)
   if (keychain.path !== undefined && typeof keychain.path !== 'string') throw new TypeError(`${label}: keychain.path must be a string`)
 
-  const number = (value, fallback, name, { min = 0, integer = false } = {}) => {
+  const number = (value, fallback, name, { min = 0 } = {}) => {
     if (value === undefined) return fallback
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || (integer && !Number.isInteger(value))) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || !Number.isSafeInteger(value) || value > 2_147_483_647) {
       throw new TypeError(`${label}: ${name} is invalid`)
     }
     return value
@@ -142,6 +143,8 @@ export function resolveConfig(input = {}) {
 export async function apply(ctx, rawConfig) {
   const config = resolveConfig(rawConfig)
   const label = `mcp-oauth(${config.serverName})`
+  const endpoint = new URL(config.url)
+  const displayUrl = endpoint.origin + endpoint.pathname
   const authToolName = `${config.serverName}_mcp_auth`
   const loginHint = `Вызовите ${authToolName} с action "login".`
 
@@ -191,6 +194,8 @@ export async function apply(ctx, rawConfig) {
   let connectPromise
   /** @type {Promise<string> | undefined} */
   let loginPromise
+  let loginController
+  let logoutPromise
 
   /**
    * @param {typeof state} next - new state.
@@ -198,7 +203,7 @@ export async function apply(ctx, rawConfig) {
    */
   function setState(next, error) {
     state = next
-    if (error !== undefined) lastError = error
+    lastError = error
   }
 
   /**
@@ -209,14 +214,11 @@ export async function apply(ctx, rawConfig) {
   function explain(error) {
     const classified = isMcpOAuthError(error)
       ? error
-      : new McpOAuthError(E.MCP_ERROR, error instanceof Error ? error.message : String(error), {
-        ...(error instanceof Error ? { cause: error } : {}),
-      })
+      : new McpOAuthError(E.MCP_ERROR, error instanceof Error ? error.message : 'Ошибка MCP')
     if (classified.hint !== undefined) return classified
     const options = {
       ...(classified.status === undefined ? {} : { status: classified.status }),
       ...(classified.oauthError === undefined ? {} : { oauthError: classified.oauthError }),
-      ...(classified.cause === undefined ? {} : { cause: classified.cause }),
     }
     switch (classified.code) {
       case E.UNAUTHORIZED:
@@ -230,7 +232,7 @@ export async function apply(ctx, rawConfig) {
       case E.CLIENT_REVOKED:
         return new McpOAuthError(classified.code, classified.message, {
           ...options,
-          hint: 'Обратитесь к администратору Keycloak, затем повторите вход.',
+          hint: 'Обратитесь к администратору OAuth, затем повторите вход.',
         })
       case E.PORT_BUSY:
         return new McpOAuthError(classified.code, classified.message, {
@@ -243,7 +245,7 @@ export async function apply(ctx, rawConfig) {
       case E.SERVER_UNREACHABLE:
         return new McpOAuthError(classified.code, classified.message, {
           ...options,
-          hint: 'Проверьте сеть/VPN и адрес сервера; OAuth-вход не начинался.',
+          hint: 'Проверьте сеть/VPN и адрес сервера.',
         })
       default:
         return classified
@@ -261,7 +263,6 @@ export async function apply(ctx, rawConfig) {
     return new McpOAuthError(classified.code, classified.userMessage, {
       ...(classified.status === undefined ? {} : { status: classified.status }),
       ...(classified.oauthError === undefined ? {} : { oauthError: classified.oauthError }),
-      ...(classified.cause === undefined ? {} : { cause: classified.cause }),
     })
   }
 
@@ -276,6 +277,10 @@ export async function apply(ctx, rawConfig) {
     if (typeof stored.accessToken !== 'string' || stored.accessToken.length === 0) {
       throw new McpOAuthError(E.REAUTH_REQUIRED, `${label}: сохранённый вход повреждён (нет access-токена)`)
     }
+    if (stored.resource !== config.url || stored.clientId !== config.clientId ||
+        typeof stored.issuer !== 'string' || (config.authServer && stored.issuer !== config.authServer)) {
+      throw new McpOAuthError(E.REAUTH_REQUIRED, `${label}: сохранённый вход не привязан к этой конфигурации`)
+    }
     tokens = stored
     if (typeof stored.issuer === 'string') issuer = stored.issuer
     return tokens
@@ -285,7 +290,7 @@ export async function apply(ctx, rawConfig) {
    * Discover (once) the authorization server for this MCP endpoint.
    * @returns {Promise<{issuer: string, resource: string, authorizationEndpoint: string, tokenEndpoint: string}>}
    */
-  async function getAuthorizationServer() {
+  async function getAuthorizationServer(signal = lifetime.signal) {
     if (authorizationServer !== undefined) return authorizationServer
     authorizationServer = await discoverAuthorizationServer({
       serverUrl: config.url,
@@ -293,7 +298,7 @@ export async function apply(ctx, rawConfig) {
       ...(config.resourceMetadataUrl === undefined ? {} : { resourceMetadataUrl: config.resourceMetadataUrl }),
       ...(config.authServer === undefined ? {} : { authorizationServer: config.authServer }),
       timeoutMs: Math.min(20_000, Math.max(5_000, config.startupTimeoutMs)),
-      signal: lifetime.signal,
+      signal,
     })
     return authorizationServer
   }
@@ -309,14 +314,17 @@ export async function apply(ctx, rawConfig) {
         throw new McpOAuthError(E.REAUTH_REQUIRED, `${label}: нет refresh-токена`)
       }
       const server = await getAuthorizationServer()
+      if (server.issuer !== previous.issuer) throw new McpOAuthError(E.REAUTH_REQUIRED, 'OAuth issuer изменился')
       const json = await refreshAccessToken({
+        resource: server.resource,
         tokenEndpoint: server.tokenEndpoint,
         clientId: config.clientId,
         refreshToken: previous.refreshToken,
         allowInsecureHttp: config.allowInsecureHttp,
         signal: lifetime.signal,
       })
-      const next = normalizeTokenResponse(json, { previous, issuer: server.issuer, clientId: config.clientId })
+      lifetime.signal.throwIfAborted()
+      const next = normalizeTokenResponse(json, { previous, resource: server.resource, issuer: server.issuer, clientId: config.clientId })
       await store.write(next)
       tokens = next
       issuer = server.issuer
@@ -338,16 +346,19 @@ export async function apply(ctx, rawConfig) {
 
   /**
    * Ensure the access token is valid, refreshing it inside the skew window.
-   * @param {{force?: boolean}} [options] - force a refresh after a 401.
+   * @param {{force?: boolean, rejected?: string}} [options] - force a refresh after a 401.
    * @returns {Promise<Record<string, any>>} the valid grant.
    */
   async function ensureFresh(options = {}) {
+    if (state === 'reauth_required') throw lastError ?? new McpOAuthError(E.REAUTH_REQUIRED, loginHint)
     const current = await loadTokens()
     if (current === undefined) throw new McpOAuthError(E.REAUTH_REQUIRED, `${label}: вход в MCP-сервер не выполнен`)
+    if (refreshPromise) return refreshPromise
+    if (options.rejected !== undefined && current.accessToken !== options.rejected) return current
     const expiresAt = typeof current.expiresAt === 'number' ? current.expiresAt : null
     const fresh = expiresAt !== null && expiresAt - Date.now() > config.refreshSkewMs
     if (options.force !== true && (expiresAt === null || fresh)) return current
-    refreshPromise ??= doRefresh(current).finally(() => { refreshPromise = undefined })
+    refreshPromise = doRefresh(current).finally(() => { refreshPromise = undefined })
     return refreshPromise
   }
 
@@ -370,6 +381,7 @@ export async function apply(ctx, rawConfig) {
     disposeTools()
     /** @type {Array<() => void>} */
     const disposers = []
+    const names = new Set()
     try {
       for (const tool of listed) {
         const definition = createMcpToolDefinition({
@@ -377,16 +389,17 @@ export async function apply(ctx, rawConfig) {
           tool,
           call: (rawName, args, signal) => callToolWithRetry(rawName, args, signal),
         })
+        if (names.has(definition.name)) throw new Error('duplicate public tool name')
+        names.add(definition.name)
         disposers.push(ctx.tools.register(definition))
       }
-    } catch (error) {
+    } catch {
       for (const dispose of disposers) {
         try { dispose() } catch { /* ignore rollback noise */ }
       }
       throw new McpOAuthError(
         E.TOOL_REGISTRATION_FAILED,
-        `${label}: не удалось зарегистрировать MCP-инструменты: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
+        `${label}: не удалось зарегистрировать MCP-инструменты`,
       )
     }
     toolDisposers = disposers
@@ -396,16 +409,19 @@ export async function apply(ctx, rawConfig) {
    * Connect the MCP client and publish its tools. Single-flight.
    * @returns {Promise<number>} the number of registered tools.
    */
-  function connectAndRegister() {
+  function connectAndRegister(signal = lifetime.signal) {
     connectPromise ??= (async () => {
-      await ensureFresh()
       const next = new McpHttpClient({
         url: config.url,
         getAccessToken,
+        onUnauthorized: (rejected) => ensureFresh({ force: true, rejected }),
+        signal: lifetime.signal,
         timeoutMs: config.toolCallTimeoutMs,
       })
-      await next.connect()
-      const listed = await next.listTools(lifetime.signal)
+      await next.connect(signal)
+      const listed = await next.listTools(signal)
+      signal.throwIfAborted()
+      client?.close()
       client = next
       try {
         registerTools(listed)
@@ -415,7 +431,6 @@ export async function apply(ctx, rawConfig) {
         throw error
       }
       setState('authorized')
-      lastError = undefined
       ctx.logger.info(`${label}: MCP подключён, инструментов: ${toolDisposers.length}`)
       return toolDisposers.length
     })().finally(() => { connectPromise = undefined })
@@ -431,24 +446,18 @@ export async function apply(ctx, rawConfig) {
    */
   async function callToolWithRetry(rawName, args, signal) {
     try {
+      if (state === 'reauth_required') throw lastError
+      if (logoutPromise || loginPromise) throw new McpOAuthError(E.MCP_ERROR, 'Идёт смена входа')
       if (client === undefined) await connectAndRegister()
       const active = client
       if (active === undefined) throw new McpOAuthError(E.REAUTH_REQUIRED, `${label}: MCP-клиент не подключён`)
-      try {
-        return await active.callTool(rawName, args, signal)
-      } catch (error) {
-        const classified = explain(error)
-        if (classified.code !== E.UNAUTHORIZED) throw classified
-        ctx.logger.info(`${label}: HTTP 401 на ${rawName}; обновляю токен и повторяю запрос`)
-        await ensureFresh({ force: true })
-        try {
-          return await active.callTool(rawName, args, signal)
-        } catch (retryError) {
-          const second = explain(retryError)
-          if (second.code === E.UNAUTHORIZED) setState('reauth_required', second)
-          throw second
-        }
+      const previousRefresh = tokens?.refreshToken
+      const result = await active.callTool(rawName, args, signal)
+      const serialized = JSON.stringify(result)
+      if ([previousRefresh, tokens?.refreshToken].some(value => value && serialized.includes(value))) {
+        throw new McpOAuthError(E.MCP_ERROR, 'MCP response contains credentials')
       }
+      return result
     } catch (error) {
       const classified = explain(error)
       if ([E.REAUTH_REQUIRED, E.REFRESH_EXPIRED, E.CLIENT_REVOKED, E.UNAUTHORIZED, E.TOOL_REGISTRATION_FAILED].includes(classified.code)) {
@@ -466,10 +475,15 @@ export async function apply(ctx, rawConfig) {
    * @returns {Promise<string>} an owner-facing summary.
    */
   async function runLogin(signal) {
+    await Promise.allSettled([started, refreshPromise, connectPromise])
+    if (signal.aborted) throw new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён')
+    const priorState = state
+    const priorError = lastError
+    let grantReplaced = false
     setState('authenticating')
     ctx.logger.info(`${label}: начинаю OAuth-вход (discovery)`)
     try {
-      const server = await getAuthorizationServer()
+      const server = await getAuthorizationServer(signal)
       const pkce = createPkce()
       const expectedState = createState()
       const callback = await startLoopbackCallback({
@@ -490,39 +504,51 @@ export async function apply(ctx, rawConfig) {
           resource: server.resource,
         })
         ctx.logger.info(`${label}: открываю браузер для входа; пароль вводится только в браузере`)
-        openBrowser(authorizationUrl, { command: config.browserCommand })
-        const outcome = await callback.result
+        if (signal.aborted) throw new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён')
+        const launch = openBrowser(authorizationUrl, { command: config.browserCommand })
+        const outcome = await Promise.race([callback.result, launch.then(() => callback.result)])
         if ('error' in outcome) {
           throw new McpOAuthError(
             E.LOGIN_CANCELLED,
-            `вход отклонён: ${outcome.error}${outcome.errorDescription === undefined ? '' : ` (${outcome.errorDescription})`}`,
+            'вход отклонён',
           )
         }
         const json = await exchangeCode({
           tokenEndpoint: server.tokenEndpoint,
           clientId: config.clientId,
           code: outcome.code,
+          resource: server.resource,
           codeVerifier: pkce.verifier,
           redirectUri: callback.redirectUri,
           allowInsecureHttp: config.allowInsecureHttp,
           signal,
         })
-        const payload = normalizeTokenResponse(json, { issuer: server.issuer, clientId: config.clientId })
+        const payload = normalizeTokenResponse(json, { resource: server.resource, issuer: server.issuer, clientId: config.clientId })
+        if (signal.aborted) throw new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён')
+        client?.close()
+        client = undefined
+        await Promise.allSettled([refreshPromise, connectPromise])
+        if (signal.aborted) throw new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён')
         await store.write(payload)
+        if (signal.aborted) throw new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён')
+        grantReplaced = true
         tokens = payload
         issuer = server.issuer
-        const count = await connectAndRegister()
+        setState('authenticating')
+        const count = await connectAndRegister(signal)
         setState('authorized')
-        lastError = undefined
         ctx.logger.info(`${label}: вход выполнен, инструментов: ${count}`)
         return `Вход выполнен. OAuth issuer: ${server.issuer}. Зарегистрировано MCP-инструментов: ${count}.`
       } finally {
         callback.close()
       }
     } catch (error) {
-      const classified = explain(error)
-      if ([E.LOGIN_CANCELLED, E.LOGIN_TIMEOUT].includes(classified.code)) setState('unauthenticated', classified)
-      else if (![E.TOOL_REGISTRATION_FAILED].includes(classified.code)) setState('error', classified)
+      const classified = signal.aborted ? explain(new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён')) : explain(error)
+      if (!grantReplaced && (priorState === 'authorized' || priorState === 'reauth_required')) {
+        setState(priorState, priorState === 'reauth_required' ? priorError : classified)
+      } else if ([E.LOGIN_CANCELLED, E.LOGIN_TIMEOUT].includes(classified.code)) setState('unauthenticated', classified)
+      else if ([E.UNAUTHORIZED, E.REFRESH_EXPIRED, E.CLIENT_REVOKED, E.REAUTH_REQUIRED].includes(classified.code)) setState('reauth_required', classified)
+      else setState('error', classified)
       ctx.logger.warn(`${label}: вход не выполнен: ${classified.userMessage}`)
       throw classified
     }
@@ -534,7 +560,13 @@ export async function apply(ctx, rawConfig) {
    * @returns {Promise<string>} the attempt's summary.
    */
   function login(signal) {
-    loginPromise ??= runLogin(signal).finally(() => { loginPromise = undefined })
+    if (logoutPromise) throw new McpOAuthError(E.LOGIN_CANCELLED, 'Идёт выход')
+    if (!loginPromise) {
+      loginController = new AbortController()
+      const signals = [loginController.signal, lifetime.signal]
+      if (signal) signals.push(signal)
+      loginPromise = runLogin(AbortSignal.any(signals)).finally(() => { loginPromise = undefined })
+    }
     return loginPromise
   }
 
@@ -548,11 +580,12 @@ export async function apply(ctx, rawConfig) {
         return `${label}: Keychain недоступен: ${explain(error).userMessage}`
       }
     }
-    const expiry = typeof stored?.expiresAt === 'number'
-      ? new Date(stored.expiresAt).toISOString()
+    const expiryDate = new Date(stored?.expiresAt ?? NaN)
+    const expiry = Number.isFinite(expiryDate.getTime())
+      ? expiryDate.toISOString()
       : 'неизвестен'
     const lines = [
-      `MCP-сервер: ${config.serverName} (${config.url})`,
+      `MCP-сервер: ${config.serverName} (${displayUrl})`,
       `Состояние: ${state}`,
       `OAuth issuer: ${stored?.issuer ?? issuer ?? 'не определён'}`,
       `Access-токен действует до: ${expiry}`,
@@ -567,11 +600,20 @@ export async function apply(ctx, rawConfig) {
    * Forget the stored grant and unregister the server's tools.
    * @returns {Promise<string>} an owner-facing summary.
    */
-  async function logout() {
+  function logout() {
+    logoutPromise ??= forgetGrant().finally(() => { logoutPromise = undefined })
+    return logoutPromise
+  }
+
+  async function forgetGrant() {
+    loginController?.abort()
+    await Promise.allSettled([started, loginPromise, refreshPromise, connectPromise])
+    await store.remove()
     disposeTools()
     client?.close()
     client = undefined
-    await store.remove()
+    issuer = undefined
+    authorizationServer = undefined
     tokens = undefined
     setState('unauthenticated')
     ctx.logger.info(`${label}: вход удалён из Keychain`)
@@ -583,7 +625,7 @@ export async function apply(ctx, rawConfig) {
 
   const authTool = {
     name: authToolName,
-    description: `Управление OAuth-входом в MCP-сервер "${config.serverName}" (${config.url}). action="login" открывает браузер, сохраняет токены в macOS Keychain и регистрирует инструменты mcp__${config.serverName}__*; action="status" показывает состояние входа и срок токена; action="logout" удаляет сохранённый вход. Пароль вводится только в браузере.`,
+    description: `Управление OAuth-входом в MCP-сервер "${config.serverName}" (${displayUrl}). action="login" открывает браузер, сохраняет токены в macOS Keychain и регистрирует инструменты mcp__${config.serverName}__*; action="status" показывает состояние входа и срок токена; action="logout" удаляет сохранённый вход. Пароль вводится только в браузере.`,
     parameters: {
       type: 'object',
       properties: {
@@ -617,7 +659,7 @@ export async function apply(ctx, rawConfig) {
       } catch (error) {
         throw asToolError(explain(error))
       }
-      throw new Error(`${label}: неизвестное действие "${action}" (ожидается login, status или logout)`)
+      throw new Error(`${label}: ожидается login, status или logout`)
     },
   }
 
@@ -651,9 +693,10 @@ export async function apply(ctx, rawConfig) {
   }
 
   const started = bootstrap()
+  let timer
   const deadline = new Promise((resolve) => {
-    const timer = setTimeout(resolve, config.startupTimeoutMs)
+    timer = setTimeout(resolve, config.startupTimeoutMs)
     timer.unref?.()
   })
-  await Promise.race([started, deadline])
+  try { await Promise.race([started, deadline]) } finally { clearTimeout(timer) }
 }

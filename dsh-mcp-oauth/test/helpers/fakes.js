@@ -145,6 +145,10 @@ export async function startFakeAs() {
     if (request.method === 'POST' && url.pathname === '/token') {
       const form = new URLSearchParams(await readBody(request))
       state.tokenRequests.push(Object.fromEntries(form))
+      if (form.get('resource') !== state.mcpUrl) {
+        sendJson(response, 400, { error: 'invalid_target' })
+        return
+      }
       const grantType = form.get('grant_type')
       if (grantType === 'authorization_code') {
         const code = form.get('code')
@@ -301,6 +305,11 @@ export async function startFakeMcp(options) {
       return
     }
     const method = typeof message.method === 'string' ? message.method : ''
+    if (method !== 'initialize' && (!state.initializedSessions.has(request.headers['mcp-session-id']) ||
+        request.headers['mcp-protocol-version'] !== '2025-06-18')) {
+      sendJson(response, 400, { error: 'invalid_session' })
+      return
+    }
     if (message.id === undefined) {
       // Notification: acknowledge without a body.
       response.writeHead(202)
@@ -318,7 +327,7 @@ export async function startFakeMcp(options) {
         result: {
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'fake-doa', version: '0.0.1' },
+          serverInfo: { name: 'fake-mcp', version: '0.0.1' },
         },
       }, { 'mcp-session-id': sessionId })
       return

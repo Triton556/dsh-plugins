@@ -9,7 +9,11 @@ stay only in the macOS Keychain, and the server's tools appear as
 
 - **Standards-based discovery.** The `401` challenge's `resource_metadata`
   (RFC 9728) leads to the authorization server and its metadata (RFC 8414 or
-  OIDC). PKCE S256 and the RFC 8707 `resource` parameter are supported.
+  OIDC). The protected resource must match the configured endpoint and the
+  metadata issuer must match the discovered identifier exactly. The server
+  must advertise PKCE S256. Authorization, code exchange and refresh all carry
+  the RFC 8707 `resource` parameter. HTTP redirects on back-channel requests
+  fail closed.
 - **Agent-triggered sign-in.** The tool `<serverName>_mcp_auth`:
   `action="login"` opens the system browser, waits for the loopback callback on
   `127.0.0.1:8766/callback`, exchanges the code and registers the server's
@@ -22,10 +26,10 @@ stay only in the macOS Keychain, and the server's tools appear as
 - **Refresh before expiry.** Inside the `refreshSkewMs` window the access token
   is refreshed before a request (single-flight); an HTTP 401 triggers one
   refresh and one retry. If refresh is rejected, tools stay registered and
-  return an actionable "sign in again" error.
+  return an actionable "sign in again" error. HTTP 403 does not trigger refresh.
 - **Universal.** One plugin instance = one MCP server; endpoint, `clientId`,
   scopes, callback port and Keychain item are configuration. The same package
-  serves any OAuth-protected MCP server.
+  supports Streamable HTTP and public clients with registered loopback callbacks.
 
 ## Install
 
@@ -69,13 +73,14 @@ One row per MCP server:
         loginTimeoutMs: 120000
         startupTimeoutMs: 15000
         browserCommand: /usr/bin/open
-        # authServer: https://id.example.com/realms/example  # skip AS discovery
-        # resourceMetadataUrl: https://…/.well-known/oauth-protected-resource/…
+        # authServer: https://id.example.com  # pin the issuer for metadata discovery
+        # resourceMetadataUrl: https://mcp.example.com/.well-known/oauth-protected-resource/mcp
 ```
 
-Test-only keys (not for production): `allowInsecureHttp` for a local fake
-authorization server / MCP endpoint, and `keychain.path` for an isolated
-keychain.
+For tests, `allowInsecureHttp` permits HTTP on loopback endpoints.
+`keychain.path` selects an isolated keychain by absolute path. Stored grants
+are bound to the resource and client ID. A grant from an earlier version
+without a resource binding requires one new login.
 
 ## Sign-in tool
 
@@ -97,7 +102,7 @@ terminal, chat or logs.
 | `server_unreachable` | MCP/AS/token endpoint unreachable | check network/VPN |
 | `unauthorized` | 401 even after refresh | sign in again |
 | `refresh_expired` | `invalid_grant` on refresh | sign in again |
-| `client_revoked` | `invalid_client` / `unauthorized_client` | Keycloak administrator |
+| `client_revoked` | `invalid_client` / `unauthorized_client` | authorization server administrator |
 | `reauth_required` | no usable grant | sign in again |
 | `port_busy` | callback port taken | finish the other sign-in |
 
@@ -118,7 +123,8 @@ Keychain-backed cases are reported as skipped.
 
 - macOS only: token storage uses `/usr/bin/security`.
 - One sign-in at a time per callback port (the listener exists only during a
-  login attempt); a second simultaneous attempt reports `port_busy`.
+  login attempt). Concurrent login calls on one instance share the attempt.
+  A different listener using the same port causes `port_busy`.
 - The OAuth client must be public with PKCE and a registered loopback redirect.
 - The plugin does not manage the authorization server; revoking the client is an
   administrator action.

@@ -21,6 +21,7 @@ import {
   startPlugin,
   callAuth,
   textOf,
+  waitForFile,
 } from './helpers/harness.js'
 import { KeychainStore } from '../src/keychain.js'
 import { publicToolName } from '../src/tools.js'
@@ -36,7 +37,7 @@ const keychainTest = process.platform === 'darwin'
   : (name) => test(name, { skip: 'requires the macOS Keychain' }, () => {})
 
 const SERVICE = 'dsh-mcp-oauth-test'
-const SERVER_NAME = 'testdoa'
+const SERVER_NAME = 'sample'
 const CLIENT_ID = 'test-client'
 
 /**
@@ -114,16 +115,16 @@ keychainTest('login: discovery, PKCE exchange, keychain, tool call', async () =>
     assert.equal(env.as.state.lastAuthorize.resource, env.mcp.url, 'RFC 8707 resource is sent')
     assert.match(env.as.state.lastAuthorize.scope, /offline_access/u)
 
-    assert.ok(env.tools.has('mcp__testdoa__search_records'))
-    assert.ok(env.tools.has('mcp__testdoa__get_record_overview'))
-    assert.ok(env.tools.has('testdoa_mcp_auth'))
+    assert.ok(env.tools.has('mcp__sample__search_records'))
+    assert.ok(env.tools.has('mcp__sample__get_record_overview'))
+    assert.ok(env.tools.has('sample_mcp_auth'))
 
     const grant = await env.store.read()
     assert.equal(grant.accessToken, 'at-1')
     assert.equal(grant.refreshToken, 'rt-1')
     assert.equal(grant.issuer, env.as.base)
 
-    const value = await env.tools.get('mcp__testdoa__search_records')
+    const value = await env.tools.get('mcp__sample__search_records')
       .execute({ query: 'REC-10001' }, { signal: new AbortController().signal })
     assert.match(textOf(value), /REC-10001/u)
     assert.equal(env.mcp.state.calls.at(-1).token, 'at-1')
@@ -148,6 +149,7 @@ keychainTest('refresh happens before expiry at startup', async () => {
       {
         v: 1,
         issuer: env.as.base,
+        resource: env.mcp.url,
         clientId: CLIENT_ID,
         accessToken: 'at-1',
         refreshToken: 'rt-1',
@@ -158,10 +160,10 @@ keychainTest('refresh happens before expiry at startup', async () => {
     const restarted = await startPlugin(env.config)
     try {
       assert.equal(env.as.state.refreshCount, 1, 'refresh must run before the first call')
-      assert.ok(restarted.tools.has('mcp__testdoa__search_records'))
+      assert.ok(restarted.tools.has('mcp__sample__search_records'))
       const grant = await env.store.read()
       assert.equal(grant.accessToken, 'at-2')
-      const value = await restarted.tools.get('mcp__testdoa__search_records')
+      const value = await restarted.tools.get('mcp__sample__search_records')
         .execute({ query: 'REC-10001' }, { signal: new AbortController().signal })
       assert.match(textOf(value), /REC-10001/u)
       assert.equal(env.mcp.state.calls.at(-1).token, 'at-2')
@@ -178,7 +180,7 @@ keychainTest('a 401 triggers one refresh and one retry', async () => {
   try {
     await completeLogin({ tools: env.tools, serverName: SERVER_NAME, urlFile: env.urlFile })
     env.mcp.state.forceUnauthorizedOnce = true
-    const value = await env.tools.get('mcp__testdoa__search_records')
+    const value = await env.tools.get('mcp__sample__search_records')
       .execute({ query: 'REC-10001' }, { signal: new AbortController().signal })
     assert.match(textOf(value), /REC-10001/u)
     assert.equal(env.as.state.refreshCount, 1)
@@ -196,7 +198,7 @@ keychainTest('rejected refresh reports refresh_expired and keeps tools actionabl
     env.as.state.refreshMode = 'invalid_grant'
     env.mcp.state.forceUnauthorizedOnce = true
     await assert.rejects(
-      env.tools.get('mcp__testdoa__search_records')
+      env.tools.get('mcp__sample__search_records')
         .execute({ query: 'REC-10001' }, { signal: new AbortController().signal }),
       (error) => {
         assert.equal(error.code, 'refresh_expired')
@@ -204,10 +206,13 @@ keychainTest('rejected refresh reports refresh_expired and keeps tools actionabl
         return true
       },
     )
-    assert.ok(env.tools.has('mcp__testdoa__search_records'), 'tools stay registered')
+    assert.ok(env.tools.has('mcp__sample__search_records'), 'tools stay registered')
     const status = textOf(await callAuth(env.tools, SERVER_NAME, 'status'))
     assert.match(status, /reauth_required/u)
     assert.match(status, /повторный вход/u)
+    const attempts = env.as.state.refreshCount
+    await assert.rejects(env.tools.get('mcp__sample__search_records').execute({}), { code: 'refresh_expired' })
+    assert.equal(env.as.state.refreshCount, attempts)
     // The stored refresh token is not destroyed silently.
     const grant = await env.store.read()
     assert.equal(grant.refreshToken, 'rt-1')
@@ -223,7 +228,7 @@ keychainTest('rejected client reports client_revoked', async () => {
     env.as.state.refreshMode = 'invalid_client'
     env.mcp.state.forceUnauthorizedOnce = true
     await assert.rejects(
-      env.tools.get('mcp__testdoa__search_records')
+      env.tools.get('mcp__sample__search_records')
         .execute({ query: 'REC-10001' }, { signal: new AbortController().signal }),
       (error) => {
         assert.equal(error.code, 'client_revoked')
@@ -243,6 +248,7 @@ keychainTest('startup with a rejected refresh reports reauth_required', async ()
       {
         v: 1,
         issuer: env.as.base,
+        resource: env.mcp.url,
         clientId: CLIENT_ID,
         accessToken: 'at-1',
         refreshToken: 'rt-revoked',
@@ -267,7 +273,7 @@ keychainTest('startup with a rejected refresh reports reauth_required', async ()
 keychainTest('unreachable MCP server is reported without touching the keychain', async () => {
   const env = await setup({ withMcp: false })
   try {
-    assert.ok(env.tools.has('testdoa_mcp_auth'))
+    assert.ok(env.tools.has('sample_mcp_auth'))
     assert.equal(env.tools.size, 1, 'no MCP tools without a sign-in')
     await assert.rejects(
       callAuth(env.tools, SERVER_NAME, 'login'),
@@ -329,8 +335,8 @@ keychainTest('SSE replies are parsed', async () => {
   const env = await setup({ sse: true })
   try {
     await completeLogin({ tools: env.tools, serverName: SERVER_NAME, urlFile: env.urlFile })
-    assert.ok(env.tools.has('mcp__testdoa__search_records'))
-    const value = await env.tools.get('mcp__testdoa__search_records')
+    assert.ok(env.tools.has('mcp__sample__search_records'))
+    const value = await env.tools.get('mcp__sample__search_records')
       .execute({ query: 'REC-10001' }, { signal: new AbortController().signal })
     assert.match(textOf(value), /REC-10001/u)
   } finally {
@@ -344,8 +350,8 @@ keychainTest('logout forgets the grant and removes the MCP tools', async () => {
     await completeLogin({ tools: env.tools, serverName: SERVER_NAME, urlFile: env.urlFile })
     const text = textOf(await callAuth(env.tools, SERVER_NAME, 'logout'))
     assert.match(text, /Вход удалён/u)
-    assert.equal(env.tools.has('mcp__testdoa__search_records'), false)
-    assert.ok(env.tools.has('testdoa_mcp_auth'))
+    assert.equal(env.tools.has('mcp__sample__search_records'), false)
+    assert.ok(env.tools.has('sample_mcp_auth'))
     assert.equal(await env.store.read(), undefined)
     const status = textOf(await callAuth(env.tools, SERVER_NAME, 'status'))
     assert.match(status, /unauthenticated/u)
@@ -359,14 +365,14 @@ keychainTest('status before login lists no secrets and points at the login actio
   try {
     const status = textOf(await callAuth(env.tools, SERVER_NAME, 'status'))
     assert.match(status, /unauthenticated|reauth_required/u)
-    assert.match(status, /testdoa_mcp_auth/u)
+    assert.match(status, /sample_mcp_auth/u)
     assert.ok(!/at-\d|rt-\d/u.test(status))
   } finally {
     await env.close()
   }
 })
 
-keychainTest('loopback callback rejects a wrong state and still accepts the right one', async () => {
+test('loopback callback rejects a wrong state and still accepts the right one', async () => {
   const port = await freePort()
   const callback = await startLoopbackCallback({ port, expectedState: 'expected' })
   try {
@@ -380,7 +386,7 @@ keychainTest('loopback callback rejects a wrong state and still accepts the righ
   }
 })
 
-keychainTest('public tool names follow the mcp-client contract', () => {
+test('public tool names follow the mcp-client contract', () => {
   assert.equal(publicToolName('example', 'search_records'), 'mcp__example__search_records')
   assert.equal(publicToolName('example2', 'search_rows'), 'mcp__example2__search_rows')
   const long = publicToolName('example', 'x'.repeat(80))
@@ -391,13 +397,13 @@ keychainTest('public tool names follow the mcp-client contract', () => {
   assert.match(invalid, /^[A-Za-z0-9_-]+$/u)
 })
 
-keychainTest('config validation rejects unsafe values', () => {
+test('config validation rejects unsafe values', () => {
   assert.throws(() => resolveConfig({ url: 'https://x/mcp', clientId: 'c' }), /serverName/u)
   assert.throws(() => resolveConfig({ serverName: 'bad name', url: 'https://x/mcp', clientId: 'c' }), /serverName/u)
-  assert.throws(() => resolveConfig({ serverName: 'doa', url: 'http://x/mcp', clientId: 'c' }), /https/u)
-  assert.throws(() => resolveConfig({ serverName: 'doa', url: 'https://x/mcp' }), /clientId/u)
+  assert.throws(() => resolveConfig({ serverName: 'sample', url: 'http://x/mcp', clientId: 'c' }), /https/u)
+  assert.throws(() => resolveConfig({ serverName: 'sample', url: 'https://x/mcp' }), /clientId/u)
   const config = resolveConfig({
-    serverName: 'doa',
+    serverName: 'sample',
     url: 'https://x/mcp',
     clientId: 'sample-public-client',
     keychain: { service: 'svc', account: 'acct' },
@@ -405,4 +411,73 @@ keychainTest('config validation rejects unsafe values', () => {
   assert.equal(config.callbackPort, 8766)
   assert.deepEqual(config.scopes, ['openid', 'offline_access'])
   assert.equal(config.keychain.service, 'svc')
+})
+
+keychainTest('parallel logins share the browser flow and concurrent 401s share rotation', async () => {
+  const env = await setup()
+  try {
+    const options = { tools: env.tools, serverName: SERVER_NAME, urlFile: env.urlFile }
+    const [first, second] = await Promise.all([completeLogin(options), callAuth(env.tools, SERVER_NAME, 'login')])
+    assert.equal(first.text, textOf(second))
+    assert.equal(env.as.state.codeSeq, 1)
+    env.as.state.validTokens.clear()
+    const tool = env.tools.get('mcp__sample__search_records')
+    await Promise.all(Array.from({ length: 6 }, () => tool.execute({ query: 'fixture' })))
+    assert.equal(env.as.state.refreshCount, 1)
+    assert.equal(env.mcp.state.calls.length, 6)
+  } finally { await env.close() }
+})
+
+keychainTest('initialize recovers a rejected bearer once while restoring the grant', async () => {
+  const env = await setup()
+  try {
+    await completeLogin({ tools: env.tools, serverName: SERVER_NAME, urlFile: env.urlFile })
+    env.plugin.disposeAll()
+    env.as.state.validTokens.clear()
+    const plugin = await startPlugin(env.config)
+    try {
+      assert.equal(env.as.state.refreshCount, 1)
+      assert.ok(plugin.tools.has('mcp__sample__search_records'))
+    } finally { plugin.disposeAll() }
+  } finally { await env.close() }
+})
+
+keychainTest('logout cancels a login waiting for the browser and leaves no grant', async () => {
+  const env = await setup()
+  try {
+    const cancelled = assert.rejects(callAuth(env.tools, SERVER_NAME, 'login'), { code: 'login_cancelled' })
+    await waitForFile(env.urlFile)
+    await callAuth(env.tools, SERVER_NAME, 'logout')
+    await cancelled
+    assert.equal(await env.store.read(), undefined)
+    assert.match(textOf(await callAuth(env.tools, SERVER_NAME, 'status')), /unauthenticated/u)
+    assert.equal(env.tools.size, 1)
+  } finally { await env.close() }
+})
+
+keychainTest('legacy or misbound grants require login before any authenticated request', async () => {
+  const env = await setup()
+  try {
+    for (const fields of [{}, { resource: env.as.base }, { resource: env.mcp.url, clientId: 'old-client' }]) {
+      await env.store.write({ accessToken: 'fixture', issuer: env.as.base, clientId: CLIENT_ID, ...fields })
+      const plugin = await startPlugin(env.config)
+      try {
+        assert.match(textOf(await callAuth(plugin.tools, SERVER_NAME, 'status')), /reauth_required/u)
+        assert.equal(env.as.state.refreshCount, 0)
+        assert.equal(env.mcp.state.sessionCounter, 0)
+      } finally { plugin.disposeAll() }
+    }
+  } finally { await env.close() }
+})
+
+keychainTest('public name collisions roll back the complete registration', async () => {
+  const env = await setup()
+  try {
+    env.mcp.tools[0].name = 'name/changed'
+    env.mcp.tools[1].name = publicToolName(SERVER_NAME, env.mcp.tools[0].name).slice(`mcp__${SERVER_NAME}__`.length)
+    await assert.rejects(completeLogin({ tools: env.tools, serverName: SERVER_NAME, urlFile: env.urlFile }),
+      { code: 'tool_registration_failed' })
+    assert.equal(env.tools.size, 1)
+    assert.match(textOf(await callAuth(env.tools, SERVER_NAME, 'status')), /Состояние: error/u)
+  } finally { await env.close() }
 })

@@ -8,6 +8,7 @@ and the server's tools appear as `mcp__<serverName>__<tool>`.
 
 - **Discovery.** Reads the MCP server's `401` challenge, its protected-resource
   metadata (RFC 9728) and the authorization server metadata (RFC 8414 or OIDC).
+  The resource and issuer are checked before code exchange or refresh.
 - **Sign-in on request.** The `<serverName>_mcp_auth` tool runs `login`, reports
   `status`, or forgets the grant with `logout`. The password is typed only in
   the browser.
@@ -15,7 +16,8 @@ and the server's tools appear as `mcp__<serverName>__<tool>`.
   `security -i` on stdin (never argv). Configuration and logs carry item names,
   URLs and error codes only.
 - **Refresh before expiry.** The access token is refreshed inside a configurable
-  window before a request, and once more after an HTTP 401 with a single retry.
+  window before a request. HTTP 401 triggers one retry with a fresh token.
+  HTTP 403 is reported directly.
 - **Clear failure states.** A rejected refresh keeps the tools registered and
   returns "sign in again" instead of failing silently; unreachable server,
   expired refresh and revoked client have distinct codes.
@@ -48,6 +50,6 @@ activation the agent can call `example_mcp_auth {action:"login"}`.
 - macOS only: the Keychain is reached through `/usr/bin/security`.
 - The OAuth client must be public (PKCE, no secret) and must register
   `http://127.0.0.1:<callbackPort>/callback`.
-- One sign-in at a time per callback port; a concurrent attempt reports
-  `port_busy`.
+- Concurrent login calls on one instance share the sign-in. A separate
+  listener on the callback port causes `port_busy`.
 - Revoking the client is an administrator action in the authorization server.
