@@ -12,6 +12,9 @@
 !/dsh-mcp-oauth/
 !/dsh-browser-bridge/
 !/tools/
+!/skills/
+/skills/*
+!/skills/codex-supervision/
 
 # tools/ carries a lot of scratch; publish the packaged helper and health scripts
 /tools/*

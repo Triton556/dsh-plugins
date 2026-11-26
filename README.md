@@ -13,6 +13,7 @@ engines and verification suites.
 | [`artifact-panes`](artifact-panes/) | Artifact panel for the chat: tabs with HTML artifacts plus a draggable divider (blue when widening, red when narrowing) that snaps on release and commits the width outside the gesture |
 | [`dsh-mcp-oauth`](dsh-mcp-oauth/) | Interactive OAuth 2.1 (PKCE) sign-in for MCP servers: the agent starts the browser login, tokens live only in the macOS Keychain, tools appear as `mcp__<serverName>__<tool>` |
 | `dsh-claude-style` | Skin: typography, spacing and the mascot/ring indicators that make the desktop app read like a Claude-style workspace |
+| [`skills/`](skills/codex-supervision/) | DSH skills for the desktop profile: `codex-supervision` supervises Codex work — checks the session, diff, tests, video and screenshots, sends corrections, keeps a readable report |
 | [`docs/`](docs/) | Research notes, plan and stories for the GUI performance work, crash reports collected from the machine |
 | [`tools/`](tools/) | Standalone helpers: `asar.mjs` (inspect any Electron `app.asar`), PowerShell computer-use engine, health/crash collectors |
 
