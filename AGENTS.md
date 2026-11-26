@@ -13,6 +13,8 @@ second, code third, and report every step.
 | `dsh-browser-bridge/` | Browser automation over an MV3 extension plus a native messaging host: accessibility snapshots and trusted input in an already running browser, with no debug port. |
 | `dsh-mcp-oauth/` | OAuth 2.1 (PKCE) bridge for MCP servers: agent-triggered browser sign-in, tokens only in the macOS Keychain, tools as `mcp__<serverName>__<tool>`. |
 | `docs/`, `artifacts/`, `tools/` | Reference docs, sample artifacts, helper scripts. |
+| `skills/` | Local DSH skills, installed by copying a skill directory into `~/.dsh/skills`. Currently `codex-supervision`. |
+
 
 ## Report everything, ask whenever the answer changes the work
 
