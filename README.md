@@ -11,6 +11,7 @@ engines and verification suites.
 | [`dsh-computer-use`](dsh-computer-use/) | First-class tools for driving the desktop: windows, occlusion-proof screenshots, click/drag/type/hotkeys/scroll, focus, Chrome tabs, waits, clipboard, window control, silent launches, frame/video recording, OCR and UI Automation |
 | [`dsh-browser-bridge`](dsh-browser-bridge/) | Browser automation over an MV3 extension and a native messaging host: accessibility snapshots and trusted input in an already running browser, without a debug port or a browser restart |
 | [`artifact-panes`](artifact-panes/) | Artifact panel for the chat: tabs with HTML artifacts plus a draggable divider (blue when widening, red when narrowing) that snaps on release and commits the width outside the gesture |
+| [`dsh-mcp-oauth`](dsh-mcp-oauth/) | Interactive OAuth 2.1 (PKCE) sign-in for MCP servers: the agent starts the browser login, tokens live only in the macOS Keychain, tools appear as `mcp__<serverName>__<tool>` |
 | `dsh-claude-style` | Skin: typography, spacing and the mascot/ring indicators that make the desktop app read like a Claude-style workspace |
 | [`docs/`](docs/) | Research notes, plan and stories for the GUI performance work, crash reports collected from the machine |
 | [`tools/`](tools/) | Standalone helpers: `asar.mjs` (inspect any Electron `app.asar`), PowerShell computer-use engine, health/crash collectors |
@@ -94,12 +95,27 @@ Design notes worth knowing:
 - the effect layer is a narrow column that travels with the divider — a blue guide
   when widening, red when narrowing.
 
+## `dsh-mcp-oauth` in detail
+
+- the `401` challenge drives RFC 9728 discovery and then RFC 8414/OIDC metadata;
+  PKCE S256 and the RFC 8707 `resource` parameter are sent on every sign-in;
+- the `<serverName>_mcp_auth` tool runs `login`, reports `status`, or forgets the
+  grant with `logout`; the password is typed only in the browser;
+- one Keychain generic-password item per server (`service` + `account`), written
+  through `security -i` on stdin so the value never appears in argv; logs carry
+  error codes, never response bodies;
+- the access token is refreshed inside `refreshSkewMs` before a request and once
+  more after an HTTP 401; a rejected refresh keeps the tools registered and
+  returns "sign in again" instead of failing silently.
+
 ## Install
 
-Both plugins are ordinary DSH profile bundles. In the profile that should use them:
+The desktop plugins are ordinary DSH profile bundles. In the profile that should use them:
 
 ```sh
 pnpm add dsh-computer-use dsh-artifact-panes
+# macOS-only OAuth bridge: install from this repository, not from npm
+pnpm add "github:Triton556/dsh-plugins#path:/dsh-mcp-oauth"
 ```
 
 and add the bundle ids to `dsh.profile.bundles` in the profile's `package.json`.
@@ -108,7 +124,9 @@ own package, so nothing else has to be installed.
 
 Requirements: Windows 10/11 for the computer-use engine (UI Automation, `PrintWindow`,
 `Windows.Media.Ocr`), Node.js for the CDP helper, `ffmpeg` on `PATH` for clip
-encoding, Chrome/Edge for the browser tools.
+encoding, Chrome/Edge for the browser tools. `dsh-mcp-oauth` needs macOS (the
+Keychain is reached through `/usr/bin/security`) and a public OAuth client with
+PKCE and a registered loopback redirect.
 
 ## Verification
 
@@ -128,6 +146,13 @@ node tools/live-tools.mjs    # background drag, frame recording, OCR, wait, clip
 
 `real-schema.mjs` loads the host package extracted from the installed `app.asar`
 (`node tools/asar.mjs extract …`), which catches schema mistakes before a restart.
+
+`dsh-mcp-oauth` is gated by its own suites against local fake authorization and
+MCP servers plus a temporary macOS keychain:
+
+```sh
+cd dsh-mcp-oauth && node --test   # 20 cases; Keychain suites skip on non-macOS
+```
 
 ## License
 

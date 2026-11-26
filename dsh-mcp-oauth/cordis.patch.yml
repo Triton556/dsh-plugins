@@ -1,0 +1,21 @@
+# dsh-mcp-oauth — MCP servers with interactive OAuth 2.1 (PKCE).
+#
+# The row below is a disabled example. Replace `url` and `clientId` with the
+# real MCP endpoint and public client, then remove `disabled` (or override the
+# row in the profile patch). Tokens are stored in the macOS Keychain under
+# `keychain.service` + `keychain.account`; nothing secret belongs in this file.
+- insert:
+    - id: mcp-oauth-example
+      name: "dsh-mcp-oauth"
+      disabled: true
+      config:
+        serverName: example
+        url: https://mcp.example.com/mcp
+        clientId: public-client-id
+        scopes:
+          - openid
+          - offline_access
+        callbackPort: 8766
+        keychain:
+          service: dsh-mcp-oauth
+          account: example

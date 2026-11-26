@@ -11,6 +11,7 @@ second, code third, and report every step.
 | `artifact-panes/` | DSH sidebar plugin that renders workspace HTML artifacts. File rewrites are applied immediately; there is no "Apply" step. |
 | `dsh-computer-use/` | Desktop control tools for DSH: windows, occlusion-proof screenshots, mouse/keyboard, UI Automation, OCR, frame recording. |
 | `dsh-browser-bridge/` | Browser automation over an MV3 extension plus a native messaging host: accessibility snapshots and trusted input in an already running browser, with no debug port. |
+| `dsh-mcp-oauth/` | OAuth 2.1 (PKCE) bridge for MCP servers: agent-triggered browser sign-in, tokens only in the macOS Keychain, tools as `mcp__<serverName>__<tool>`. |
 | `docs/`, `artifacts/`, `tools/` | Reference docs, sample artifacts, helper scripts. |
 
 ## Report everything, ask whenever the answer changes the work
@@ -104,6 +105,7 @@ to judge.
 | `artifact-panes` | `node --test test/` (six suites: client, host, csp, picker, survey, annotations) |
 | `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
 | `dsh-browser-bridge` | `powershell -ExecutionPolicy Bypass -File build.ps1`, then `install-host.ps1`, then load `extension/` unpacked at `chrome://extensions`; verify with `check.ps1` and `node bridge.mjs '{"cmd":"ping"}'` |
+| `dsh-mcp-oauth` | `cd dsh-mcp-oauth && node --test` (macOS: Keychain suites need `/usr/bin/security`; on other platforms they are reported as skipped). |
 
 `dsh-browser-bridge` details:
 
