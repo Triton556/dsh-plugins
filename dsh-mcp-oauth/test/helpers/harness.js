@@ -8,6 +8,7 @@
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { apply } from '../../index.js'
@@ -30,17 +31,25 @@ export function freePort() {
 
 /**
  * Create an isolated keychain for one test.
- * @returns {{path: string, password: string, cleanup: () => void}}
+ * @returns {{path: string, cleanup: () => void}}
  */
 export function makeTempKeychain() {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-mcp-oauth-'))
-  const path = join(dir, 'test.keychain-db')
-  const password = `test-${Math.random().toString(36).slice(2)}`
-  execFileSync('security', ['create-keychain', '-p', password, path])
-  execFileSync('security', ['unlock-keychain', '-p', password, path])
+  const path = join(dir, 'temporary test.keychain-db')
+  const password = randomBytes(24).toString('hex')
+  try {
+    if (!/^\/[a-zA-Z0-9._/ -]+$/u.test(path)) throw new Error('unsafe temporary keychain path')
+    for (const operation of ['create-keychain', 'unlock-keychain']) {
+      execFileSync('/usr/bin/security', ['-i'], {
+        input: `${operation} -p ${password} "${path}"\n`, stdio: ['pipe', 'ignore', 'ignore'],
+      })
+    }
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true })
+    throw error
+  }
   return {
     path,
-    password,
     cleanup() {
       try {
         execFileSync('security', ['delete-keychain', path], { stdio: 'ignore' })
@@ -172,6 +181,7 @@ export function textOf(value) {
  */
 export async function completeLogin(options) {
   const pending = callAuth(options.tools, options.serverName, 'login')
+  pending.catch(() => {}) // The browser driver may still be awaiting the redirect.
   try {
     const authUrl = await waitForFile(options.urlFile)
     const authorizeResponse = await fetch(authUrl, { redirect: 'manual' })

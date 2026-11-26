@@ -103,7 +103,7 @@ Design notes worth knowing:
   grant with `logout`; the password is typed only in the browser;
 - one Keychain generic-password item per server (`service` + `account`), written
   through `security -i` on stdin so the value never appears in argv; logs carry
-  error codes, never response bodies;
+  classified errors and omit OAuth response bodies;
 - the access token is refreshed inside `refreshSkewMs` before a request and once
   more after an HTTP 401; a rejected refresh keeps the tools registered and
   returns "sign in again" instead of failing silently.
@@ -114,7 +114,7 @@ The desktop plugins are ordinary DSH profile bundles. In the profile that should
 
 ```sh
 pnpm add dsh-computer-use dsh-artifact-panes
-# macOS-only OAuth bridge: install from this repository, not from npm
+# macOS-only OAuth bridge: the npm name belongs to another author
 pnpm add "github:Triton556/dsh-plugins#path:/dsh-mcp-oauth"
 ```
 
@@ -151,7 +151,7 @@ node tools/live-tools.mjs    # background drag, frame recording, OCR, wait, clip
 MCP servers plus a temporary macOS keychain:
 
 ```sh
-cd dsh-mcp-oauth && node --test   # 20 cases; Keychain suites skip on non-macOS
+cd dsh-mcp-oauth && node --test   # Keychain-backed cases skip on non-macOS
 ```
 
 ## License

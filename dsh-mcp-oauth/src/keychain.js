@@ -25,10 +25,13 @@ export class KeychainStore {
    *   item identity, an optional explicit keychain (tests), and the CLI path.
    */
   constructor(options) {
-    if (!SAFE_NAME.test(options.service)) throw new TypeError(`keychain service "${options.service}" is not a safe name`)
-    if (!SAFE_NAME.test(options.account)) throw new TypeError(`keychain account "${options.account}" is not a safe name`)
-    if (options.keychainPath !== undefined && typeof options.keychainPath !== 'string') {
-      throw new TypeError('keychain keychainPath must be a string')
+    for (const name of [options.service, options.account]) {
+      if (typeof name !== 'string' || !SAFE_NAME.test(name)) throw new TypeError('keychain item requires a safe name')
+    }
+    // security -i parses its own command language, including the final path.
+    if (options.keychainPath !== undefined && (typeof options.keychainPath !== 'string' ||
+        !/^\/[a-zA-Z0-9._/ -]+$/u.test(options.keychainPath))) {
+      throw new TypeError('keychainPath must be a safe absolute path')
     }
     this.service = options.service
     this.account = options.account
@@ -46,9 +49,11 @@ export class KeychainStore {
     if (raw === undefined) return undefined
     let parsed
     try {
-      parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))
-    } catch (error) {
-      throw new Error('the stored MCP credential is corrupted; run the login action again', { cause: error })
+      const bytes = Buffer.from(raw, 'base64url')
+      if (bytes.toString('base64url') !== raw) throw new Error()
+      parsed = JSON.parse(bytes.toString('utf8'))
+    } catch {
+      throw new Error('the stored MCP credential is corrupted; run the login action again')
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('the stored MCP credential is corrupted; run the login action again')
@@ -69,11 +74,11 @@ export class KeychainStore {
       '-s', this.service,
       '-w', encoded,
       '-U',
-      ...(this.keychainPath === undefined ? [] : [this.keychainPath]),
+      ...(this.keychainPath === undefined ? [] : [`"${this.keychainPath}"`]),
     ].join(' ')}\n`
     const result = await this.#run(['-i'], command)
     if (result.code !== 0) {
-      throw new Error(`security could not store the MCP credential (exit ${result.code}): ${sanitize(result.stderr)}`)
+      throw new Error(`security could not store the MCP credential (exit ${result.code})`)
     }
     const stored = await this.#readRaw()
     if (stored !== encoded) {
@@ -92,7 +97,7 @@ export class KeychainStore {
     const result = await this.#run(args)
     // 44 is "item could not be found", the desired postcondition.
     if (result.code !== 0 && result.code !== 44) {
-      throw new Error(`security could not delete the MCP credential (exit ${result.code}): ${sanitize(result.stderr)}`)
+      throw new Error(`security could not delete the MCP credential (exit ${result.code})`)
     }
   }
 
@@ -108,7 +113,7 @@ export class KeychainStore {
     const result = await this.#run(args)
     if (result.code === 44) return undefined
     if (result.code !== 0) {
-      throw new Error(`security could not read the MCP credential (exit ${result.code}): ${sanitize(result.stderr)}`)
+      throw new Error(`security could not read the MCP credential (exit ${result.code})`)
     }
     return result.stdout.replace(/[\r\n]+$/u, '')
   }
@@ -117,19 +122,18 @@ export class KeychainStore {
    * Run the security CLI. The input (which may carry a secret) is never logged.
    * @param {string[]} args - arguments.
    * @param {string} [input] - stdin for `security -i`.
-   * @returns {Promise<{code: number, stdout: string, stderr: string}>}
+   * @returns {Promise<{code: number, stdout: string}>}
    */
   #run(args, input) {
     return new Promise((resolve, reject) => {
       let child
       try {
-        child = spawn(this.securityPath, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+        child = spawn(this.securityPath, args, { stdio: ['pipe', args[0] === 'find-generic-password' ? 'pipe' : 'ignore', 'ignore'] })
       } catch (error) {
         reject(error)
         return
       }
       let stdout = ''
-      let stderr = ''
       let settled = false
       const finish = (fn, value) => {
         if (settled) return
@@ -142,22 +146,12 @@ export class KeychainStore {
         finish(reject, new Error('security did not answer in time'))
       }, this.timeoutMs)
       child.stdout?.setEncoding('utf8')
-      child.stderr?.setEncoding('utf8')
       child.stdout?.on('data', (chunk) => { stdout += chunk })
-      child.stderr?.on('data', (chunk) => { stderr += chunk })
+      child.stdin.on('error', () => finish(reject, new Error('security could not receive input')))
       child.on('error', (error) => finish(reject, error))
-      child.on('close', (code) => finish(resolve, { code: code ?? 1, stdout, stderr }))
+      child.on('close', (code) => finish(resolve, { code: code ?? 1, stdout }))
       if (input !== undefined) child.stdin?.end(input)
       else child.stdin?.end()
     })
   }
-}
-
-/**
- * Trim CLI diagnostics so an error message stays short.
- * @param {string} text - stderr.
- * @returns {string} bounded single-line text.
- */
-function sanitize(text) {
-  return text.trim().replace(/\s+/gu, ' ').slice(0, 200)
 }

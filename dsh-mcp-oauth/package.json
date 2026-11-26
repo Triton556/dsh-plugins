@@ -5,10 +5,12 @@
   "description": "Interactive OAuth 2.1 (PKCE) sign-in for MCP servers in DeepSeek Harness; tokens stay in the macOS Keychain.",
   "license": "MIT",
   "type": "module",
+  "icon": "./icon.svg",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
@@ -23,7 +25,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20.3.0"
   },
   "scripts": {
     "test": "node --test",

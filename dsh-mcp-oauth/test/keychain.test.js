@@ -6,6 +6,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { KeychainStore } from '../src/keychain.js'
 import { makeTempKeychain } from './helpers/harness.js'
@@ -47,7 +50,7 @@ keychainTest('a corrupted item fails loudly', async () => {
   })
   try {
     const written = spawnSync('security', ['-i'], {
-      input: `add-generic-password -a corrupt -s dsh-mcp-oauth-test -w not-base64-json -U ${keychain.path}\n`,
+      input: `add-generic-password -a corrupt -s dsh-mcp-oauth-test -w not-base64-json -U "${keychain.path}"\n`,
       encoding: 'utf8',
     })
     assert.equal(written.status, 0)
@@ -66,4 +69,27 @@ keychainTest('unsafe item names are rejected before touching the CLI', () => {
     () => new KeychainStore({ service: 'svc', account: 'bad;name' }),
     /safe name/u,
   )
+})
+
+test('CLI echo and failed read-back never disclose the stdin payload', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'keychain-cli-'))
+  try {
+    const securityPath = join(dir, 'fixture-cli')
+    const store = new KeychainStore({ service: 'example', account: 'sample', securityPath })
+    for (const [exit, expected] of [[1, 'exit 1'], [0, 'does not match']]) {
+      writeFileSync(securityPath, `#!/bin/sh
+if [ "$1" = "-i" ]; then
+  [ "$#" = 1 ] || exit 2
+  cat >&2
+  exit ${exit}
+fi
+exit 44
+`)
+      chmodSync(securityPath, 0o700)
+      const payload = { accessToken: 'synthetic-marker' }
+      const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
+      await assert.rejects(store.write(payload), err => err.message.includes(expected) &&
+        !err.message.includes(encoded) && !err.message.includes(payload.accessToken))
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

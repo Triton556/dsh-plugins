@@ -49,18 +49,19 @@ function assertSecureUrl(value, label, allowInsecureHttp) {
   try {
     url = new URL(value)
   } catch {
-    throw new McpOAuthError(E.DISCOVERY_FAILED, `${label} "${value}" is not a valid URL`)
+    throw new McpOAuthError(E.DISCOVERY_FAILED, `${label} is not a valid URL`)
   }
+  if (url.username || url.password || url.hash) throw new McpOAuthError(E.DISCOVERY_FAILED, `${label} contains credentials or a fragment`)
   if (url.protocol === 'https:') return
-  if (url.protocol === 'http:' && allowInsecureHttp) return
-  throw new McpOAuthError(E.DISCOVERY_FAILED, `${label} must use https: ${value}`)
+  if (url.protocol === 'http:' && allowInsecureHttp && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)) return
+  throw new McpOAuthError(E.DISCOVERY_FAILED, `${label} must use https:`)
 }
 
 /**
  * One JSON HTTP call with a bounded timeout and no response-body logging.
  * @param {string} url - target.
  * @param {{fetchImpl?: typeof fetch, timeoutMs?: number, init?: RequestInit, signal?: AbortSignal}} [options]
- * @returns {Promise<{status: number, headers: Headers, json: any, text: string}>}
+ * @returns {Promise<{status: number, headers: Headers, json: any}>}
  */
 async function fetchJson(url, options = {}) {
   const fetchImpl = options.fetchImpl ?? fetch
@@ -68,23 +69,23 @@ async function fetchJson(url, options = {}) {
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout])
   let response
+  let text
   try {
-    response = await fetchImpl(url, { ...options.init, signal })
+    response = await fetchImpl(url, { ...options.init, signal, redirect: 'error' })
+    text = await response.text()
   } catch (error) {
     throw new McpOAuthError(
       E.SERVER_UNREACHABLE,
-      `не удалось связаться с ${url}: ${describeNetworkError(error)}`,
-      { cause: error },
+      `не удалось связаться с сервером: ${describeNetworkError(error)}`,
     )
   }
-  const text = await response.text()
   let json
   try {
     json = text.length === 0 ? undefined : JSON.parse(text)
   } catch {
     json = undefined
   }
-  return { status: response.status, headers: response.headers, json, text }
+  return { status: response.status, headers: response.headers, json }
 }
 
 /**
@@ -179,35 +180,18 @@ export async function discoverAuthorizationServer(options) {
   assertSecureUrl(options.serverUrl, 'MCP url', allowInsecureHttp)
 
   let resourceMetadataUrl = options.resourceMetadataUrl
-  let resourceMetadata
-  if (resourceMetadataUrl !== undefined) {
-    const fetched = await fetchJson(resourceMetadataUrl, {
-      fetchImpl: options.fetchImpl,
-      timeoutMs: options.timeoutMs,
-      signal: options.signal,
-    })
-    if (fetched.status !== 200 || fetched.json === undefined) {
-      throw new McpOAuthError(E.DISCOVERY_FAILED, `resource metadata ${resourceMetadataUrl} answered HTTP ${fetched.status}`)
-    }
-    resourceMetadata = fetched.json
-  } else {
+  if (resourceMetadataUrl === undefined) {
     const probe = await probeResource(options.serverUrl, options)
-    if (probe.status === 200) {
-      throw new McpOAuthError(E.DISCOVERY_FAILED, `MCP-сервер ${options.serverUrl} доступен без токена; OAuth не требуется`)
+    if (probe.status !== 401) {
+      throw new McpOAuthError(E.DISCOVERY_FAILED, `MCP discovery expected HTTP 401, received ${probe.status}`)
     }
     resourceMetadataUrl = probe.resourceMetadataUrl ?? defaultResourceMetadataUrl(options.serverUrl)
-    const fetched = await fetchJson(resourceMetadataUrl, {
-      fetchImpl: options.fetchImpl,
-      timeoutMs: options.timeoutMs,
-      signal: options.signal,
-    })
-    if (fetched.status !== 200 || fetched.json === undefined) {
-      const hint = probe.status === 401
-        ? 'MCP-сервер ответил 401, но metadata защищённого ресурса недоступна'
-        : `MCP-сервер ответил HTTP ${probe.status}`
-      throw new McpOAuthError(E.DISCOVERY_FAILED, `${hint}; проверен ${resourceMetadataUrl}`)
-    }
-    resourceMetadata = fetched.json
+  }
+  assertSecureUrl(resourceMetadataUrl, 'resource_metadata', allowInsecureHttp)
+  const fetched = await fetchJson(resourceMetadataUrl, options)
+  const resourceMetadata = fetched.json
+  if (fetched.status !== 200 || resourceMetadata?.resource !== options.serverUrl) {
+    throw new McpOAuthError(E.DISCOVERY_FAILED, `invalid protected-resource metadata (HTTP ${fetched.status})`)
   }
 
   const servers = Array.isArray(resourceMetadata?.authorization_servers)
@@ -218,9 +202,9 @@ export async function discoverAuthorizationServer(options) {
     throw new McpOAuthError(E.DISCOVERY_FAILED, 'metadata защищённого ресурса не назвала authorization server')
   }
   assertSecureUrl(issuer, 'authorization server', allowInsecureHttp)
+  if (new URL(issuer).search) throw new McpOAuthError(E.DISCOVERY_FAILED, 'issuer contains a query')
 
   let metadata
-  let usedUrl
   const failures = []
   for (const candidate of authorizationServerMetadataUrls(issuer)) {
     assertSecureUrl(candidate, 'authorization server metadata', allowInsecureHttp)
@@ -231,48 +215,40 @@ export async function discoverAuthorizationServer(options) {
     })
     if (fetched.status === 200 && typeof fetched.json === 'object' && fetched.json !== null) {
       metadata = fetched.json
-      usedUrl = candidate
       break
     }
-    failures.push(`${candidate} → HTTP ${fetched.status}`)
+    failures.push(fetched.status)
   }
   if (metadata === undefined) {
     throw new McpOAuthError(
       E.DISCOVERY_FAILED,
-      `не удалось получить metadata authorization server ${issuer}: ${failures.join('; ')}`,
+      `не удалось получить metadata authorization server: ${failures.join('; ')}`,
     )
   }
 
   const authorizationEndpoint = metadata.authorization_endpoint
   const tokenEndpoint = metadata.token_endpoint
   if (typeof authorizationEndpoint !== 'string' || typeof tokenEndpoint !== 'string') {
-    throw new McpOAuthError(E.DISCOVERY_FAILED, `metadata ${usedUrl} не содержит authorization_endpoint и token_endpoint`)
+    throw new McpOAuthError(E.DISCOVERY_FAILED, `metadata не содержит authorization_endpoint и token_endpoint`)
   }
   assertSecureUrl(authorizationEndpoint, 'authorization_endpoint', allowInsecureHttp)
   assertSecureUrl(tokenEndpoint, 'token_endpoint', allowInsecureHttp)
 
   // RFC 8414 §3.3: the metadata issuer must match the identifier we discovered.
-  if (typeof metadata.issuer === 'string') {
-    const expected = normalizeUrl(issuer)
-    const actual = normalizeUrl(metadata.issuer)
-    if (expected !== actual) {
-      throw new McpOAuthError(
-        E.DISCOVERY_FAILED,
-        `metadata issuer "${metadata.issuer}" не совпадает с "${issuer}" (RFC 8414 §3.3)`,
-      )
-    }
+  if (metadata.issuer !== issuer) {
+    throw new McpOAuthError(E.DISCOVERY_FAILED, 'authorization server metadata issuer mismatch (RFC 8414 §3.3)')
   }
 
   const methods = Array.isArray(metadata.code_challenge_methods_supported)
     ? metadata.code_challenge_methods_supported.filter((value) => typeof value === 'string')
     : undefined
-  if (methods !== undefined && !methods.includes('S256')) {
+  if (!methods?.includes('S256')) {
     throw new McpOAuthError(E.DISCOVERY_FAILED, 'authorization server не поддерживает PKCE S256')
   }
 
   return {
     issuer,
-    resource: typeof resourceMetadata?.resource === 'string' ? resourceMetadata.resource : options.serverUrl,
+    resource: resourceMetadata.resource,
     authorizationEndpoint,
     tokenEndpoint,
     scopesSupported: Array.isArray(metadata.scopes_supported)
@@ -283,19 +259,9 @@ export async function discoverAuthorizationServer(options) {
 }
 
 /**
- * Compare two URLs without a trailing slash.
- * @param {string} value - URL.
- * @returns {string} normalized text.
- */
-function normalizeUrl(value) {
-  return value.replace(/\/+$/u, '')
-}
-
-/**
  * Build the authorization request URL with PKCE and the RFC 8707 resource.
  * @param {{authorizationEndpoint: string, clientId: string, redirectUri: string,
- *   scopes?: readonly string[], state: string, codeChallenge: string, resource?: string,
- *   extraParams?: Record<string, string>}} request
+ *   scopes?: readonly string[], state: string, codeChallenge: string, resource?: string}} request
  * @returns {string} the URL to open in the browser.
  */
 export function buildAuthorizationUrl(request) {
@@ -310,7 +276,7 @@ export function buildAuthorizationUrl(request) {
   url.searchParams.set('code_challenge', request.codeChallenge)
   url.searchParams.set('code_challenge_method', 'S256')
   if (request.resource !== undefined) url.searchParams.set('resource', request.resource)
-  for (const [key, value] of Object.entries(request.extraParams ?? {})) url.searchParams.set(key, value)
+
   return url.toString()
 }
 
@@ -345,13 +311,17 @@ function escapeHtml(value) {
  * the browser with a small page and settles `result` once.
  *
  * @param {{port: number, path?: string, expectedState: string, timeoutMs?: number,
- *   host?: string, signal?: AbortSignal}} options
+ *   signal?: AbortSignal}} options
  * @returns {Promise<{redirectUri: string, result: Promise<{code: string} | {error: string, errorDescription?: string}>,
  *   close: () => void, cancel: (reason?: string) => void}>}
  */
 export async function startLoopbackCallback(options) {
-  const host = options.host ?? '127.0.0.1'
+  const host = '127.0.0.1'
+  if (options.host !== undefined && options.host !== host) throw new TypeError('loopback callback requires 127.0.0.1')
   const path = options.path ?? '/callback'
+  if (!/^\/(?!\/)[A-Za-z0-9_./~-]*$/u.test(path) || new URL(path, 'http://localhost').pathname !== path) {
+    throw new TypeError('invalid callback path')
+  }
   const timeoutMs = options.timeoutMs ?? 120_000
   const server = createServer()
   /** @type {(value: {code: string} | {error: string, errorDescription?: string}) => void} */
@@ -362,10 +332,12 @@ export async function startLoopbackCallback(options) {
     resolveResult = resolve
     rejectResult = reject
   })
+  result.catch(() => {}) // Rejection may precede the consumer attaching its await.
   let settled = false
   let timer
 
   const close = () => {
+    options.signal?.removeEventListener('abort', onAbort)
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
     if (server.listening) server.close()
@@ -384,15 +356,22 @@ export async function startLoopbackCallback(options) {
     rejectResult(error)
   }
 
+  const onAbort = () => fail(new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён вызывающей стороной'))
+
   server.on('request', (request, response) => {
-    const base = `http://${request.headers.host ?? `${host}:${options.port}`}`
-    const url = new URL(request.url ?? '/', base)
+    let url
+    try {
+      url = new URL(request.url ?? '/', `http://${host}`)
+    } catch {
+      response.writeHead(400).end()
+      return
+    }
     if (request.method !== 'GET' || url.pathname !== path) {
       response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found')
       return
     }
     const send = (status, title, detail) => {
-      response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
       response.end(resultPage(title, detail))
     }
     const state = url.searchParams.get('state')
@@ -402,9 +381,8 @@ export async function startLoopbackCallback(options) {
     }
     const error = url.searchParams.get('error')
     if (error !== null) {
-      const description = url.searchParams.get('error_description') ?? undefined
-      send(200, 'Вход не выполнен', description === undefined ? error : `${error}: ${description}`)
-      settle({ error, ...(description === undefined ? {} : { errorDescription: description }) })
+      send(200, 'Вход не выполнен', 'Вернитесь в DSH.')
+      settle({ error: 'login_cancelled' })
       return
     }
     const code = url.searchParams.get('code')
@@ -426,8 +404,6 @@ export async function startLoopbackCallback(options) {
     })
   })
   if (listenError !== undefined) {
-    // No caller can observe `result` yet; never leave it rejected.
-    result.catch(() => {})
     close()
     if (listenError.code === 'EADDRINUSE') {
       throw new McpOAuthError(E.PORT_BUSY, `loopback-порт ${options.port} занят`, { cause: listenError })
@@ -446,11 +422,12 @@ export async function startLoopbackCallback(options) {
   }, timeoutMs)
   timer.unref?.()
 
-  const onAbort = () => fail(new McpOAuthError(E.LOGIN_CANCELLED, 'вход отменён вызывающей стороной'))
   options.signal?.addEventListener('abort', onAbort, { once: true })
 
+  const boundPort = server.address().port
+  if (options.signal?.aborted) onAbort()
   return {
-    redirectUri: `http://${host}:${options.port}${path}`,
+    redirectUri: `http://${host}:${boundPort}${path}`,
     result,
     close,
     cancel: (reason = 'вход отменён') => fail(new McpOAuthError(E.LOGIN_CANCELLED, reason)),
@@ -468,8 +445,8 @@ export async function requestToken(request) {
   assertSecureUrl(request.tokenEndpoint, 'token_endpoint', request.allowInsecureHttp === true)
   const timeout = AbortSignal.timeout(request.timeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS)
   const signal = request.signal === undefined ? timeout : AbortSignal.any([request.signal, timeout])
-  /** @type {Response} */
   let response
+  let text
   try {
     response = await (request.fetchImpl ?? fetch)(request.tokenEndpoint, {
       method: 'POST',
@@ -478,23 +455,23 @@ export async function requestToken(request) {
         accept: 'application/json',
       },
       body: new URLSearchParams(request.form).toString(),
+      redirect: 'error',
       signal,
     })
+    text = await response.text()
   } catch (error) {
     throw new McpOAuthError(
       E.SERVER_UNREACHABLE,
       `token endpoint недоступен: ${describeNetworkError(error)}`,
-      { cause: error },
     )
   }
-  const text = await response.text()
   let json
   try {
     json = text.length === 0 ? undefined : JSON.parse(text)
   } catch {
     json = undefined
   }
-  if (response.ok && typeof json === 'object' && json !== null && typeof json.access_token === 'string') {
+  if (response.ok && typeof json === 'object' && json !== null && typeof json.access_token === 'string' && json.access_token.length > 0 && /^Bearer$/iu.test(json.token_type)) {
     return json
   }
   const oauthError = typeof json?.error === 'string' ? json.error : undefined
@@ -502,18 +479,20 @@ export async function requestToken(request) {
     phase: request.phase,
     status: response.status,
     oauthError,
-    description: typeof json?.error_description === 'string' ? json.error_description : undefined,
   })
 }
 
 /**
  * Translate a token-endpoint refusal into the requirement's distinct states.
  * @param {{phase: 'authorization_code' | 'refresh_token', status: number,
- *   oauthError?: string, description?: string}} failure
+ *   oauthError?: string}} failure
  * @returns {McpOAuthError} classified error.
  */
 export function classifyTokenFailure(failure) {
-  const detail = failure.oauthError === undefined ? `HTTP ${failure.status}` : `${failure.oauthError} (HTTP ${failure.status})`
+  const detail = `HTTP ${failure.status}`
+  if (failure.status >= 500) {
+    return new McpOAuthError(E.SERVER_UNREACHABLE, `token endpoint ответил ${detail}`, { status: failure.status })
+  }
   if (failure.oauthError === 'invalid_client' || failure.oauthError === 'unauthorized_client') {
     return new McpOAuthError(
       E.CLIENT_REVOKED,
@@ -535,17 +514,10 @@ export function classifyTokenFailure(failure) {
       { status: failure.status, oauthError: failure.oauthError },
     )
   }
-  if (failure.status >= 500) {
-    return new McpOAuthError(
-      E.SERVER_UNREACHABLE,
-      `token endpoint ответил HTTP ${failure.status}`,
-      { status: failure.status },
-    )
-  }
   return new McpOAuthError(
     E.TOKEN_ERROR,
-    `token endpoint отказал: ${detail}${failure.description === undefined ? '' : ` — ${failure.description}`}`,
-    { status: failure.status, oauthError: failure.oauthError },
+    `token endpoint отказал: ${detail}`,
+    { status: failure.status },
   )
 }
 
@@ -553,12 +525,12 @@ export function classifyTokenFailure(failure) {
  * Normalize a token response into the stored grant shape.
  * Refresh responses may omit `refresh_token`; the previous one is kept.
  * @param {Record<string, any>} json - token response.
- * @param {{previous?: Record<string, any>, issuer: string, clientId: string, now?: number}} context
+ * @param {{previous?: Record<string, any>, issuer: string, clientId: string, resource: string, now?: number}} context
  * @returns {Record<string, unknown>} the payload for the Keychain.
  */
 export function normalizeTokenResponse(json, context) {
   const now = context.now ?? Date.now()
-  const expiresIn = Number(json.expires_in)
+  const expiresIn = json.expires_in == null ? NaN : Number(json.expires_in)
   const refreshToken = typeof json.refresh_token === 'string' && json.refresh_token.length > 0
     ? json.refresh_token
     : context.previous?.refreshToken ?? undefined
@@ -566,11 +538,12 @@ export function normalizeTokenResponse(json, context) {
     v: 1,
     issuer: context.issuer,
     clientId: context.clientId,
+    resource: context.resource,
     accessToken: json.access_token,
     ...(refreshToken === undefined ? {} : { refreshToken }),
     tokenType: typeof json.token_type === 'string' ? json.token_type : 'Bearer',
     ...(typeof json.scope === 'string' ? { scope: json.scope } : context.previous?.scope === undefined ? {} : { scope: context.previous.scope }),
-    expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? now + expiresIn * 1000 : (context.previous?.expiresAt ?? null),
+    expiresAt: Number.isFinite(expiresIn) && expiresIn >= 0 ? now + expiresIn * 1000 : null,
     obtainedAt: now,
   }
 }
@@ -578,7 +551,7 @@ export function normalizeTokenResponse(json, context) {
 /**
  * Exchange an authorization code for tokens.
  * @param {{tokenEndpoint: string, clientId: string, code: string, codeVerifier: string,
- *   redirectUri: string, fetchImpl?: typeof fetch, timeoutMs?: number,
+ *   redirectUri: string, resource: string, fetchImpl?: typeof fetch, timeoutMs?: number,
  *   allowInsecureHttp?: boolean, signal?: AbortSignal}} request
  * @returns {Promise<Record<string, any>>}
  */
@@ -593,6 +566,7 @@ export function exchangeCode(request) {
     form: {
       grant_type: 'authorization_code',
       client_id: request.clientId,
+      resource: request.resource,
       code: request.code,
       code_verifier: request.codeVerifier,
       redirect_uri: request.redirectUri,
@@ -618,6 +592,7 @@ export function refreshAccessToken(request) {
     form: {
       grant_type: 'refresh_token',
       client_id: request.clientId,
+      resource: request.resource,
       refresh_token: request.refreshToken,
     },
   })
@@ -632,12 +607,13 @@ export function refreshAccessToken(request) {
 export function openBrowser(url, options = {}) {
   const command = options.command ?? '/usr/bin/open'
   const spawnImpl = options.spawnImpl ?? spawn
-  try {
-    const child = spawnImpl(command, [url], { stdio: 'ignore', detached: true })
-    child.on?.('error', () => {})
-    child.unref?.()
-  } catch {
-    // The authorization URL is also reported in the tool result; a failed
-    // launcher must not abort an otherwise valid flow.
-  }
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl(command, [url], { stdio: 'ignore' })
+    child.unref()
+    child.once('error', () => reject(new McpOAuthError(E.LOGIN_CANCELLED, 'не удалось открыть браузер')))
+    child.once('exit', (code) => {
+      if (code === 0) resolve()
+      else reject(new McpOAuthError(E.LOGIN_CANCELLED, 'не удалось открыть браузер'))
+    })
+  })
 }

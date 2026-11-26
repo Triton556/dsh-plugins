@@ -22,11 +22,15 @@ const MAX_TOOL_PAGES = 50
 export class McpHttpClient {
   /**
    * @param {{url: string, getAccessToken: () => Promise<string>, fetchImpl?: typeof fetch,
+   *   onUnauthorized?: (rejected: string) => Promise<{accessToken: string}>, signal?: AbortSignal,
    *   timeoutMs?: number, clientInfo?: {name: string, version: string}}} options
    */
   constructor(options) {
     this.url = options.url
     this.getAccessToken = options.getAccessToken
+    this.onUnauthorized = options.onUnauthorized
+    this.lifetime = new AbortController()
+    this.signal = options.signal ? AbortSignal.any([options.signal, this.lifetime.signal]) : this.lifetime.signal
     this.fetchImpl = options.fetchImpl ?? fetch
     this.timeoutMs = options.timeoutMs ?? 60_000
     this.clientInfo = options.clientInfo ?? { name: 'dsh-mcp-oauth', version: '0.1.0' }
@@ -39,19 +43,21 @@ export class McpHttpClient {
     /** @type {Record<string, unknown> | undefined} */
     this.capabilities = undefined
     this.nextId = 1
-    this.closed = false
   }
 
   /** Run `initialize` and announce the client as initialized. */
-  async connect() {
+  async connect(signal) {
     const result = await this.#rpc('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: this.clientInfo,
-    })
+    }, signal)
     if (result !== null && typeof result === 'object') {
       const negotiated = /** @type {{protocolVersion?: unknown, serverInfo?: unknown, capabilities?: unknown}} */ (result).protocolVersion
-      if (typeof negotiated === 'string' && negotiated.length > 0) this.protocolVersion = negotiated
+      if (![MCP_PROTOCOL_VERSION, '2025-03-26'].includes(negotiated)) {
+        throw new McpOAuthError(E.SERVER_ERROR, 'MCP protocol version is unsupported')
+      }
+      this.protocolVersion = negotiated
       const serverInfo = /** @type {{serverInfo?: unknown}} */ (result).serverInfo
       if (serverInfo !== null && typeof serverInfo === 'object' && !Array.isArray(serverInfo)) {
         this.serverInfo = /** @type {Record<string, unknown>} */ (serverInfo)
@@ -60,8 +66,10 @@ export class McpHttpClient {
       if (capabilities !== null && typeof capabilities === 'object' && !Array.isArray(capabilities)) {
         this.capabilities = /** @type {Record<string, unknown>} */ (capabilities)
       }
+    } else {
+      throw new McpOAuthError(E.SERVER_ERROR, 'invalid MCP initialize result')
     }
-    await this.#notify('notifications/initialized', {})
+    await this.#post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, signal)
   }
 
   /**
@@ -79,17 +87,17 @@ export class McpHttpClient {
       const listed = result !== null && typeof result === 'object'
         ? /** @type {{tools?: unknown, nextCursor?: unknown}} */ (result).tools
         : undefined
-      if (Array.isArray(listed)) {
-        for (const tool of listed) {
-          if (tool !== null && typeof tool === 'object' && typeof tool.name === 'string') {
-            tools.push(tool)
-          }
+      if (!Array.isArray(listed)) throw new McpOAuthError(E.SERVER_ERROR, 'invalid tools/list result')
+      for (const tool of listed) {
+        if (tool !== null && typeof tool === 'object' && typeof tool.name === 'string') {
+          tools.push(tool)
         }
       }
       const next = result !== null && typeof result === 'object'
         ? /** @type {{nextCursor?: unknown}} */ (result).nextCursor
         : undefined
-      if (typeof next !== 'string' || next.length === 0) return tools
+      if (next === undefined || next === '') return tools
+      if (typeof next !== 'string') throw new McpOAuthError(E.SERVER_ERROR, 'invalid tools/list cursor')
       cursor = next
     }
     throw new McpOAuthError(E.MCP_ERROR, `tools/list exceeded ${MAX_TOOL_PAGES} pages`)
@@ -104,15 +112,15 @@ export class McpHttpClient {
    */
   async callTool(name, args, signal) {
     const result = await this.#rpc('tools/call', { name, arguments: args }, signal)
-    if (result === null || typeof result !== 'object' || Array.isArray(result)) {
-      throw new McpOAuthError(E.MCP_ERROR, `MCP tool "${name}" returned a non-object result`)
+    if (!Array.isArray(result?.content)) {
+      throw new McpOAuthError(E.MCP_ERROR, 'invalid tools/call content')
     }
     return /** @type {Record<string, any>} */ (result)
   }
 
-  /** Release local state. The transport is stateless HTTP, so nothing is aborted. */
+  /** Abort requests belonging to this client generation. */
   close() {
-    this.closed = true
+    this.lifetime.abort()
   }
 
   /**
@@ -123,91 +131,75 @@ export class McpHttpClient {
    * @returns {Promise<any>} `result` from the reply.
    */
   async #rpc(method, params, signal) {
-    if (this.closed) throw new McpOAuthError(E.MCP_ERROR, 'MCP client is closed')
-    const token = await this.getAccessToken()
-    const id = this.nextId++
-    const headers = {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      authorization: `Bearer ${token}`,
-    }
-    if (this.sessionId !== undefined) headers['mcp-session-id'] = this.sessionId
-    if (method !== 'initialize') headers['mcp-protocol-version'] = this.protocolVersion
-
-    const timeout = AbortSignal.timeout(this.timeoutMs)
-    const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
-    let response
-    try {
-      response = await this.fetchImpl(this.url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-        signal: combined,
-      })
-    } catch (error) {
-      if (signal?.aborted === true) throw new McpOAuthError(E.MCP_ERROR, `MCP ${method}: запрос отменён`, { cause: error })
-      if (combined.aborted && !timeout.aborted) throw new McpOAuthError(E.MCP_ERROR, `MCP ${method}: запрос отменён`, { cause: error })
-      if (timeout.aborted) throw new McpOAuthError(E.SERVER_UNREACHABLE, `MCP-сервер не ответил на ${method} за ${Math.round(this.timeoutMs / 1000)} с`, { cause: error })
-      throw new McpOAuthError(
-        E.SERVER_UNREACHABLE,
-        `MCP-сервер ${this.url} недоступен: ${describeNetworkError(error)}`,
-        { cause: error },
-      )
-    }
-
-    const session = response.headers.get('mcp-session-id')
-    if (typeof session === 'string' && session.length > 0) this.sessionId = session
-
-    if (response.status === 401) {
-      throw new McpOAuthError(E.UNAUTHORIZED, 'MCP-сервер отклонил токен (HTTP 401)', { status: 401 })
-    }
-    if (response.status === 403) {
-      throw new McpOAuthError(E.UNAUTHORIZED, 'MCP-сервер отказал в доступе (HTTP 403): не хватает scope', { status: 403 })
-    }
-    if (response.status === 404) {
-      throw new McpOAuthError(E.SERVER_ERROR, `MCP endpoint ${this.url} не найден (HTTP 404)`, { status: 404 })
-    }
-    if (!response.ok) {
-      throw new McpOAuthError(E.SERVER_ERROR, `MCP ${method}: HTTP ${response.status}`, { status: response.status })
-    }
-
-    const contentType = response.headers.get('content-type') ?? ''
-    const message = contentType.includes('text/event-stream')
-      ? await readSseReply(response, id, method)
-      : await readJsonReply(response, id, method)
-
-    if (message.error !== undefined && message.error !== null) {
-      const error = /** @type {{message?: unknown, code?: unknown}} */ (message.error)
-      const text = typeof error.message === 'string' ? error.message : 'JSON-RPC error'
-      const code = typeof error.code === 'number' || typeof error.code === 'string' ? ` (${error.code})` : ''
-      throw new McpOAuthError(E.MCP_ERROR, `MCP ${method}: ${text}${code}`)
-    }
-    return message.result
+    return this.#post({ jsonrpc: '2.0', id: this.nextId++, method, params }, signal)
   }
 
-  /**
-   * POST a JSON-RPC notification. Failures are non-fatal by design.
-   * @param {string} method - notification method.
-   * @param {Record<string, unknown>} params - params.
-   */
-  async #notify(method, params) {
-    const token = await this.getAccessToken()
-    const headers = {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      authorization: `Bearer ${token}`,
-      'mcp-protocol-version': this.protocolVersion,
-    }
-    if (this.sessionId !== undefined) headers['mcp-session-id'] = this.sessionId
+  async #post(message, signal) {
+    const { id, method } = message
+    const timeout = AbortSignal.timeout(this.timeoutMs)
+    const signals = [this.signal, timeout]
+    if (signal) signals.push(signal)
+    const combined = AbortSignal.any(signals)
+    // Refresh is shared. Cancelling one caller must let the other waiters finish.
+    let rejectAborted
+    const aborted = new Promise((_, reject) => { rejectAborted = reject })
+    const onAbort = () => rejectAborted(combined.reason)
+    combined.addEventListener('abort', onAbort, { once: true })
     try {
-      await this.fetchImpl(this.url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ jsonrpc: '2.0', method, params }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      })
-    } catch {
-      // The notification is advisory; a server that rejects it still serves tools.
+      combined.throwIfAborted()
+      let token = await Promise.race([this.getAccessToken(), aborted])
+      const firstToken = token
+      for (let attempt = 0; ; attempt++) {
+        combined.throwIfAborted()
+        const headers = {
+          'content-type': 'application/json', accept: 'application/json, text/event-stream',
+          authorization: `Bearer ${token}`,
+        }
+        if (this.sessionId !== undefined) headers['mcp-session-id'] = this.sessionId
+        if (method !== 'initialize') headers['mcp-protocol-version'] = this.protocolVersion
+        const response = await this.fetchImpl(this.url, {
+          method: 'POST', headers, body: JSON.stringify(message), signal: combined, redirect: 'error',
+        })
+        if (!response.ok) {
+          await response.body?.cancel()
+          if (response.status === 401 && attempt === 0 && this.onUnauthorized) {
+            combined.throwIfAborted()
+            const grant = await Promise.race([this.onUnauthorized(token), aborted])
+            token = grant.accessToken
+            continue
+          }
+          const code = response.status === 401 ? E.UNAUTHORIZED : E.SERVER_ERROR
+          throw new McpOAuthError(code, `MCP ${method}: HTTP ${response.status}`, { status: response.status })
+        }
+        if (id === undefined) {
+          await response.body?.cancel()
+          return
+        }
+        if (method === 'initialize') this.sessionId = response.headers.get('mcp-session-id') ?? undefined
+        const contentType = response.headers.get('content-type') ?? ''
+        const reply = contentType.includes('text/event-stream')
+          ? await readSseReply(response, id, method)
+          : await readJsonReply(response, id, method)
+        if (reply.jsonrpc !== '2.0' || (('error' in reply) === ('result' in reply))) {
+          throw new McpOAuthError(E.SERVER_ERROR, `MCP ${method}: invalid JSON-RPC response`)
+        }
+        if ('error' in reply) {
+          const code = Number.isInteger(reply.error?.code) ? ` (${reply.error.code})` : ''
+          throw new McpOAuthError(E.MCP_ERROR, `MCP ${method}: JSON-RPC error${code}`)
+        }
+        const serialized = JSON.stringify(reply.result)
+        if (serialized.includes(token) || (firstToken !== token && serialized.includes(firstToken))) {
+          throw new McpOAuthError(E.MCP_ERROR, 'MCP response contains credentials')
+        }
+        return reply.result
+      }
+    } catch (error) {
+      if (timeout.aborted) throw new McpOAuthError(E.SERVER_UNREACHABLE, `MCP ${method}: timeout`)
+      if (combined.aborted) throw new McpOAuthError(E.MCP_ERROR, `MCP ${method}: запрос отменён`)
+      if (error instanceof McpOAuthError) throw error
+      throw new McpOAuthError(E.SERVER_UNREACHABLE, `MCP ${method}: ${describeNetworkError(error)}`)
+    } finally {
+      combined.removeEventListener('abort', onAbort)
     }
   }
 }
@@ -224,8 +216,8 @@ async function readJsonReply(response, id, method) {
   let parsed
   try {
     parsed = text.length === 0 ? undefined : JSON.parse(text)
-  } catch (error) {
-    throw new McpOAuthError(E.SERVER_ERROR, `MCP ${method}: ответ не является JSON`, { cause: error })
+  } catch {
+    throw new McpOAuthError(E.SERVER_ERROR, `MCP ${method}: ответ не является JSON`)
   }
   const messages = Array.isArray(parsed) ? parsed : [parsed]
   const hit = messages.find((message) => message !== null && typeof message === 'object' && message.id === id)
@@ -243,22 +235,31 @@ async function readJsonReply(response, id, method) {
  * @returns {Promise<Record<string, any>>} the JSON-RPC response object.
  */
 async function readSseReply(response, id, method) {
-  const text = await response.text()
-  for (const block of text.split(/\r?\n\r?\n/u)) {
-    /** @type {string[]} */
-    const dataLines = []
-    for (const line of block.split(/\r?\n/u)) {
-      if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /u, ''))
-    }
-    if (dataLines.length === 0) continue
-    let parsed
-    try {
-      parsed = JSON.parse(dataLines.join('\n'))
-    } catch {
-      continue
-    }
-    for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
-      if (message !== null && typeof message === 'object' && message.id === id) return message
+  let pending = ''
+  let data = []
+  let skipLF = false
+  const stream = response.body?.pipeThrough(new TextDecoderStream())
+  if (stream) {
+    for await (const chunk of stream) {
+      pending += chunk
+      while (pending.length) {
+        if (skipLF && pending.startsWith('\n')) pending = pending.slice(1)
+        skipLF = false
+        const end = pending.search(/[\r\n]/u)
+        if (end < 0) break
+        const line = pending.slice(0, end)
+        skipLF = pending[end] === '\r'
+        pending = pending.slice(end + 1)
+        if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /u, ''))
+        if (line !== '' || data.length === 0) continue
+        const event = data.join('\n')
+        data = []
+        let parsed
+        try { parsed = JSON.parse(event) } catch { continue }
+        for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
+          if (message?.id === id) return message
+        }
+      }
     }
   }
   throw new McpOAuthError(E.SERVER_ERROR, `MCP ${method}: в SSE-потоке нет ответа с id ${id}`)

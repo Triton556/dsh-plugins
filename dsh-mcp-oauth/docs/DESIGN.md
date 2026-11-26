@@ -22,8 +22,8 @@ without forking `@deepseek-ai/dsh-mcp-client`.
 
 ## Options
 
-| option | what it is | trade-off |
-|---|---|---|
+| option | what it is | benefits | costs |
+|---|---|---|---|
 | **A. Own MCP client** | the plugin runs OAuth, stores tokens in the Keychain, sends `Authorization` on every request and registers tools itself | tokens stay in the Keychain; full control over 401 / refresh / revoked states; no runtime dependencies | more code: JSON-RPC and SSE are implemented here |
 | B. `dsh-mcp-client` + credential template | the plugin writes `credential:<ref>`; the client substitutes `Bearer` | minimal code; template re-read on reconnect is proven | the shipped credential store is file-based, so tokens would land in a profile file; 401 and refresh failures surface as generic reconnect logs |
 | C. Loopback proxy | `dsh-mcp-client` → local proxy → upstream, proxy injects the token | reuses the client; tokens stay in the Keychain | an extra hop and session/SSE pass-through; error states still go through the client's reconnect policy |
@@ -59,13 +59,13 @@ src/errors.js   stable codes shared by the layers
    endpoint.
 4. The callback validates `state`, accepts `code` or `error`, answers with a
    small page and closes.
-5. The code is exchanged at the token endpoint; the grant is written to the
+5. The code and resource are sent to the token endpoint; the grant is written to the
    Keychain; the MCP client connects and registers tools.
 
 ### Token storage
 
 One generic-password item: `service` + `account=<serverName>`. The payload is
-base64url(JSON): `v, issuer, clientId, accessToken, refreshToken, expiresAt,
+base64url(JSON): `v, issuer, resource, clientId, accessToken, refreshToken, expiresAt,
 scope, tokenType, obtainedAt`. Writes go through `security -i` on stdin (never
 argv) and are read back for verification.
 
@@ -76,9 +76,11 @@ argv) and are read back for verification.
 - `invalid_grant` on refresh → `refresh_expired`; `invalid_client` or
   `unauthorized_client` → `client_revoked`; connection failures →
   `server_unreachable`.
-- On any of those, tool registrations stay in place (no silent disappearance);
-  the call fails with a message that includes the next step, and the instance
-  state becomes `reauth_required`.
+- A rejected grant or client leaves registered tools in `reauth_required` until
+  login. Network failures set `error` and allow a later call to retry.
+- Restoring a grant checks its resource and client ID. Refresh also checks
+  the stored issuer against discovery. Legacy grants without a resource
+  binding require a new login.
 
 ### Tools
 
@@ -91,7 +93,7 @@ as `{content, structuredContent?}` and rendered as text.
 
 - Callback port busy → `port_busy`, no state written.
 - Browser never returns → `login_timeout` after `loginTimeoutMs`.
-- Consent denied → `login_cancelled` with the callback's OAuth error.
+- Consent denied → `login_cancelled` with a local message. OAuth diagnostics stay out of status and tool results.
 - Wrong `state` → the callback answers 400 and keeps waiting for the real one.
 - Corrupted Keychain payload → loud error asking for a new sign-in.
 - Tool-name conflict in the registry → partial registration is rolled back and
@@ -104,7 +106,5 @@ temporary macOS keychain. The suites check the PKCE challenge against the
 verifier, code exchange, refresh before expiry, 401 → refresh → retry,
 `invalid_grant`, `invalid_client`, an unreachable server, a busy callback port,
 wrong `state`, SSE parsing, pagination, name normalization and that no token or
-verifier text appears in logs or tool results. The live scenarios (real browser
-sign-in, a real MCP server, a forced refresh and a rejected refresh) were run
-against a real deployment; they are not part of the repository suite because
-they need an interactive login and a particular server.
+verifier text appears in logs or tool results. Live browser sign-in requires a real deployment and is
+outside the automated suite.
