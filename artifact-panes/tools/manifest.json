@@ -13,8 +13,8 @@
     },
     {
       "name": "bridge.js",
-      "bytes": 14521,
-      "sha256": "4d094616c08a05268f6dbf497c2f07c0f857cf6e30f402c18c6af706e21bb539"
+      "bytes": 17533,
+      "sha256": "2e4dd4839d5bef176aa18b1d118b1ce83e793e9d811065b482800f7dad44209e"
     },
     {
       "name": "host.js",
@@ -28,8 +28,8 @@
     },
     {
       "name": "client.js",
-      "bytes": 19441,
-      "sha256": "73cd97bd51b82b9207dc04040cf130bcd3c9f983a67fad4dedd98c028b0b08ca"
+      "bytes": 19530,
+      "sha256": "60c2c200eca4086a9ca1ed9f720ddb300ae55db96f6a618d6bc8e934354a86b0"
     },
     {
       "name": "capture.js",
@@ -48,13 +48,13 @@
     },
     {
       "name": "client-bundle.js",
-      "bytes": 36529,
-      "sha256": "c97f3d3b1af83c959415f2d034fca729d391552d58ce76c71378faa0cf36fead"
+      "bytes": 36618,
+      "sha256": "148d55c35cc287d66e336c135c59c7da6e076e9b6380fefcacb6fb419edd73c8"
     },
     {
       "name": "integration-fragments.txt",
-      "bytes": 62612,
-      "sha256": "da02be921abc0f0ee1bcd22bce5bae2564b2f0bca7ee010de01b533756ddd19f"
+      "bytes": 62701,
+      "sha256": "03af3a8f08bd295b7eb1519b069b734bb2c3a472627b916fccdde3964c682880"
     },
     {
       "name": "tool-schemas.json",

@@ -68,7 +68,7 @@ Authorization: Bearer <private per-session capability>
 Content-Type: application/json
 ```
 
-The body permits `op`, `sessionId`, `clientId`, `instance`, `id`, `phase`, `value`. Operations are `poll`, `heartbeat`, `receipt`; receipts are `start` and `done`. Session fields here come from the authenticated client bootstrap, never from the model tool input. There is no public credential or submit-command endpoint.
+The body permits `op`, `sessionId`, `clientId`, `instance`, `id`, `phase`, `value`. Operations are `wait`, `poll`, `heartbeat`, `receipt`; `wait` is the long-poll used by the current client, while `poll` and `heartbeat` remain for compatibility; receipts are `start` and `done`. Session fields here come from the authenticated client bootstrap, never from the model tool input. There is no public credential or submit-command endpoint.
 
 No static asset route is required when using the generated fragments below. If you prefer a fixed static route later, serve only the two known JS assets, not a generic path or bootstrap file. Do not fetch the dispatcher from within the artifact: its CSP denies connections.
 
@@ -76,7 +76,7 @@ No static asset route is required when using the generated fragments below. If y
 
 `client.js` uses `window.__ModuleLoader__.load({ factory(require) { ... } })`; it is not an ESM file. Do not insert an ESM import there.
 
-1. Insert the complete contents of `tools/integration-fragments.txt` once inside the existing factory, after React/ReactDOM setup and before component declarations. This defines `window.DSHArtifactToolsV1` and the fixed dispatcher string. No code in that fragment starts a poller until the coordinator is explicitly created.
+1. Insert the complete contents of `tools/integration-fragments.txt` once inside the existing factory, after React/ReactDOM setup and before component declarations. This defines `window.DSHArtifactToolsV1` and the fixed dispatcher string. No code in that fragment starts the client runtime until the coordinator is explicitly created.
 2. Declare a factory-local `let artifactToolsCoordinator = null;`.
 3. Inside client `apply(ctx)`, after the sidebar/remote services are available, add:
 
@@ -100,7 +100,7 @@ ctx.effect(() => {
 }, 'artifact-panes: tools-v1 client');
 ```
 
-The coordinator subscribes to `ctx.sidebarRight.mounted`, not `currentSessionId()` or `lastSessionId`. On session switch it stops the old poller/heartbeat, closes ports and starts a caller-bound runtime for the mounted session only. Retained iframe documents reconnect through a fresh document lease. It does not switch chats.
+The coordinator subscribes to `ctx.sidebarRight.mounted`, not `currentSessionId()` or `lastSessionId`. On session switch it stops the old long-poll runtime, closes ports and starts a caller-bound runtime for the mounted session only. Retained iframe documents reconnect through a fresh document lease. It does not switch chats.
 
 The staged `nativeTabMetadata` uses the observed `sidebar.tabsIn(sessionId)` implementation. It is not promised by the public interface; feature-check it, pin the source manifest and retest on DSH upgrades. The metadata returned to the model has only tab ID, safe kind and active flag for non-artifact tabs.
 
@@ -231,9 +231,9 @@ The first tool call creates a private capability file at:
 
 This is plugin transport state, **not** the command journal. It contains a per-host-lifetime random 256-bit capability plus caller/client identifiers. It has no chat or typed/query data. The host writes mode 0600 with atomic temp-file rename; Windows ACL privacy still requires deployment verification. Parent paths are canonicalized and symlink redirection outside the caller workspace is rejected. It is not served by HTTP and must be excluded from generic workspace/artifact exposure. The client reads only its mounted session's file through the already authenticated DSH `workspaceFiles.readBytes(sessionId, relativePath, {}, signal)` remote, decoding `res.value.data` as in the existing client.
 
-Suggested UX sequence: `artifact_list` → allow first heartbeat (poll ≤300 ms) → `artifact_open` → `artifact_query` / `artifact_act` → `artifact_wait` / query → optional screenshot. If an open is the very first call, it can return `CLIENT_STALE` with `effect:none` while bootstrap starts; retry only after heartbeat. Unknown mutations must never be automatically repeated.
+Suggested UX sequence: `artifact_list` → allow the first long-poll `wait` to start (no timer) → `artifact_open` → `artifact_query` / `artifact_act` → `artifact_wait` / query → optional screenshot. If an open is the very first call, it can return queued (or `CLIENT_STALE` for non-deferrable work) while bootstrap starts; retry only after the client is live. Unknown mutations must never be automatically repeated.
 
-Memory queue: 32 pending per session; one delivered/started command per session; 15 s command deadline; 18 s tool timeout; poll 300 ms, heartbeat 1.5 s, stale after 6 s; 256 metadata-only journal entries. The client sends a start receipt and waits for host acknowledgement before execution. A missing done receipt after start is `UNKNOWN_EFFECT`. There is no replay on process restart or client replacement. This is at-most-once delivery within the current broker lifetime, not transactional exactly-once execution.
+Memory queue: 32 pending per session; one delivered/started command per session; 15 s command deadline; 18 s tool timeout; a long-poll `wait` is open for up to 20 s and an open wait is live; the legacy `heartbeat` grace is 6 s and `poll` remains supported; 256 metadata-only journal entries. The client sends a start receipt and waits for host acknowledgement before execution. A missing done receipt after start is `UNKNOWN_EFFECT`. There is no replay on process restart or client replacement. This is at-most-once delivery within the current broker lifetime, not transactional exactly-once execution.
 
 ## 9. Integration verification and rollback
 

@@ -3,11 +3,11 @@ import { LIMITS, VERSION, MUTATING, checkInput, fail, result, errorResult, bound
 
 // Memory-only queue. No replay after restart. Journal contains metadata only.
 export class CommandBroker {
-  constructor({ now = Date.now, heartbeatMs = LIMITS.heartbeat } = {}) { this.now = now; this.heartbeatMs = heartbeatMs; this.clients = new Map(); this.commands = new Map(); this.journal = []; this.closed = false; }
+  constructor({ now = Date.now, heartbeatMs = LIMITS.heartbeat, waitMs = 20000 } = {}) { this.now = now; this.heartbeatMs = heartbeatMs; this.waitMs = waitMs; this.clients = new Map(); this.commands = new Map(); this.journal = []; this.closed = false; }
   bind(sessionId) {
     const old = this.clients.get(sessionId);
     if (old) return { version: VERSION, sessionId, clientId: old.id, token: old.token };
-    const client = { id: randomUUID(), token: randomBytes(32).toString('base64url'), seen: 0, instance: null };
+    const client = { id: randomUUID(), token: randomBytes(32).toString('base64url'), seen: 0, instance: null, waiting: null };
     this.clients.set(sessionId, client);
     return { version: VERSION, sessionId, clientId: client.id, token: client.token };
   }
@@ -24,7 +24,14 @@ export class CommandBroker {
   // mere existence of a capability, decides whether a command may block.
   live(sessionId) {
     const c = this.clients.get(sessionId);
-    return !this.closed && !!c && c.instance !== null && this.now() - c.seen < this.heartbeatMs;
+    if (this.closed || !c || c.instance === null) return false;
+    // An open long-poll is liveness that does not depend on browser timers.
+    if (c.waiting || this.now() - c.seen < this.heartbeatMs) return true;
+    // A command being executed is a live client even before the next wait.
+    for (const q of this.commands.values()) {
+      if (q.sessionId === sessionId && q.clientId === c.id && q.instance === c.instance && (q.state === 'delivered' || q.state === 'started')) return true;
+    }
+    return false;
   }
   pending(sessionId) {
     this.sweep();
@@ -51,12 +58,14 @@ export class CommandBroker {
     if ([...this.commands.values()].filter(q => q.sessionId === sessionId).length >= LIMITS.queue) return errorResult(new ToolError('QUEUE_FULL', 'Session command queue is full'), context);
     const q = { id: randomUUID(), name, args: structuredClone(args), context, sessionId, clientId: c.id, state: 'queued', deadline: this.now() + Math.min(Math.max(ttlMs, 1), LIMITS.deferred), waiting: false, deferrable: true, deferred: true, resolve: () => {}, signal: null, abort: null };
     this.commands.set(q.id, q); this.log(q, q.state);
-    return this.queuedResult(q);
+    const queued = this.queuedResult(q);
+    this.wake(sessionId);
+    return queued;
   }
   heartbeat(auth, instance) {
     const c = this.authenticate(auth);
     if (typeof instance !== 'string' || instance.length > 80 || !instance) fail('INVALID_INPUT', 'Invalid client instance');
-    if (c.instance && c.instance !== instance && this.now() - c.seen < this.heartbeatMs) fail('CLIENT_OWNED', 'Another live client owns this session');
+    if (c.instance && c.instance !== instance && (c.waiting || this.now() - c.seen < this.heartbeatMs)) fail('CLIENT_OWNED', 'Another live client owns this session');
     if (c.instance && c.instance !== instance) this.detachCommands(c, 'Renderer connection expired');
     c.instance = instance; c.seen = this.now();
     return { version: VERSION, serverTime: this.now() };
@@ -69,6 +78,7 @@ export class CommandBroker {
     const c = this.authenticate(auth);
     if (typeof instance !== 'string' || !instance) fail('INVALID_INPUT', 'Invalid client instance');
     if (c.instance !== instance) return { version: VERSION, detached: false };
+    c.waiting?.settle(null);
     this.detachCommands(c, 'Renderer detached');
     c.instance = null; c.seen = 0;
     return { version: VERSION, detached: true };
@@ -99,8 +109,55 @@ export class CommandBroker {
     q.state = 'delivered'; q.instance = instance; this.log(q, q.state);
     return { version: VERSION, id: q.id, name: q.name, args: q.args, sessionId: q.sessionId, clientId: q.clientId, deadline: q.deadline, ...(q.deferred ? { deferred: true } : {}) };
   }
+  wait(auth, instance, signal) {
+    this.heartbeat(auth, instance);
+    const c = this.clients.get(auth.sessionId);
+    const immediate = this.poll(auth, instance);
+    if (immediate) return Promise.resolve(immediate);
+    if (signal?.aborted) return Promise.resolve(null);
+    if (c.waiting) c.waiting.settle(null);
+    return new Promise(resolve => {
+      const waiter = {
+        done: false,
+        timer: null,
+        settle: (data) => {
+          if (waiter.done) return;
+          waiter.done = true;
+          clearTimeout(waiter.timer);
+          if (signal) signal.removeEventListener('abort', onAbort);
+          if (c.waiting === waiter) c.waiting = null;
+          resolve(data);
+        },
+        wake: () => {
+          if (waiter.done) return;
+          let data;
+          try { data = this.poll(auth, instance); }
+          catch { waiter.settle(null); return; }
+          if (data) waiter.settle(data);
+        },
+      };
+      const onAbort = () => {
+        if (c.waiting === waiter) c.waiting = null;
+        if (c.instance === instance) { c.instance = null; c.seen = 0; }
+        waiter.settle(null);
+      };
+      c.waiting = waiter;
+      waiter.timer = setTimeout(() => { c.seen = this.now(); waiter.settle(null); }, this.waitMs);
+      if (signal) {
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      // A command may have been queued between the immediate poll and the
+      // waiter registration. Re-check after the waiter is visible to submit().
+      waiter.wake();
+    });
+  }
+  wake(sessionId) {
+    const c = this.clients.get(sessionId);
+    if (c?.waiting) c.waiting.wake();
+  }
   receipt(auth, instance, id, phase, value) {
-    const c = this.authenticate(auth); const q = this.commands.get(id);
+    const c = this.authenticate(auth); c.seen = this.now(); const q = this.commands.get(id);
     if (!q || q.clientId !== c.id || q.sessionId !== auth.sessionId || q.instance !== instance || c.instance !== instance) fail('STALE_COMMAND', 'Command is no longer owned by this client');
     if (this.now() >= q.deadline) { this.expire(q); fail('STALE_COMMAND', 'Command deadline passed'); }
     if (phase === 'start') {
@@ -136,6 +193,7 @@ export class CommandBroker {
       q.signal = signal;
       this.commands.set(id, q); this.log(q, q.state);
       if (signal?.aborted) q.abort(); else signal?.addEventListener('abort', q.abort, { once: true });
+      this.wake(sessionId);
     });
   }
   expire(q, why) {
@@ -162,7 +220,7 @@ export class CommandBroker {
     if (!this.commands.delete(q.id)) return;
     clearTimeout(q.timer); clearTimeout(q.graceTimer); q.signal?.removeEventListener('abort', q.abort); this.log(q, value.ok ? 'done' : value.error.code); q.args = null; q.resolve(value);
   }
-  dispose() { this.closed = true; for (const q of [...this.commands.values()]) this.expire(q); this.clients.clear(); }
+  dispose() { this.closed = true; for (const c of this.clients.values()) c.waiting?.settle(null); for (const q of [...this.commands.values()]) this.expire(q); this.clients.clear(); }
 }
 
 // Routes are never a bootstrap endpoint. Capability is obtained through the
@@ -171,7 +229,7 @@ export function createBridgeHandler(broker, { allowedOrigin, allowedHost }) {
   if (!allowedOrigin || !allowedHost) throw new Error('Explicit DSH origin/host required');
   const loopback = (address) => address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
   return async (req, res) => {
-    const send = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); };
+    const send = (status, data) => { if (res.writableEnded || res.destroyed) return; res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); };
     try {
       const origin = req.headers.origin;
       // The Desktop renderer reaches the Host through the dsh-app:// proxy,
@@ -187,6 +245,14 @@ export function createBridgeHandler(broker, { allowedOrigin, allowedHost }) {
       const auth = { sessionId: body.sessionId, clientId: body.clientId, token: String(req.headers.authorization || '').replace(/^Bearer /, '') };
       let data;
       if (body.op === 'poll') data = broker.poll(auth, body.instance);
+      else if (body.op === 'wait') {
+        const controller = new AbortController();
+        const onClose = () => controller.abort();
+        res.once('close', onClose);
+        try { data = await broker.wait(auth, body.instance, controller.signal); }
+        finally { res.off('close', onClose); }
+        if (controller.signal.aborted) return;
+      }
       else if (body.op === 'heartbeat') data = broker.heartbeat(auth, body.instance);
       else if (body.op === 'bye') data = broker.bye(auth, body.instance);
       else if (body.op === 'receipt') data = broker.receipt(auth, body.instance, body.id, body.phase, body.value);
