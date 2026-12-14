@@ -20,6 +20,9 @@ if (-not (Test-Path (Join-Path $root 'extension\manifest.json'))) {
 
 if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
 & $csc /nologo /target:exe /platform:x64 /optimize+ "/out:$hostExe" $hostSource
+if ($LASTEXITCODE -ne 0) {
+  throw "build failed: csc exited $LASTEXITCODE (a running NativeHost.exe holds the file; close the browser or stop the host, then rebuild)"
+}
 if (-not (Test-Path $hostExe)) { throw "build failed: $hostExe" }
 Write-Host "built: $hostExe ($((Get-Item $hostExe).Length) bytes)"
 Write-Host (Get-Content (Join-Path $root 'extension-id.txt') -Raw).Trim()
