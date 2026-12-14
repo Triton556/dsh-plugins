@@ -19,6 +19,15 @@ Agents working in this repository: read [`AGENTS.md`](AGENTS.md) first. It carri
 the working rules (research, design, approval, reporting) and the build/verify
 steps for every package here.
 
+## Fresh machine
+
+`bootstrap/` installs this setup on another Windows PC: the three bundles, the
+Claude-style skin from npm, the harness-level `AGENTS.md`, the optional custom
+skills, and the UI/skin profile layer. Start with
+[`bootstrap/README.md`](bootstrap/README.md); the agent runbook is
+[`bootstrap/INSTALL.md`](bootstrap/INSTALL.md). The browser extension and its
+native-messaging registration stay manual, as the hard rules require.
+
 ## `dsh-computer-use` in detail
 
 Registered as a bundle in the desktop profile; every tool returns `{ ok, text }`,
