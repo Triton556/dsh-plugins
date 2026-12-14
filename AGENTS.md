@@ -97,7 +97,7 @@ to judge.
 
 | Package | Build and verify |
 | --- | --- |
-| `artifact-panes` | `node --test test/` (eight suites: client, host, csp, picker, survey, annotations, external-root, queue) |
+| `artifact-panes` | `node --test test/` (eleven suites, including client, host, csp, picker, survey, annotations, external-root, queue, push) |
 | `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
 | `dsh-browser-bridge` | `powershell -ExecutionPolicy Bypass -File build.ps1`, then `install-host.ps1`, then load `extension/` unpacked at `chrome://extensions`; verify with `check.ps1` and `node bridge.mjs '{"cmd":"ping"}'` |
 | `bootstrap` | `powershell -ExecutionPolicy Bypass -File bootstrap/install.ps1 -DryRun` (file-level install only; it builds the bridge host and writes `AGENTS.md` and the profile UI layer, never plugins) |

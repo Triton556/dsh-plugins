@@ -288,40 +288,46 @@ function createChannel(fetch, endpoint, capability, instance) {
   };
 }
 function startClient({ sessionId, readBootstrap, adapter, fetch, endpoint = '/artifact-panes/tools-v1/channel', crypto, onStatus = () => {} }) {
-  const abort = new AbortController(), instance = crypto.randomUUID(); let channel, capability, busy = false, stopped = false;
-  const tick = async () => {
-    if (stopped || busy) return; busy = true;
-    try {
-      if (!channel) {
-        const c = await readBootstrap(sessionId,abort.signal);
-        if (c.version !== VERSION || c.sessionId !== sessionId || typeof c.token !== 'string' || typeof c.clientId !== 'string') fail('UNAUTHORIZED','Bootstrap identity mismatch');
-        capability = c;
-        channel = createChannel(fetch,endpoint,c,instance);
+  const abort = new AbortController(), instance = crypto.randomUUID(); let channel, capability, stopped = false;
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // The open long-poll is both the command channel and liveness. Chromium
+  // throttles timers in a hidden/minimized window, but network responses still
+  // arrive, so the next command does not wait for a polling interval.
+  const run = async () => {
+    while (!stopped) {
+      try {
+        if (!channel) {
+          const c = await readBootstrap(sessionId,abort.signal);
+          if (c.version !== VERSION || c.sessionId !== sessionId || typeof c.token !== 'string' || typeof c.clientId !== 'string') fail('UNAUTHORIZED','Bootstrap identity mismatch');
+          capability = c;
+          channel = createChannel(fetch,endpoint,c,instance);
+        }
+        const cmd = await channel('wait',{},abort.signal);
+        if (stopped) return;
+        if (!cmd) { onStatus({state:'ready',sessionId}); continue; }
+        if (cmd.sessionId !== sessionId || cmd.version !== VERSION || cmd.deadline <= Date.now()) fail('STALE_COMMAND','Command identity/deadline mismatch');
+        // Host must ACK start BEFORE any mutation. Lost ACK means no execution.
+        await channel('receipt',{id:cmd.id,phase:'start'},abort.signal);
+        if (Date.now() >= cmd.deadline || stopped) fail('TIMEOUT','Command expired before local execution');
+        let value;
+        const operation = new AbortController(),cancel = () => operation.abort();
+        abort.signal.addEventListener('abort',cancel,{once:true});
+        const deadlineTimer = setTimeout(cancel,Math.max(1,cmd.deadline-Date.now()));
+        try { value = await adapter.execute(cmd,operation.signal); }
+        catch(e) { value = errorResult(e,{sessionId,...cmd.args.target,path:cmd.args.path},cmd.id); }
+        finally {clearTimeout(deadlineTimer);abort.signal.removeEventListener('abort',cancel);}
+        if (stopped) return;
+        await channel('receipt',{id:cmd.id,phase:'done',value},abort.signal);
+        onStatus({state:'receipt',sessionId,commandId:cmd.id,effect:value.effect});
+      } catch(e) {
+        if (stopped) return;
+        onStatus({state:'error',sessionId,code:e.code || 'BRIDGE_UNAVAILABLE'});
+        // Never replay an execution, even when sending its done receipt failed.
+        if (['UNAUTHORIZED','STALE_COMMAND'].includes(e.code)) channel = null;
+        await delay(500);
       }
-      const cmd = await channel('poll',{},abort.signal);
-      if (!cmd) { onStatus({state:'ready',sessionId}); return; }
-      if (cmd.sessionId !== sessionId || cmd.version !== VERSION || cmd.deadline <= Date.now()) fail('STALE_COMMAND','Command identity/deadline mismatch');
-      // Host must ACK start BEFORE any mutation. Lost ACK means no execution.
-      await channel('receipt',{id:cmd.id,phase:'start'},abort.signal);
-      if (Date.now() >= cmd.deadline || stopped) fail('TIMEOUT','Command expired before local execution');
-      let value;
-      const operation = new AbortController(),cancel = () => operation.abort();
-      abort.signal.addEventListener('abort',cancel,{once:true});
-      const deadlineTimer = setTimeout(cancel,Math.max(1,cmd.deadline-Date.now()));
-      try { value = await adapter.execute(cmd,operation.signal); }
-      catch(e) { value = errorResult(e,{sessionId,...cmd.args.target,path:cmd.args.path},cmd.id); }
-      finally {clearTimeout(deadlineTimer);abort.signal.removeEventListener('abort',cancel);}
-      if (stopped) return;
-      await channel('receipt',{id:cmd.id,phase:'done',value},abort.signal);
-      onStatus({state:'receipt',sessionId,commandId:cmd.id,effect:value.effect});
-    } catch(e) {
-      onStatus({state:'error',sessionId,code:e.code || 'BRIDGE_UNAVAILABLE'});
-      // Never replay an execution, even when sending its done receipt failed.
-      if (['UNAUTHORIZED','STALE_COMMAND'].includes(e.code)) channel = null;
-    } finally { busy = false; }
+    }
   };
-  const pollTimer = setInterval(tick,300);
-  const heartbeat = setInterval(() => { if (channel && !stopped) channel('heartbeat',{},abort.signal).catch(e=>onStatus({state:'error',code:e.code || 'BRIDGE_UNAVAILABLE',sessionId})); },1500);
   // Unmounting the session (the user switched chats) is a fact the host needs
   // now, not after the heartbeat expires. Best effort: the deadline still guards
   // a lost beacon, and a queued deferrable command keeps its intent either way.
@@ -331,8 +337,8 @@ function startClient({ sessionId, readBootstrap, adapter, fetch, endpoint = '/ar
       fetch(endpoint,{method:'POST',mode:'same-origin',credentials:'same-origin',cache:'no-store',keepalive:true,headers:{'Content-Type':'application/json',Authorization:'Bearer '+capability.token},body:JSON.stringify({op:'bye',sessionId:capability.sessionId,clientId:capability.clientId,instance})}).catch?.(()=>{});
     } catch (e) { /* an unloading page may refuse the request */ }
   };
-  tick();
-  return { stop() { stopped = true; clearInterval(pollTimer); clearInterval(heartbeat); detach(); abort.abort(); }, tick };
+  run();
+  return { stop() { stopped = true; detach(); abort.abort(); } };
 }
 
 async function readWorkspaceBootstrap(ctx, sessionId, signal) {
