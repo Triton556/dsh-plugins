@@ -1,0 +1,40 @@
+# UI, skin and locale layer for this profile, applied after the bundle layers.
+# Copied by bootstrap/install.ps1; only the sections below are personal UI state.
+# Bundles are installed separately (bootstrap/profile/plugins.txt).
+
+- id: ui-settings-account
+  name: "@deepseek-ai/dsh-client-ui-settings-account"
+  config:
+    version: 1
+    step: done
+    purpose: null
+    process: standard
+    completion: skipped
+    usage: compact
+    developerTools: false
+
+- id: ui-chat
+  name: "@deepseek-ai/dsh-client-ui-chat"
+  config:
+    transcriptView: standard
+    performanceUsage: compact
+
+- id: ui-settings
+  name: "@deepseek-ai/dsh-client-ui-settings"
+  config:
+    enabled: false
+
+- id: ui-skin-claude-style
+  name: dsh-claude-style
+  config:
+    brand: deepseek
+    sodium: on
+    statsPosition: footer
+    billingCurrency: USD
+    ongoingIndicator: ring
+    chatSend: false
+
+- id: locale
+  name: "@deepseek-ai/dsh-client-locale"
+  config:
+    preference: en

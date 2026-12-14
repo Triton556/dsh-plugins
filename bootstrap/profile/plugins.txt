@@ -1,0 +1,16 @@
+# Bundles to install on the target, one per line: <kind> <target>
+#
+# local = a directory relative to the repository root; install it with
+#         plugin_manager install_bundle and the ABSOLUTE directory as target.
+# npm   = a package spec resolved through the configured registry.
+#
+# Keep the clone after installation: the profile links these directories, and the
+# browser-bridge plugin spawns ../bridge.mjs next to its own package.
+#
+# On a machine behind an internal registry (Artifactory and the like), replace the
+# npm line with the spec that registry serves, or point the profile's npm config
+# at that registry first.
+local artifact-panes
+local dsh-computer-use
+local dsh-browser-bridge/plugin
+npm dsh-claude-style@0.22.0

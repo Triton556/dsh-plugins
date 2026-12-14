@@ -11,6 +11,7 @@ second, code third, and report every step.
 | `artifact-panes/` | DSH sidebar plugin that renders workspace HTML artifacts. File rewrites are applied immediately; there is no "Apply" step. |
 | `dsh-computer-use/` | Desktop control tools for DSH: windows, occlusion-proof screenshots, mouse/keyboard, UI Automation, OCR, frame recording. |
 | `dsh-browser-bridge/` | Browser automation over an MV3 extension plus a native messaging host: accessibility snapshots and trusted input in an already running browser, with no debug port. |
+| `bootstrap/` | Fresh-machine payload: `install.ps1` (file-level install), the harness `AGENTS.template.md`, the custom skills, the UI/skin profile layer, `plugins.txt`, and the agent runbook `INSTALL.md`. |
 | `docs/`, `artifacts/`, `tools/` | Reference docs, sample artifacts, helper scripts. |
 
 ## Report everything, ask whenever the answer changes the work
@@ -96,9 +97,10 @@ to judge.
 
 | Package | Build and verify |
 | --- | --- |
-| `artifact-panes` | `node --test test/` (six suites: client, host, csp, picker, survey, annotations) |
+| `artifact-panes` | `node --test test/` (eight suites: client, host, csp, picker, survey, annotations, external-root, queue) |
 | `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
 | `dsh-browser-bridge` | `powershell -ExecutionPolicy Bypass -File build.ps1`, then `install-host.ps1`, then load `extension/` unpacked at `chrome://extensions`; verify with `check.ps1` and `node bridge.mjs '{"cmd":"ping"}'` |
+| `bootstrap` | `powershell -ExecutionPolicy Bypass -File bootstrap/install.ps1 -DryRun` (file-level install only; it builds the bridge host and writes `AGENTS.md` and the profile UI layer, never plugins) |
 
 `dsh-browser-bridge` details:
 
@@ -109,6 +111,22 @@ to judge.
   service worker does not re-read the files from disk.
 - `reload-extension.ps1` reloads it through UI Automation; it needs the
   `chrome://extensions` tab to be the active one.
+
+## Fresh machine (bootstrap)
+
+`bootstrap/` reproduces this DSH setup on another Windows PC. Read
+`bootstrap/INSTALL.md` (agent runbook) and `bootstrap/README.md` (human view).
+
+- The agent may: clone, run `install.ps1` (files only), build the bridge host, run
+  `check.ps1` diagnostics, install the bundles listed in
+  `bootstrap/profile/plugins.txt` with `plugin_manager`, and verify with
+  `list_bundles` / `dsh --dump-config`.
+- The user must: load `dsh-browser-bridge/extension` unpacked, run
+  `install-host.ps1` (HKCU registration), and restart DSH.
+- The profile links the package directories, so the clone is the installation:
+  never move or delete it after installing.
+- Credentials, the knowledge-base vault, sessions and the model/provider config are
+  deliberately not in the repository; the bootstrap ships the UI/skin layer only.
 
 ## Hard rules for this repository
 
