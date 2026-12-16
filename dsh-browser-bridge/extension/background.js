@@ -30,6 +30,33 @@ function invalidateSnapshot(tabId) {
   snapshotReads.delete(tabId);
 }
 
+// ------------------------------------------------------------- tab marking
+
+// The toolbar action shows, per tab, that DSH is working there: an orange "AI"
+// badge while the debugger is attached, a grey one while the tab is only
+// claimed, nothing otherwise. The page itself is never modified.
+const BADGE_ATTACHED = { text: 'AI', color: '#F97316', title: 'DeepSeek Harness controls this tab' };
+const BADGE_CLAIMED = { text: 'AI', color: '#6B7280', title: 'DeepSeek Harness claimed this tab (idle)' };
+const BADGE_IDLE = { text: '', color: '#6B7280', title: 'DSH Browser Bridge' };
+
+function badgeFor(tabId) {
+  if (attached.has(tabId)) return BADGE_ATTACHED;
+  if (claims.has(tabId)) return BADGE_CLAIMED;
+  return BADGE_IDLE;
+}
+
+// Fire-and-forget: a closed tab or a missing action API must never fail a
+// command. Each call is wrapped so a synchronous throw is swallowed too.
+function markTab(tabId) {
+  const action = chrome.action;
+  if (!action || tabId === undefined || tabId === null) return;
+  const state = badgeFor(tabId);
+  const quiet = (fn) => { try { Promise.resolve(fn()).catch(() => {}); } catch (_) { /* ignore */ } };
+  quiet(() => action.setBadgeBackgroundColor({ tabId, color: state.color }));
+  quiet(() => action.setBadgeText({ tabId, text: state.text }));
+  quiet(() => action.setTitle({ tabId, title: state.title }));
+}
+
 // ------------------------------------------------------------------ plumbing
 
 function call(fn, thisArg, ...args) {
@@ -142,6 +169,7 @@ async function attach(tabId) {
     if (!/already attached/i.test(String(error && error.message))) throw error;
   }
   attached.add(tabId);
+  markTab(tabId);
   scheduleDetach(tabId);
 }
 
@@ -149,20 +177,43 @@ async function detach(tabId) {
   cancelDetach(tabId);
   if (!attached.has(tabId)) return;
   attached.delete(tabId);
+  markTab(tabId);
   try { await call(chrome.debugger.detach, chrome.debugger, { tabId }); } catch (_) { /* ignore */ }
 }
 
 chrome.debugger.onDetach.addListener((source) => {
-  if (source && source.tabId !== undefined) { attached.delete(source.tabId); cancelDetach(source.tabId); }
+  if (source && source.tabId !== undefined) { attached.delete(source.tabId); cancelDetach(source.tabId); markTab(source.tabId); }
 });
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'loading' || change.url !== undefined) invalidateSnapshot(tabId);
   if (change.status === 'loading' || change.url !== undefined || change.discarded === true) shotReads.delete(tabId);
+  // Re-assert the per-tab badge after a navigation commits, so it survives one.
+  if (change.status === 'complete' && (attached.has(tabId) || claims.has(tabId))) markTab(tabId);
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   attached.delete(tabId); cancelDetach(tabId); claims.delete(tabId); invalidateSnapshot(tabId);
   shotReads.delete(tabId);
 });
+
+// Tabs DSH currently holds (attached or claimed), with their live title, for
+// status displays. A tab that vanished falls back to the claim record.
+async function markedTabs() {
+  const ids = [...new Set([...attached, ...claims.keys()])];
+  const out = [];
+  for (const id of ids) {
+    const claim = claims.get(id);
+    let tab = null;
+    try { tab = await withTimeout(tabsGet(id), 1000, 'tabs.get'); } catch (_) { /* closed or slow */ }
+    out.push({
+      id,
+      title: String((tab && tab.title) || (claim && claim.title) || ''),
+      url: String((tab && tab.url) || (claim && claim.url) || ''),
+      attached: attached.has(id),
+      claimed: claims.has(id),
+    });
+  }
+  return out;
+}
 
 async function pickTab(args) {
   if (args.tabId !== undefined && args.tabId !== null) return Number(args.tabId);
@@ -357,6 +408,7 @@ async function withMutation(tabId, fn) {
     attached.delete(tabId);
     cancelDetach(tabId);
     invalidateSnapshot(tabId);
+    markTab(tabId);
     throw new Error('Browser action may already have run. Inspect the tab again before retrying.', { cause: error });
   }
 }
@@ -512,7 +564,7 @@ async function pageNavigate(tabId, url) {
 async function run(cmd, args) {
   switch (String(cmd || '').toLowerCase()) {
     case 'ping':
-      return { ok: true, host: HOST_NAME, rev: 'm1.1', attached: [...attached], claimed: [...claims.keys()] };
+      return { ok: true, host: HOST_NAME, rev: 'm1.2', attached: [...attached], claimed: [...claims.keys()], tabs: await markedTabs() };
 
     case 'tabs.list': {
       const all = await tabsQuery({});
@@ -520,7 +572,7 @@ async function run(cmd, args) {
         tabs: all.map((t) => ({
           id: t.id, windowId: t.windowId, title: t.title, url: t.url,
           active: t.active, pinned: t.pinned, status: t.status,
-          claimed: claims.has(t.id),
+          claimed: claims.has(t.id), attached: attached.has(t.id),
         })),
       };
     }
@@ -536,6 +588,7 @@ async function run(cmd, args) {
         throw new Error('url changed; refusing to claim: ' + (tab.url || ''));
       }
       claims.set(tabId, { title: tab.title || '', url: tab.url || '', at: Date.now() });
+      markTab(tabId);
       return { tabId, title: tab.title || null, url: tab.url || null, claimed: true };
     }
 
@@ -543,6 +596,7 @@ async function run(cmd, args) {
       const tabId = await pickTab(args);
       claims.delete(tabId);
       await detach(tabId);
+      markTab(tabId);
       return { tabId, claimed: false };
     }
 

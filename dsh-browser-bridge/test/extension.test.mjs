@@ -137,3 +137,66 @@ test('screenshot rejects a same-URL reload and preserves the exact tab on focus 
   assert.equal(shot.tabId, 25);
   assert.equal(shot.data, 'pixels-of-a');
 });
+
+function recordBadges() {
+  const calls = [];
+  chrome.action = {
+    setBadgeText: async (o) => { calls.push(['text', o.tabId, o.text]); },
+    setBadgeBackgroundColor: async (o) => { calls.push(['color', o.tabId, o.color]); },
+    setTitle: async (o) => { calls.push(['title', o.tabId, o.title]); },
+  };
+  const last = (kind, tabId) => calls.filter((c) => c[0] === kind && c[1] === tabId).at(-1)?.[2];
+  return { calls, last };
+}
+
+test('attaching marks the tab with an orange AI badge; idle detach clears it', async () => {
+  const badge = recordBadges();
+  chrome.debugger.attach = async () => {};
+  chrome.debugger.detach = async () => {};
+  await vm.runInContext('attach(31)', context);
+  assert.equal(badge.last('text', 31), 'AI');
+  assert.equal(badge.last('color', 31), '#F97316');
+  assert.equal(badge.last('title', 31), 'DeepSeek Harness controls this tab');
+  await vm.runInContext('detach(31)', context);
+  assert.equal(badge.last('text', 31), '');
+});
+
+test('Chrome-side detach (infobar Cancel) clears the badge', async () => {
+  const badge = recordBadges();
+  chrome.debugger.attach = async () => {};
+  await vm.runInContext('attach(32)', context);
+  listeners.get('detach')({ tabId: 32 });
+  assert.equal(badge.last('text', 32), '');
+  assert.equal(vm.runInContext('attached.has(32)', context), false);
+});
+
+test('claim shows a grey badge, release clears it, ping and tabs.list expose state', async () => {
+  const badge = recordBadges();
+  chrome.tabs.get = async (id) => ({ id, title: 'Fixture ' + id, url: 'https://fixture.invalid/' + id, status: 'complete' });
+  chrome.tabs.query = async () => [{ id: 33, title: 'Fixture 33', url: 'https://fixture.invalid/33', active: true }];
+  chrome.debugger.detach = async () => {};
+  await vm.runInContext('run("tabs.claim", {tabId: 33})', context);
+  assert.equal(badge.last('text', 33), 'AI');
+  assert.equal(badge.last('color', 33), '#6B7280');
+  const ping = await vm.runInContext('run("ping", {})', context);
+  const entry = ping.tabs.find((t) => t.id === 33);
+  assert.equal(entry.title, 'Fixture 33');
+  assert.equal(entry.claimed, true);
+  assert.equal(entry.attached, false);
+  const list = await vm.runInContext('run("tabs.list", {})', context);
+  assert.equal(list.tabs[0].claimed, true);
+  assert.equal(list.tabs[0].attached, false);
+  await vm.runInContext('run("tabs.release", {tabId: 33})', context);
+  assert.equal(badge.last('text', 33), '');
+  const after = await vm.runInContext('run("ping", {})', context);
+  assert.equal(after.tabs.some((t) => t.id === 33), false);
+});
+
+test('a missing or throwing action API never fails a command', async () => {
+  chrome.action = { setBadgeText() { throw new Error('No tab with id'); }, setBadgeBackgroundColor: async () => { throw new Error('x'); }, setTitle() {} };
+  chrome.debugger.attach = async () => {};
+  await vm.runInContext('attach(34)', context);
+  delete chrome.action;
+  await vm.runInContext('detach(34)', context);
+  assert.equal(vm.runInContext('attached.has(34)', context), false);
+});

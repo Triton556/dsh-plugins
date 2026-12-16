@@ -7,8 +7,11 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { createStatusReader } from './status.mjs';
 
 export const inject = [];
+
+export const STATUS_PATH = '/dsh-browser-bridge/status';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const BRIDGE = join(HERE, 'bridge.mjs');
@@ -116,6 +119,27 @@ function pick(args) {
 }
 
 export function apply(ctx) {
+  // Status route for the web indicator (client.js). Optional: without the web
+  // server (CLI-only profiles) the tools still load.
+  ctx.inject(['webServer'], (webCtx) => {
+    const webServer = webCtx.get('webServer');
+    if (!webServer || typeof webServer.register !== 'function') return;
+    const readStatus = createStatusReader();
+    webCtx.effect(() => webServer.register({
+      kind: 'exact',
+      path: STATUS_PATH,
+      handler: async (req, res) => {
+        const send = (code, payload) => {
+          res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(payload));
+        };
+        if (req.method !== 'GET') { send(405, { ok: false, error: 'GET only' }); return; }
+        try { send(200, { ok: true, ...(await readStatus()) }); }
+        catch (error) { send(200, { ok: true, state: 'error', tabs: [], error: String(error?.message || error).slice(0, 200) }); }
+      },
+    }), 'dsh-browser-bridge: status route');
+  });
+
   ctx.inject(['tools'], (toolCtx) => {
     return import('@deepseek-ai/dsh-tools').then((mod) => {
       const defineTool = mod.defineTool;

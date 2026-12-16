@@ -19,7 +19,7 @@ test('packed bundle ships the runtime CLI, entry point and Cordis patch', () => 
   } finally { rmSync(cache, { recursive: true, force: true }); }
   assert.equal(result.status, 0, result.stderr);
   const paths = JSON.parse(result.stdout)[0].files.map((file) => file.path);
-  for (const path of ['package.json', 'index.js', 'bridge.mjs', 'cordis.patch.yml']) assert.ok(paths.includes(path), path);
+  for (const path of ['package.json', 'index.js', 'bridge.mjs', 'status.mjs', 'client.js', 'cordis.patch.yml']) assert.ok(paths.includes(path), path);
 });
 
 test('setting a field to empty preserves the explicit value', async () => {

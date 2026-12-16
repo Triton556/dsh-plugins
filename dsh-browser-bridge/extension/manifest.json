@@ -18,5 +18,8 @@
   "background": {
     "service_worker": "background.js"
   },
+  "action": {
+    "default_title": "DSH Browser Bridge"
+  },
   "minimum_chrome_version": "116"
 }
