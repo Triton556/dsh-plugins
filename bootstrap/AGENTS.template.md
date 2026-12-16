@@ -128,26 +128,29 @@ a plan with gates, an option comparison, a UI change the user must judge.
 
 ## Computer use (desktop control)
 
-The `dsh-computer-use` bundle registers first-class tools; use them instead of
-shell glue:
+The built-in DSH computer use (`cua_run_code`, Settings -> Computer use:
+background accessibility tree, PostMessage input, per-app consent) is the
+primary desktop stack. The `dsh-computer-use` bundle only complements it.
+Choose the tool by target:
 
-- `computer_windows` — list windows (pid, title, hwnd) before acting.
-- `computer_shot { window, method: "print" }` — screenshot of that window even
-  when other apps cover it. Never raise a window just to look at it.
-- `computer_click` / `computer_drag` / `computer_type` / `computer_key` /
-  `computer_scroll` — with `window` set, coordinates are window-relative and the
-  window is focused first.
-- `computer_tabs` / `computer_tab` — Chrome/Edge tabs through UI Automation.
-- `computer_wait` — wait for a window or element instead of polling screenshots.
-- `computer_clipboard` — read text out of a console or field without OCR.
-- `computer_record` — frame sequence of a window (occlusion-proof).
-- `computer_ocr` — Windows OCR for canvas/video text.
-- `computer_launch` — start an app; `park: true` keeps its window off every
-  monitor. Chromium throttles rendering of occluded windows, so prefer
-  `computer_shot { method: "print" }` over a screen copy.
+1. Native apps -> `cua_run_code` (accessibility tree, `invoke`/`setValue`,
+   background input; no focus stealing).
+2. Web pages in the user's browser -> `browser_*` tools of `dsh-browser-bridge`.
+   Never restart Chrome with a debug port (hard rule below).
+3. OCR, video/frame recording, clipboard read, parked launch, occlusion-proof
+   window screenshots, window move/park, waiting for a window -> `computer_*`:
+   `computer_ocr`, `computer_video`, `computer_record`, `computer_clipboard`,
+   `computer_launch { park: true }`, `computer_shot { window, method: "print" }`,
+   `computer_window`, `computer_wait`, `computer_windows`. Never raise a window
+   just to look at it.
+4. Real mouse/keyboard (`computer_click` / `computer_type` / `computer_key` /
+   `computer_scroll` / `computer_drag`) -> fallback only: when `cua_run_code`
+   input had no effect (WPF/UWP/WinUI) or the user asked for whole-screen
+   control. Whole-screen input needs the user's go-ahead (`user_ready: true`).
 
 Full recipes: skill `computer-use`. Mouse and keyboard drive the real desktop -
 never fight the human for the cursor, and ask before acting on destructive UI.
+
 ### Chrome: never restart the browser to control it (hard rule)
 
 - Never start Chrome or Edge with `--remote-debugging-port`, and never open an
@@ -156,12 +159,8 @@ never fight the human for the cursor, and ask before acting on destructive UI.
   kvmka/yourvm sessions once.
 - The only sanctioned path to an already running browser is the
   `dsh-browser-bridge` plugin (MV3 extension + native messaging, `chrome.debugger`
-  attached inside the extension at tab scope). Until that plugin exists, ask the
-  user to act in the browser or use UI Automation for native windows only.
+  attached inside the extension at tab scope). If it is unavailable, ask the
+  user to act in the browser.
 - Installing or repairing the extension and its native host is the user's action.
   The agent may run diagnostics and ask the user to reinstall; it never edits the
   Chrome profile, `Secure Preferences`, extension state or the registry on its own.
-- Native apps: `computer_uitree` to find a control, then `computer_ui_action`
-  to invoke/toggle/select/expand/set-value through UI Automation, which acts
-  without activating the window. Real `computer_click` is the fallback and
-  needs the window in front.

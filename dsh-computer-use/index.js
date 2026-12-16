@@ -219,10 +219,8 @@ function captionFor(name, args = {}) {
     const verb = {
       computer_shot: 'screenshot', computer_click: 'click', computer_drag: 'drag',
       computer_type: 'type', computer_key: 'key', computer_scroll: 'scroll',
-      computer_focus: 'focus', computer_window: 'window', computer_launch: 'launch',
-      computer_tabs: 'browser tabs', computer_tab: 'tab', computer_wait: 'wait',
-      computer_record: 'record', computer_video: 'record', computer_ocr: 'read text',
-      computer_uitree: 'ui tree', computer_ui_action: 'ui action'
+      computer_window: 'window', computer_launch: 'launch', computer_wait: 'wait',
+      computer_record: 'record', computer_video: 'record', computer_ocr: 'read text'
     }[name] || name.replace(/^computer_/, '');
     return `${verb}: ${intent}`;
   }
@@ -235,17 +233,12 @@ function captionFor(name, args = {}) {
     case 'computer_type': return 'type';
     case 'computer_key': return 'key';
     case 'computer_scroll': return `scroll ${args.delta ?? ''}${where}`;
-    case 'computer_focus': return `focus${where}`;
     case 'computer_window': return `window ${args.op || 'normal'}${where}`;
     case 'computer_launch': return `launch ${String(args.path || '').split(/[\\/]/).pop()}`;
-    case 'computer_tabs': return `browser tabs${where}`;
-    case 'computer_tab': return `tab "${String(args.title || '').slice(0, 24)}"`;
     case 'computer_wait': return `wait ${args.window || args.text || ''}`.trim();
     case 'computer_record': return `record ${args.frames || 10} frames${where}`;
     case 'computer_video': return `record ${args.format || 'mp4'}${where}`;
     case 'computer_ocr': return 'read text (ocr)';
-    case 'computer_uitree': return `ui tree${where}`;
-    case 'computer_ui_action': return `ui ${args.kind || 'act'} "${String(args.name || '').slice(0, 20)}"`;
     default: return name.replace(/^computer_/, '');
   }
 }
@@ -271,7 +264,7 @@ function stopRequested() {
 // says so, and the tool refuses until the agent confirmed it with the user.
 const SCREEN_INPUT_TOOLS = new Set(['computer_click', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll']);
 const DESKTOP_MUTATIONS = new Set([...SCREEN_INPUT_TOOLS,
-  'computer_focus', 'computer_tab', 'computer_window', 'computer_launch', 'computer_ui_action']);
+  'computer_window', 'computer_launch']);
 // Agent steps serialize their own siblings, but there may be multiple sessions
 // in this host. Only the active writer owns the indicator and its Escape token.
 let activeInputToken;
@@ -279,19 +272,28 @@ let activeInputToken;
 
 // ------------------------------------------------------------------ system prompt
 const CUA_PROMPT = [
-  'Computer use: the computer_* tools drive the real desktop (windows, clicks, typing,',
-  'browser tabs via UI Automation, screenshots, recordings and OCR).',
+  'Computer use: the built-in `cua_run_code` (DSH Settings -> Computer use) is the PRIMARY',
+  'desktop stack. The computer_* tools from dsh-computer-use only complement it.',
   '',
-  'When to use them: anything that is only reachable through a GUI - an app with no CLI,',
-  'a browser page that needs a login, a native dialog, a canvas or video frame that must be',
-  'read. Prefer shell/file tools whenever they can do the job.',
+  'Choose the tool by target:',
+  '1. Native apps -> `cua_run_code` (background accessibility tree, invoke/setValue,',
+  '   PostMessage input, per-app consent).',
+  '2. Web pages in the user\'s browser -> `browser_*` tools (dsh-browser-bridge). Never',
+  '   restart Chrome/Edge with --remote-debugging-port: it drops sessions and tabs.',
+  '3. OCR, video/frame recording, clipboard read, parked (off-screen) launch, occlusion-proof',
+  '   window screenshots, window move/park, waiting for a window -> computer_* tools',
+  '   (computer_ocr, computer_video, computer_record, computer_clipboard, computer_launch,',
+  '   computer_shot, computer_window, computer_wait, computer_windows).',
+  '4. Real mouse/keyboard (computer_click, computer_type, computer_key, computer_scroll,',
+  '   computer_drag) -> FALLBACK ONLY: when cua_run_code input had no effect (WPF/UWP/WinUI)',
+  '   or the user asked for whole-screen control.',
   '',
-  'Be proactive: if the user asks for something and the only way is the GUI, say so briefly',
-  'and offer to do it with computer use instead of silently refusing.',
+  'Prefer shell/file tools whenever they can do the job. If the only way is the GUI, say so',
+  'briefly and offer to do it instead of silently refusing.',
   '',
-  'Consent rules:',
-  '- Driving ONE app or ONE browser tab (pass window or pid) needs no special',
-  '  permission; just do it and report what you touched.',
+  'Consent rules for the computer_* fallback input:',
+  '- Driving ONE app window (pass window or pid) needs no special permission; just do it',
+  '  and report what you touched. The window is focused first, so the user loses focus.',
   '- Driving the WHOLE SCREEN (click/type/scroll without window or pid) takes the mouse and',
   '  keyboard away from the user. Before the first such call, ask whether they are ready to',
   '  leave the machine alone, then pass user_ready: true. A banner "DeepSeek using your',
@@ -312,7 +314,7 @@ const CUA_PROMPT = [
 export const TOOLS = [
   {
     name: 'computer_windows',
-    description: 'List top-level windows with pid, process, title, size and hwnd. Start here: pick a window by title, then act on it.',
+    description: 'List top-level windows with pid, process, title, size and hwnd (for computer_shot/record/video/window targets). For controlling native apps use cua_run_code.',
     parameters: {},
     run: () => ({ action: 'windows' })
   },
@@ -333,7 +335,7 @@ export const TOOLS = [
   },
   {
     name: 'computer_click',
-    description: 'Click at a point. With "window" given, coordinates are window-relative and the window is focused first; otherwise they are screen coordinates.',
+    description: 'Fallback only: use cua_run_code first; use this only when cua input had no effect (WPF/UWP/WinUI) or the user asked for whole-screen control. Real input: Click at a point. With "window" given, coordinates are window-relative and the window is focused first; otherwise they are screen coordinates.',
     parameters: {
       frame_id: { type: 'string', description: 'Single-use ID from the window screenshot used to choose these window-relative coordinates.' },
       intent: { type: 'string', description: 'One to three ENGLISH words of intent for the on-screen caption, e.g. "open settings", "send message". Never use another language: captions are English-only.' },
@@ -349,7 +351,7 @@ export const TOOLS = [
   },
   {
     name: 'computer_drag',
-    description: 'Press, move and release between two points (coordinates are window-relative when "window" is given).',
+    description: 'Fallback only: use cua_run_code first; use this only when cua input had no effect (WPF/UWP/WinUI) or the user asked for whole-screen control. Real input: Press, move and release between two points (coordinates are window-relative when "window" is given).',
     parameters: {
       frame_id: { type: 'string', description: 'Single-use ID from the window screenshot used to choose these window-relative coordinates.' },
       intent: { type: 'string', description: 'One to three ENGLISH words of intent for the on-screen caption, e.g. "open settings", "send message". Never use another language: captions are English-only.' },
@@ -366,7 +368,7 @@ export const TOOLS = [
   },
   {
     name: 'computer_type',
-    description: 'Type text into the focused control. With "window" given the window is focused first, so the text lands in the right app. Non-ASCII needs unicode: true (plain typing uses SendKeys and mangles it).',
+    description: 'Fallback only: use cua_run_code first; use this only when cua input had no effect (WPF/UWP/WinUI) or the user asked for whole-screen control. Real input: Type text into the focused control. With "window" given the window is focused first, so the text lands in the right app. Non-ASCII needs unicode: true (plain typing uses SendKeys and mangles it).',
     parameters: {
       intent: { type: 'string', description: 'One to three ENGLISH words of intent for the on-screen caption, e.g. "open settings", "send message". Never use another language: captions are English-only.' },
       user_ready: { type: 'boolean', description: 'Set true only after the user agreed to let the agent drive the whole screen (not needed when window/pid is given)' },
@@ -379,7 +381,7 @@ export const TOOLS = [
   },
   {
     name: 'computer_key',
-    description: 'Send a key combination in SendKeys syntax: "^c" copy, "%{F4}" alt+F4, "{ENTER}", "^+{ESC}". With "window" given the window is focused first.',
+    description: 'Fallback only: use cua_run_code first; use this only when cua input had no effect (WPF/UWP/WinUI) or the user asked for whole-screen control. Real input: Send a key combination in SendKeys syntax: "^c" copy, "%{F4}" alt+F4, "{ENTER}", "^+{ESC}". With "window" given the window is focused first.',
     parameters: {
       intent: { type: 'string', description: 'One to three ENGLISH words of intent for the on-screen caption, e.g. "open settings", "send message". Never use another language: captions are English-only.' },
       user_ready: { type: 'boolean', description: 'Set true only after the user agreed to let the agent drive the whole screen (not needed when window/pid is given)' },
@@ -391,7 +393,7 @@ export const TOOLS = [
   },
   {
     name: 'computer_scroll',
-    description: 'Scroll the mouse wheel at a point. Negative delta scrolls down.',
+    description: 'Fallback only: use cua_run_code first; use this only when cua input had no effect (WPF/UWP/WinUI) or the user asked for whole-screen control. Real input: Scroll the mouse wheel at a point. Negative delta scrolls down.',
     parameters: {
       intent: { type: 'string', description: 'One to three ENGLISH words of intent for the on-screen caption, e.g. "open settings", "send message". Never use another language: captions are English-only.' },
       user_ready: { type: 'boolean', description: 'Set true only after the user agreed to let the agent drive the whole screen (not needed when window/pid is given)' },
@@ -402,30 +404,6 @@ export const TOOLS = [
       delta: { type: 'integer', description: 'Wheel delta, e.g. -600' }
     },
     run: (a) => ({ action: 'scroll', window: a.window, processId: a.pid, x: a.x, y: a.y, delta: a.delta })
-  },
-  {
-    name: 'computer_focus',
-    description: 'Bring a window to the foreground (best effort: the Windows foreground lock may refuse).',
-    parameters: {
-      window: { type: 'string' },
-      pid: { type: 'integer', description: 'Target this process id' }
-    },
-    run: (a) => ({ action: 'focus', window: a.window, processId: a.pid })
-  },
-  {
-    name: 'computer_tabs',
-    description: 'List the tabs of a Chrome/Edge window through UI Automation, with the active one marked.',
-    parameters: { window: { type: 'string', description: 'Browser window title or process name' } },
-    run: (a) => ({ action: 'tabs', window: a.window })
-  },
-  {
-    name: 'computer_tab',
-    description: 'Select a browser tab by title substring through UI Automation (no mouse, no focus).',
-    parameters: {
-      title: { type: 'string', description: 'Tab title substring' },
-      window: { type: 'string', description: 'Browser window' }
-    },
-    run: (a) => ({ action: 'tab', text: a.title, window: a.window })
   },
   {
     name: 'computer_wait',
@@ -498,30 +476,6 @@ export const TOOLS = [
     description: 'Read text from an image with the Windows OCR engine (offscreen canvas, video frames, games). No network involved.',
     parameters: { path: { type: 'string', description: 'PNG/JPEG path' } },
     run: (a) => ({ action: 'ocr', path: a.path })
-  },
-  {
-    name: 'computer_uitree',
-    description: 'Dump the UI Automation tree of a window: control type, name, bounds. Optional text filter and depth.',
-    parameters: {
-      window: { type: 'string' },
-      pid: { type: 'integer', description: 'Target this process id' },
-      text: { type: 'string', description: 'Only nodes whose name or type contains this' },
-      depth: { type: 'integer', description: 'Max depth, default 6' }
-    },
-    run: (a) => ({ action: 'uitree', window: a.window, processId: a.pid, text: a.text, depth: a.depth })
-  },
-  {
-    name: 'computer_ui_action',
-    description: 'Act on a native control through UI Automation without focusing the window: invoke, toggle, select, expand or set value.',
-    parameters: {
-      window: { type: 'string' },
-      pid: { type: 'integer', description: 'Target this process id' },
-      name: { type: 'string', description: 'Element name substring' },
-      kind: { type: 'string', enum: ['invoke', 'toggle', 'select', 'expand', 'value'], description: 'Exact pattern; defaults to invoke without falling back to another action' },
-      value: { type: 'string', description: 'Value for kind=value' }
-    },
-    run: (a) => ({ action: 'uiact', window: a.window, processId: a.pid, text: a.name, kind: a.kind || 'invoke',
-      value: a.kind === 'value' ? (a.value ?? '') : undefined })
   },
 ];
 

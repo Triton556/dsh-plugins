@@ -9,7 +9,7 @@ second, code third, and report every step.
 | Path | What it is |
 | --- | --- |
 | `artifact-panes/` | DSH sidebar plugin that renders workspace HTML artifacts. File rewrites are applied immediately; there is no "Apply" step. |
-| `dsh-computer-use/` | Desktop control tools for DSH: windows, occlusion-proof screenshots, mouse/keyboard, UI Automation, OCR, frame recording. |
+| `dsh-computer-use/` | Complements to the built-in `cua_run_code` (the primary desktop stack): occlusion-proof screenshots, OCR, video/frame recording, clipboard, parked launch, window move/park, and real mouse/keyboard as a fallback. |
 | `dsh-browser-bridge/` | Browser automation over an MV3 extension plus a native messaging host: accessibility snapshots and trusted input in an already running browser, with no debug port. |
 | `bootstrap/` | Fresh-machine payload: `install.ps1` (file-level install), the harness `AGENTS.template.md`, the custom skills, the UI/skin profile layer, `plugins.txt`, and the agent runbook `INSTALL.md`. |
 | `docs/`, `artifacts/`, `tools/` | Reference docs, sample artifacts, helper scripts. |

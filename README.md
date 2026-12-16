@@ -34,18 +34,22 @@ Registered as a bundle in the desktop profile; every tool returns `{ ok, text }`
 and screenshots/clips also return an inline attachment so the image shows up in the
 chat.
 
-**Observation** — `computer_windows`, `computer_shot` (window-relative crops,
-occlusion-proof `PrintWindow` capture), `computer_uitree`, `computer_ocr`,
-`computer_clipboard`, `computer_wait`, `computer_record`, `computer_video`
-(`mp4`, or an animated `gif` that the chat can display).
+The built-in DSH computer use (`cua_run_code`) is the primary desktop stack for
+native apps; this package only complements it (14 tools).
 
-**Input** — `computer_click`, `computer_drag`, `computer_type` (unicode-aware),
-`computer_key` (SendKeys syntax), `computer_scroll`, `computer_focus`,
-`computer_ui_action` (UI Automation patterns, acts without focusing the window).
+**Observation** — `computer_windows`, `computer_shot` (window-relative crops,
+occlusion-proof `PrintWindow` capture), `computer_ocr`, `computer_clipboard`,
+`computer_wait`, `computer_record`, `computer_video` (`mp4`, or an animated `gif`
+that the chat can display).
 
 **Windows and apps** — `computer_window` (move/resize/min/max/topmost/untopmost/
-park), `computer_launch` (optional off-screen start), and `computer_tabs` /
-`computer_tab` (tab listing and selection through UI Automation).
+park), `computer_launch` (optional off-screen start).
+
+**Fallback input** — `computer_click`, `computer_drag`, `computer_type`
+(unicode-aware), `computer_key` (SendKeys syntax), `computer_scroll`: real
+mouse/keyboard, only when `cua_run_code` input has no effect (WPF/UWP/WinUI) or
+for whole-screen work. `computer_uitree`, `computer_ui_action`, `computer_focus`,
+`computer_tabs` and `computer_tab` were removed as duplicates of the built-in.
 
 **Browser automation** — use [dsh-browser-bridge](dsh-browser-bridge/) for
 `browser_*` tools. The old `computer_cdp` tool is not part of this package.

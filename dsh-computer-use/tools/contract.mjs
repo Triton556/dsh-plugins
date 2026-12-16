@@ -46,7 +46,17 @@ function makeContext() {
 console.log('contract');
 check('module exports apply', typeof apply === 'function');
 check('module exports inject list', Array.isArray(inject));
-check('tool catalogue non-empty', TOOLS.length === 19, `${TOOLS.length}`);
+// 14 tools: the duplicates of the built-in cua_run_code (uitree, ui_action, focus,
+// tabs, tab) were removed; computer_* only complements the built-in stack.
+check('tool catalogue has 14 tools', TOOLS.length === 14, `${TOOLS.length}`);
+for (const gone of ['computer_uitree', 'computer_ui_action', 'computer_focus', 'computer_tabs', 'computer_tab', 'computer_cdp']) {
+  check(`${gone} is not in the catalogue`, !TOOLS.some((t) => t.name === gone));
+}
+for (const name of ['computer_click', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll']) {
+  const spec = TOOLS.find((t) => t.name === name);
+  check(`${name} is described as a fallback`, !!spec && /^Fallback only: use cua_run_code first/.test(spec.description));
+  check(`${name} keeps the user_ready gate`, !!spec && !!spec.parameters.user_ready);
+}
 
 const { ctx, registered, effects, injections } = makeContext();
 const applyDisposer = apply(ctx, {});
