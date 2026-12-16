@@ -33,7 +33,7 @@ Artifacts tab and the skin look right.
 | `artifact-panes`, `dsh-computer-use` | this clone | profile dependency (linked to the clone) |
 | `dsh-browser-bridge` | `dsh-browser-bridge/plugin` | profile dependency (linked to the clone) |
 | native host | `dsh-browser-bridge/host/NativeHost.cs` | `host/NativeHost.exe`, built on the target |
-| skin | npm `dsh-claude-style@0.22.0` | profile dependency |
+| skin | npm `dsh-claude-style@0.23.2` | profile dependency |
 | agent instructions | `bootstrap/AGENTS.template.md` | `$DSH_HOME/AGENTS.md` |
 | custom skills | `bootstrap/skills/` | `$DSH_HOME/.dsh/skills/` (with `-WithSkills`) |
 | UI / skin / locale settings | `bootstrap/profile/cordis.patch.yml` | profile `cordis.patch.yml` (missing ids appended) |

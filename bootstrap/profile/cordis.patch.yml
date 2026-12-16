@@ -33,6 +33,12 @@
     billingCurrency: USD
     ongoingIndicator: ring
     chatSend: false
+    # No per-turn workspace git snapshots: they made every turn wait (2026-12-16).
+    rewindCheckpoints: false
+    rewindStorageLimit: 256mb
+    # Animations stay on (user choice); mascot, usage footer and studio home.
+    mascot: deepy
+    homeLayout: studio
 
 - id: locale
   name: "@deepseek-ai/dsh-client-locale"
