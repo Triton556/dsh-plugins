@@ -1,4 +1,4 @@
-﻿# DSH Browser Bridge
+# DSH Browser Bridge
 
 Drive an **already running** Chrome/Edge from a DSH session without a debug port,
 without restarting the browser and without moving the user's cursor.
@@ -27,6 +27,21 @@ the tab
 - The host is spawned by the browser itself from an HKCU native-messaging
   registration; no TCP port is opened.
 - Internal pages (`chrome://`, `chrome-extension://`, `about:`) are refused.
+
+## Activity indicators
+
+- **Chrome toolbar:** the extension action shows a per-tab badge. Orange `AI`
+  while the debugger is attached ("DeepSeek Harness controls this tab"), grey
+  `AI` while the tab is only claimed, nothing otherwise. Cleared on release,
+  idle detach, or when the user cancels the debugging infobar. The page is never
+  modified. Pin the extension to keep the badge visible.
+- **DSH web GUI:** `plugin/client.js` adds a line under the composer
+  (`conversation.composer.dock`): `Browser: ready` / `extension offline` /
+  `AI controls: <title>` / `claimed: <title>`. It polls the host route
+  `GET /dsh-browser-bridge/status` every 10 s, only while the page is visible.
+  The route pings the pipe in-process (2 s timeout, 3 s shared cache).
+- `ping` returns `tabs: [{ id, title, url, attached, claimed }]` for held tabs;
+  `tabs.list` rows carry `attached` as well as `claimed`.
 
 ## Install (once, done by the user)
 
