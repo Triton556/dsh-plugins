@@ -60,8 +60,12 @@ Read `bootstrap/profile/plugins.txt`. For every `local` line call
 install_bundle  <clone>\artifact-panes
 install_bundle  <clone>\dsh-computer-use
 install_bundle  <clone>\dsh-browser-bridge\plugin
-install_bundle  dsh-claude-style@0.22.0
+install_bundle  dsh-claude-style@0.23.2
 ```
+
+For every `official` line call `plugin_manager` with `action: set_bundle`,
+`enabled: true` and the package name as `target`. These ship with DSH; the
+Inspector one also needs a page reload before its lower-right launcher shows.
 
 A bundle that is installed at another version is refused with
 `already-installed`; bump it with the CLI instead of removing it:
