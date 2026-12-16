@@ -66,7 +66,10 @@ await new Promise((resolve) => setTimeout(resolve, 300));
 
 const shot = wired.registered.find((tool) => tool.name === 'computer_shot');
 const video = wired.registered.find((tool) => tool.name === 'computer_video');
-check('tools registered', wired.registered.length === 20, `${wired.registered.length}`);
+// 14 tools: computer_cdp was removed (browser pages go through dsh-browser-bridge),
+// and uitree/ui_action/focus/tabs/tab were removed as duplicates of cua_run_code.
+check('tools registered', wired.registered.length === 14, `${wired.registered.length}`);
+check('computer_cdp is gone', !wired.registered.some((tool) => tool.name === 'computer_cdp'));
 check('computer_shot registered', !!shot);
 check('computer_video registered', !!video);
 

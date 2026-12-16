@@ -69,7 +69,7 @@ injections.find((i) => i.services.includes('tools')).callback(ctx);
 for (const effect of effects) await effect();
 
 const wait = registered.find((t) => t.name === 'computer_wait');
-const uitree = registered.find((t) => t.name === 'computer_uitree');
+const probe = registered.find((t) => t.name === 'computer_shot');
 const seconds = Math.max(5, Math.round(Number(process.argv[3]) || 25));
 const target = String(process.argv[4] || 'zzz-no-such-window');
 
@@ -86,9 +86,9 @@ console.log(`wait finished in ${took}s -> ok=${result.ok}`);
 console.log('text: ' + String(result.text || '').split('\n')[0].slice(0, 120));
 
 // The next call must report the one-shot stop (ESC writes it), and only once.
-const afterKill = await uitree.execute({ window: target });
+const afterKill = await probe.execute({ window: target });
 console.log('next call: ' + String(afterKill.text || '').split('\n')[0].slice(0, 90));
-const afterSecond = await uitree.execute({ window: target });
+const afterSecond = await probe.execute({ window: target });
 const stoppedTwice = /^STOPPED/.test(String(afterSecond.text || ''));
 console.log('second call still STOPPED: ' + stoppedTwice + ' (must be false)');
 console.log('marker left behind: ' + existsSync(STOP) + ' (must be false)');

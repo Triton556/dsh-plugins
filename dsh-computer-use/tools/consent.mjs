@@ -4,7 +4,7 @@
 //   * an explicit but unresolved window target fails closed: it must never
 //     degrade into whole-screen input (that bug clicked the desktop once).
 //
-// Every scoped check below drives `computer_uitree`, a read-only action: the
+// Every scoped check below drives `computer_shot`, a read-only action: the
 // suite must not be able to move the pointer even if the guard regresses.
 //
 // Usage: node tools/consent.mjs
@@ -49,25 +49,27 @@ for (const effect of wired.effects) await effect.callback();
 await new Promise((resolve) => setTimeout(resolve, 300));
 
 const click = wired.registered.find((t) => t.name === 'computer_click');
-const uitree = wired.registered.find((t) => t.name === 'computer_uitree');
+const probe = wired.registered.find((t) => t.name === 'computer_shot');
 check('computer_click registered', !!click);
-check('computer_uitree registered', !!uitree);
+check('computer_shot registered', !!probe);
 
 // 1. whole-screen click without consent is refused and does not touch the desktop
 const refused = await click.execute({ x: 1, y: 1 });
-check('screen-wide click refused without user_ready', refused && refused.ok === false && /^REFUSED/.test(refused.text), refused && refused.text);
+// Pointer tools wrap the gate text in a receipt ("Computer Use · Click · ..."),
+// so the code must start a line, not necessarily the whole text.
+check('screen-wide click refused without user_ready', refused && refused.ok === false && /^REFUSED:/m.test(refused.text), refused && refused.text);
 check('refusal explains the way out', refused && /user_ready: true/.test(refused.text));
 
 // 2. the same gate leaves a window-scoped call alone
-const scoped = await uitree.execute({ window: 'no-such-window-xyz' });
-check('window-scoped call is not gated', scoped && !/^REFUSED/.test(scoped.text), scoped && scoped.text);
+const scoped = await probe.execute({ window: 'no-such-window-xyz' });
+check('window-scoped call is not gated', scoped && !/^REFUSED:/m.test(scoped.text), scoped && scoped.text);
 
 // 3. fail-closed: an explicit target that does not resolve must error instead of
 //    falling back to the desktop (the regression that moved the user's cursor)
 check('unresolved window target fails closed',
   scoped && scoped.ok === false && /window not found|refusing to fall back/i.test(scoped.text),
   scoped && scoped.text);
-const scopedPid = await uitree.execute({ pid: 999999 });
+const scopedPid = await probe.execute({ pid: 999999 });
 check('unresolved pid target fails closed',
   scopedPid && scopedPid.ok === false && /window not found|refusing to fall back/i.test(scopedPid.text),
   scopedPid && scopedPid.text);
@@ -75,18 +77,18 @@ check('unresolved pid target fails closed',
 // 4. ESC is one-shot: the marker blocks exactly one call, then it is consumed
 const marker = join(tmpdir(), 'dsh-cua-stop.json');
 writeFileSync(marker, JSON.stringify({ at: Date.now() }), 'utf8');
-const stopped = await uitree.execute({ window: 'no-such-window-xyz' });
-check('ESC stop blocks the next call', stopped && stopped.ok === false && /^STOPPED/.test(stopped.text), stopped && stopped.text);
+const stopped = await probe.execute({ window: 'no-such-window-xyz' });
+check('ESC stop blocks the next call', stopped && stopped.ok === false && /^STOPPED:/m.test(stopped.text), stopped && stopped.text);
 check('marker consumed by that call', !existsSync(marker));
 
 // 5. the stop is reported even when the agent passes user_ready, and only once
 writeFileSync(marker, JSON.stringify({ at: Date.now() }), 'utf8');
 const stoppedConsent = await click.execute({ x: 1, y: 1, user_ready: true });
-check('ESC stop is reported despite user_ready', stoppedConsent && /^STOPPED/.test(stoppedConsent.text), stoppedConsent && stoppedConsent.text);
+check('ESC stop is reported despite user_ready', stoppedConsent && stoppedConsent.ok === false && /^STOPPED:/m.test(stoppedConsent.text), stoppedConsent && stoppedConsent.text);
 check('user_ready call consumed the marker', !existsSync(marker));
 
-const after = await uitree.execute({ window: 'no-such-window-xyz' });
-check('no lockout - the call after STOPPED works', after && !/^STOPPED/.test(after.text), after && after.text);
+const after = await probe.execute({ window: 'no-such-window-xyz' });
+check('no lockout - the call after STOPPED works', after && !/^STOPPED:/m.test(after.text), after && after.text);
 
 try { if (existsSync(marker)) unlinkSync(marker); } catch (error) {}
 
