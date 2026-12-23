@@ -9,7 +9,7 @@ import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
 import { callOnObject, listFrames, objectOf } from './frames.js';
 import * as inPage from './in-page.js';
-import { hintsOnly, identical, letters, onlyNumbers, rowProblem } from './same.js';
+import { identical, numberless, onlyNumbers, rowProblem, spot } from './same.js';
 import { clip, quietly, said } from './util.js';
 
 // Remembered per agent and tab. Every answer adds one, most of them small, and an
@@ -24,9 +24,11 @@ const OPTIONS_SHOWN = 12;
 const LAYOUT_MS = 15000;
 const ROW_TAGS = new Set(['LI', 'TR', 'ARTICLE']);
 const ROW_ROLES = new Set(['row', 'listitem', 'option', 'article']);
+const CELL_TAGS = new Set(['TD', 'TH']);
+const REGION_TAGS = new Set(['NAV', 'HEADER', 'FOOTER', 'MAIN', 'FORM', 'DIALOG']);
+const REGION_ROLES = new Set(['navigation', 'banner', 'contentinfo', 'main', 'form', 'dialog', 'alertdialog', 'toolbar', 'menubar', 'menu', 'tablist', 'tree']);
 const CONTROL_TAGS = new Map([['A', 'link'], ['BUTTON', 'button'], ['SUMMARY', 'button'], ['INPUT', 'field'], ['SELECT', 'field'], ['TEXTAREA', 'field']]);
 const CONTROL_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem']);
-const plainLength = ({ parts, labels }) => [...parts, ...labels].join('').length;
 
 const ACTIONABLE = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'Date', 'DateTime', 'InputTime', 'ColorWell', 'PopUpButton', 'DisclosureTriangle']);
 const LANDMARK = new Set(['heading', 'dialog', 'alertdialog', 'alert', 'status', 'Iframe', 'IframePresentational']);
@@ -217,8 +219,8 @@ async function readFrame(tab, frame, context) {
   const own = entries.slice(start).filter((entry) => entry.frame === frame);
   for (const entry of own) {
     if (!ACTIONABLE.has(entry.axRole) && entry.axRole !== 'clickable') continue;
-    const { row } = layout.around(entry.backendNodeId) || {};
-    if (row) Object.assign(entry, { row: row.text, inRow: row.words });
+    const seen = layout.around(entry.backendNodeId);
+    if (seen && seen.row) Object.assign(entry, { row: seen.row.text, inRow: seen.row.words, several: seen.several });
   }
   // Ten buttons "Delete" are told apart by the row they stand in.
   const names = new Map();
@@ -351,66 +353,144 @@ async function pageLayout(tab, frame) {
     return found;
   };
   const isLabel = (index) => strings[nodes.nodeName[index]] === 'LABEL';
-  // What stands around a control and tells it from the others of its kind.
   const tagOf = (index) => strings[nodes.nodeName[index]];
   const last = parentOf.map((_, i) => i); // the end of each subtree
   for (let i = parentOf.length - 1; i > 0; i -= 1) if (parentOf[i] >= 0) last[parentOf[i]] = Math.max(last[parentOf[i]], last[i]);
-  const up = function* (index) { for (let i = parentOf[index]; i >= 0; i = parentOf[i]) yield i; };
+  const holds = (outer, inner) => inner >= outer && inner <= last[outer];
+  const up = function* (index) { for (let i = parentOf[index]; i >= 0 && tagOf(i) !== 'BODY'; i = parentOf[i]) yield i; };
+
+  // Controls, and for every node the control or label it stands in.
+  const hands = new Set(candidates);
+  const isField = (index) => CONTROL_TAGS.get(tagOf(index)) === 'field';
+  const isControl = (index) => nodes.nodeType[index] === 1 && cursor.has(index) && (CONTROL_TAGS.has(tagOf(index)) || CONTROL_ROLES.has(attribute(index, 'role')) || hands.has(index));
+  const controls = [];
+  const isOne = new Array(parentOf.length).fill(false);
+  const within = new Array(parentOf.length).fill(-1);
   const labelFor = new Map();
-  for (let i = 0; i < parentOf.length; i += 1) if (tagOf(i) === 'LABEL' && attribute(i, 'for')) labelFor.set(attribute(i, 'for'), i);
+  for (let i = 0; i < parentOf.length; i += 1) {
+    const parent = parentOf[i];
+    if (parent >= 0) within[i] = tagOf(parent) === 'LABEL' || isOne[parent] ? parent : within[parent];
+    if (isControl(i)) { isOne[i] = true; controls.push(i); }
+    if (tagOf(i) === 'LABEL' && attribute(i, 'for')) labelFor.set(attribute(i, 'for'), i);
+  }
   const nameOfControl = (index) => {
-    const label = [...up(index)].find((i) => tagOf(i) === 'LABEL') ?? labelFor.get(attribute(index, 'id'));
-    return attribute(index, 'aria-label') || (CONTROL_TAGS.get(tagOf(index)) === 'field' && label !== undefined && textOf(label)) || textOf(index)
+    const label = isField(index) ? [...up(index)].find((i) => tagOf(i) === 'LABEL') ?? labelFor.get(attribute(index, 'id')) : undefined;
+    return attribute(index, 'aria-label') || (label !== undefined && textOf(label)) || textOf(index)
       || wordsOf(index).labels[0] || attribute(index, 'placeholder') || attribute(index, 'title') || attribute(index, 'name');
   };
-  const kindOf = (index) => [tagOf(index), attribute(index, 'role'), attribute(index, 'type'), letters(nameOfControl(index))].join('|');
+  const kindOf = (index) => [tagOf(index), attribute(index, 'role'), attribute(index, 'type'), numberless(nameOfControl(index))].join('|');
   let kinds = null; // kind -> the controls of this kind, in the order of the page
   const alike = (index) => {
     if (!kinds) {
       kinds = new Map();
-      const hands = new Set(candidates);
-      for (let i = 0; i < parentOf.length; i += 1) {
-        if (nodes.nodeType[i] !== 1 || !cursor.has(i) || !(CONTROL_TAGS.has(tagOf(i)) || CONTROL_ROLES.has(attribute(i, 'role')) || hands.has(i))) continue;
-        const kind = kindOf(i);
-        if (!kinds.has(kind)) kinds.set(kind, []);
-        kinds.get(kind).push(i);
-      }
+      for (const i of controls) { const kind = kindOf(i); if (!kinds.has(kind)) kinds.set(kind, []); kinds.get(kind).push(i); }
     }
     return kinds.get(kindOf(index)) || [];
   };
-  // The largest block around it that holds no second control of its kind: the card with
-  // its one "Buy". Where it is the only one, or stands alone in a long text, the row,
-  // list item or article counts.
-  const surround = (index, { naming = false } = {}) => {
-    const says = (i) => wordsOf(i).parts.length + wordsOf(i).labels.length > 0;
-    const row = [...up(index)].find((i) => (ROW_TAGS.has(tagOf(i)) || ROW_ROLES.has(attribute(i, 'role'))) && says(i));
-    // The nearest one before and after it, apart from those it holds or stands in.
+  // The nearest ones of its kind before and after it, apart from those it holds or
+  // stands in.
+  const neighbours = (index) => {
     const group = alike(index);
     let at = group.length;
     for (let low = 0; low < at;) { const middle = (low + at) >> 1; if (group[middle] < index) low = middle + 1; else at = middle; }
     let [before, after] = [at - 1, at];
-    while (before >= 0 && last[group[before]] >= index) before -= 1;
-    while (after < group.length && group[after] <= last[index]) after += 1;
-    let block;
-    if (before >= 0 || after < group.length) for (const i of up(index)) {
-      if (tagOf(i) === 'BODY' || group[before] >= i || group[after] <= last[i]) break;
-      block = i;
-    }
-    // A long block changes for many reasons; it still serves to name something in it.
-    if (block !== undefined && ((wordsOf(block).cut && !naming) || plainLength(wordsOf(block)) <= plainLength(wordsOf(index)))) block = undefined;
-    const found = Math.max(row ?? -1, block ?? -1); // of two blocks around it the inner one
-    return found < 0 ? null : found;
+    while (before >= 0 && holds(group[before], index)) before -= 1;
+    while (after < group.length && holds(index, group[after])) after += 1;
+    return [group[before], group[after]].filter((i) => i !== undefined);
   };
+  // Does a block say anything beyond its buttons and the labels of its fields?
+  const saysMore = (block, index) => {
+    for (let i = block + 1, length = 0; i <= last[block] && length < 600; i += 1) {
+      if (!cursor.has(i)) continue;
+      const said = nodes.nodeType[i] === 3 ? (strings[nodes.nodeValue[i]] || '').trim() : attribute(i, 'alt').trim();
+      if (!said) continue;
+      length += said.length;
+      if (within[i] < block || (within[i] !== index && holds(within[i], index))) return true;
+    }
+    return false;
+  };
+
+  // What stands around a control, to notice when its place got another content. For one
+  // of several "Buy" that is the largest block without a second one; for a button that
+  // exists once the nearest block with a text. A block that says nothing counts for
+  // nothing, and what lies outside a menu bar or a form says nothing about its buttons.
+  const remembered = (compute) => { const seen = new Map(); return (key) => { if (!seen.has(key)) seen.set(key, compute(key)); return seen.get(key); }; };
+  const placeOf = remembered((index) => {
+    const beside = neighbours(index);
+    let place = null;
+    for (const i of up(index)) {
+      if (beside.some((other) => holds(i, other)) && place !== null) break;
+      if (saysMore(i, index)) { place = i; if (!beside.length) break; }
+      if (REGION_TAGS.has(tagOf(i)) || REGION_ROLES.has(attribute(i, 'role'))) break;
+    }
+    return place;
+  });
+  // Cards of one list: the same tag and class, or built alike. The cells of a table row
+  // belong together.
+  const built = (index) => { const tags = []; for (let i = index + 1; i <= last[index]; i += 1) if (parentOf[i] === index && nodes.nodeType[i] === 1) tags.push(tagOf(i)); return tags.join(); };
+  const sameCards = (one, two) => {
+    if (tagOf(one) !== tagOf(two) || CELL_TAGS.has(tagOf(one))) return false;
+    if (ROW_TAGS.has(tagOf(one)) || ROW_ROLES.has(attribute(one, 'role'))) return true;
+    const [a, b] = [one, two].map((i) => attribute(i, 'class').trim().split(/\s+/)[0]);
+    return a || b ? a === b : built(one) === built(two);
+  };
+  const hasButton = remembered((block) => { for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i] && !isField(i)) return true; return false; });
+  const childOf = (outer, inner) => { let i = inner; while (parentOf[i] !== outer) i = parentOf[i]; return i; };
+  // A text belongs to a control unless it stands in the card beside it.
+  const belongs = (piece, index) => {
+    if (holds(index, piece) || holds(piece, index)) return true;
+    let common = parentOf[index];
+    while (!holds(common, piece)) common = parentOf[common];
+    if (parentOf[piece] === common) return true;
+    const [theirs, ours] = [childOf(common, piece), childOf(common, index)];
+    return !(sameCards(theirs, ours) && hasButton(theirs));
+  };
+  // The pieces of text in a block that can name a control, without those of the cards
+  // beside it.
+  const piecesIn = (place, index, limit, names = true) => {
+    const pieces = [];
+    for (let i = place; i <= last[place] && pieces.length < limit; i += 1) {
+      if (!cursor.has(i)) continue;
+      const said = nodes.nodeType[i] === 3 ? [strings[nodes.nodeValue[i]] || ''] : [attribute(i, 'alt'), names ? attribute(i, 'aria-label') : ''];
+      for (const text of said) if (text.trim() && belongs(i, index)) pieces.push(clip(text, 300));
+    }
+    return pieces;
+  };
+  const naming = (index) => {
+    const beside = neighbours(index);
+    const widest = [...up(index)].findLast((i) => !beside.some((other) => holds(i, other)));
+    return piecesIn(Math.min(widest ?? index, placeOf(index) ?? index), index, 400);
+  };
+  // Of a block with fields only the title counts for a button that exists once: hints
+  // come and go while the form is filled.
+  const wordsAround = (index) => {
+    const place = placeOf(index);
+    if (place === null) return null;
+    if (neighbours(index).length || !controls.some((i) => i !== index && isField(i) && holds(place, i))) return wordsOf(place);
+    let title = null;
+    for (let i = place + 1; i <= last[place]; i += 1) {
+      if (!cursor.has(i) || nodes.nodeType[i] !== 3 || !(strings[nodes.nodeValue[i]] || '').trim() || within[i] >= place) continue;
+      const heading = [...up(i)].some((outer) => outer > place && /^H[1-6]$/.test(tagOf(outer)));
+      if (title === null || heading) title = i;
+      if (heading) break;
+    }
+    return title === null ? null : { parts: [clip(strings[nodes.nodeValue[title]], 200)], labels: [], cut: false, title: true, node: nodes.backendNodeId[parentOf[title]] };
+  };
+  const cardsOf = remembered((kind) => (kinds.get(kind) || []).map(wordsAround).filter(Boolean));
   const about = (index) => ({ text: textOf(index, 200) || wordsOf(index).labels.join(' '), words: wordsOf(index) });
   // An element and what stands around it. Null when it is not drawn.
   const around = (backendNodeId) => {
     const at = order.get(backendNodeId);
     if (at === undefined || !cursor.has(at)) return null;
-    const place = surround(at);
+    const words = wordsAround(at);
     return {
-      own: about(at), row: place === null ? null : about(place),
-      naming: () => wordsOf(surround(at, { naming: true }) ?? at, 5000),
-      others: () => alike(at).filter((i) => i !== at).slice(0, 500).map((i) => { return wordsOf(surround(i, { naming: true }) ?? i, 5000); }),
+      own: about(at),
+      row: words && { words, text: clip((words.title ? words.parts : piecesIn(placeOf(at), at, 40, false)).join(' '), 200) },
+      several: neighbours(at).length > 0,
+      pieces: () => naming(at),
+      others: () => alike(at).filter((i) => i !== at).slice(0, 300).map(naming),
+      // Every block of this kind, for a form that is filled.
+      cards: () => cardsOf(kindOf(at)),
     };
   };
   return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, wordsOf, isLabel, around };
@@ -470,10 +550,10 @@ function find(owner, tabId, ref) {
 
 // Checks that the reference still means what the agent saw, and returns the
 // element ready for use. A changed element comes back with a new reference.
-// `row`: words the agent named; then the rest of the row may change. `filling`: an
-// earlier field of the same call was just set. `looking`: nothing will be sent, so what
+// `row`: words the agent named; then the rest of the row may change. `filling`: what
+// cardsBefore() saw before the first field of this call was set. `looking`: nothing will be sent, so what
 // stands there now is as good as what stood there before.
-export async function resolveRef(tab, owner, ref, { row, filling = false, looking = false } = {}) {
+export async function resolveRef(tab, owner, ref, { row, filling = null, looking = false } = {}) {
   const entry = find(owner, tab.tabId, ref);
   if (!entry.backendNodeId) throw new BridgeError('INVALID_REF', `${ref} has no element behind it`, { next: 'Use the element next to it.' });
   const { frames } = await listFrames(tab);
@@ -494,7 +574,7 @@ export async function resolveRef(tab, owner, ref, { row, filling = false, lookin
     if (!entry.itself && !entry.inRow) return target;
     const rowObject = entry.inRow && await objectOf(tab, frame, entry.inRow.node);
     if (!entry.inRow || rowObject) {
-      const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround, ...(rowObject ? [{ objectId: rowObject }] : []));
+      const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround, ...(rowObject ? [{ objectId: rowObject }, Boolean(entry.inRow.title)] : []));
       const squeezed = (list) => list.join('').replace(/\s+/g, '').toLowerCase();
       const asBefore = ({ parts, labels, cut }, text) => (cut ? text.words.startsWith(squeezed(parts)) : text.words === squeezed(parts) && text.labels === squeezed(labels));
       if ((!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || (seen.row && asBefore(entry.inRow, seen.row)))) return target;
@@ -508,19 +588,27 @@ export async function resolveRef(tab, owner, ref, { row, filling = false, lookin
   if (!layout) throw new BridgeError('PAGE_NOT_RESPONDING', `the page is too busy to make sure that ${ref} is still what you saw; nothing was sent to it`, { next: 'Wait a little and repeat the call.' });
   const drawn = layout.around(entry.backendNodeId);
   if (!drawn) throw new BridgeError('TARGET_HIDDEN', `${ref} (${entry.role} ${JSON.stringify(entry.name)}) is not visible now, and what stood around it has changed`, { next: 'It may sit in a closed menu or panel. Open that first, then read the tab again.' });
-  const agrees = (before, side) => !before || Boolean(side && (identical(before, side.words) || (filling && hintsOnly(before, side.words, drawn.others()))));
+  // While a form is filled its own card may show hints and sums. The title stays, and the
+  // cards that nobody touched stay as they were: a list that moves changes those as well.
+  const ownDoing = (before, side) => {
+    if (!filling || !side || before.parts[0]?.toLowerCase() !== side.words.parts[0]?.toLowerCase()) return false;
+    const nowBy = new Map(drawn.cards().map((card) => [card.node, card]));
+    return [...filling.cards].every(([node, card]) => filling.touched.has(node) || (nowBy.has(node) && identical(card, nowBy.get(node))));
+  };
+  const agrees = (before, side) => !before || Boolean(side && (identical(before, side.words) || ownDoing(before, side)));
   if (!row && sameName && !entry.rowUnknown && agrees(entry.itself, drawn.own) && agrees(entry.inRow, drawn.row)) return target;
 
   let wrong = '';
   if (row) {
     // The words speak for the row. What the button does has to be what the agent saw.
     const sameButton = clickable ? onlyNumbers(entry.itself.parts, drawn.own.words.parts) : sameRole && (now.name === entry.name || onlyNumbers([entry.name], [now.name]));
-    const andName = (words, name) => ({ ...words, parts: [...words.parts, name || ''] });
-    const before = entry.inRow || entry.itself;
-    const problem = rowProblem(row, before ? andName(before, entry.name) : null, andName(drawn.naming(), now.name), drawn.others());
+    const inBlock = (block, name = '') => (block ? spot(row, [...block.parts, ...block.labels, name]) : null);
+    const then = inBlock(entry.inRow || entry.itself, entry.name);
+    let problem = entry.several && !then && !entry.inRow.cut ? 'unseen' : rowProblem(then, spot(row, [...drawn.pieces(), now.name || '']), drawn.others().map((pieces) => spot(row, pieces)));
+    if (problem === 'missing' && drawn.row && inBlock(drawn.row.words)) problem = 'beside';
     if (sameButton && !problem) return { ...target, name: clickable ? clip(drawn.own.text, 80) : now.name };
     wrong = !problem ? '' : ' ' + {
-      missing: `${said(row)} is not there now.`, unseen: `${said(row)} was not in the row you saw.`,
+      missing: `${said(row)} is not there now.`, beside: `${said(row)} stands in the card beside it.`, unseen: `${said(row)} was not beside it when you saw it.`,
       other: `${said(row)} is part of another name now.`, several: `${said(row)} fits several rows here, so it does not tell them apart.`,
     }[problem];
   }
@@ -528,7 +616,7 @@ export async function resolveRef(tab, owner, ref, { row, filling = false, lookin
   const present = {
     ...entry, ...now, frame, backendNodeId: entry.backendNodeId, rowUnknown: undefined, asked: true,
     ...(clickable ? { name: clip(drawn.own.text, 80), itself: drawn.own.words } : {}),
-    row: drawn.row ? drawn.row.text : undefined, near: drawn.row ? clip(drawn.row.text, 80) : undefined, inRow: drawn.row ? drawn.row.words : undefined,
+    row: drawn.row ? drawn.row.text : undefined, near: drawn.row ? clip(drawn.row.text, 80) : undefined, inRow: drawn.row ? drawn.row.words : undefined, several: drawn.several,
   };
   // A clock or a price goes on changing; then a new reference alone would not help.
   const restless = entry.asked || Boolean(entry.inRow && present.inRow && onlyNumbers(entry.inRow.parts, present.inRow.parts)) || (entry.name !== present.name && onlyNumbers([entry.name], [present.name || '']));
@@ -536,6 +624,16 @@ export async function resolveRef(tab, owner, ref, { row, filling = false, lookin
   throw new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}.${wrong}`, {
     next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.${restless ? ' If its text never stands still, pass "row" as well: the words that tell it from the others, such as the name beside it. Then the rest may change.' : ''}`,
   });
+}
+
+// The cards of a form before it is filled: { cards: node -> words, touched }.
+export async function cardsBefore(tab, targets) {
+  const cards = new Map();
+  for (const frame of new Set(targets.map((target) => target.frame))) {
+    const layout = await pageLayout(tab, frame);
+    for (const target of targets) if (target.frame === frame) for (const card of layout?.around(target.backendNodeId)?.cards() || []) cards.set(card.node, card);
+  }
+  return { cards, touched: new Set() };
 }
 
 export async function described(tab, frame, backendNodeId) {

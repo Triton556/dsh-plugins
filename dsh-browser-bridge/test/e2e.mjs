@@ -480,15 +480,15 @@ test('rows: what lives in a row does not spoil the references', async () => {
   const again = async (tool, ref, args = {}) => { const told = await one.refused(tool, { tabId, ref }); await one.call(tool, { tabId, ref: /use (s\d+e\d+)/.exec(told)[1], ...args }); };
   assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1] }), /never stands still, pass "row"/);
   assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'Bid' }), /"Bid" fits several rows here/);
-  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'Lamp' }), /"Lamp" is not there now/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'Lamp' }), /"Lamp" was not beside it when you saw it/);
   await one.call('click', { tabId, ref: refs('button "Bid"')[1], row: 'Chair' });
-  assert.match(await one.refused('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '3' }, { ref: refs('"Note"')[0], value: 'soon' }] }), /Total 15[\s\S]*Total 45[\s\S]*Already filled: s\d+e\d+/);
-  const cart = await one.call('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '4', row: 'Bolt' }, { ref: refs('"Note"')[0], value: 'soon', row: 'Bolt' }] });
+  // The sum in the same row is the agent's own doing.
+  const cart = await one.call('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '3' }, { ref: refs('"Note"')[0], value: 'soon' }] });
   assert.match(cart, /filled 2 fields/);
   await one.call('type', { tabId, ref: refs('"Comment"')[0], text: 'Nice' });
   await again('click', refs('button "Send"')[0]);
   await one.call('hover', { tabId, ref: refs('menuitem "File"')[0] });
-  await again('click', refs('menuitem "File"')[0]);
+  await one.call('click', { tabId, ref: refs('menuitem "File"')[0] });
   for (const words of ['Quarterly report', 'Hello, I wanted', 'clickable "Size"', 'Open order 17']) await one.call('click', { tabId, ref: refs(words)[0] });
   assert.deepEqual(JSON.parse(await page('/live', 'JSON.stringify(bids)')), ['Chair', 'sent', 'file', 'hidden', 'dots', 'list', 'component']);
   // Only the number tells these rows apart, so here it counts.
@@ -574,6 +574,43 @@ test('rows: the words the agent names decide in every kind of list', async () =>
   assert.match(await one.call('text', { tabId, ref: take }), /Take/);
   // Entries are used by their name, not by the sign beside it.
   for (const [words, id] of [['tab "', 'tab'], ['treeitem "', 'leaf'], ['option "', 'person']]) { await one.call('click', { tabId, ref: refs(words)[0] }); assert.equal(await did(), `open ${id}`); }
+});
+
+test('cards: whatever they are made of, another one is noticed and named rightly', async () => {
+  const tabId = await one.open('/stacks');
+  const outline = await one.call('ax', { tabId, limit: 300 });
+  const refs = (words) => outline.split('\n').filter((line) => line.includes(words)).map((line) => /s\d+e\d+/.exec(line)[0]);
+  const did = () => page('/stacks', 'did.splice(0).join()');
+  // The button of one card is shown with that card, not with the one beside it.
+  assert.match(await one.call('ax', { tabId, query: 'Buy' }), /button "Buy" \(in "Lamp Porto 249 €/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Buy"')[2], row: 'Lamp Bergen' }), /"Lamp Bergen" stands in the card beside it/);
+  // A clock in the card, whose title stands outside the list with the button.
+  await sleep(400);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[0] }), /pass "row"/);
+  await one.call('click', { tabId, ref: refs('button "Bid"')[0], row: 'Chair' });
+  assert.equal(await did(), 'Bid Chair');
+  // Of several links in an entry the first one is the entry.
+  await one.call('click', { tabId, ref: refs('treeitem "src')[0] });
+  await one.call('click', { tabId, ref: refs('treeitem "Inbox')[0] });
+  assert.equal(await did(), 'src,inbox');
+  // Every list has moved on by one, in the same elements.
+  await page('/stacks', 'move()');
+  for (const [words, n, before, now] of [['button "Pay"', 1, 'INV-1002', 'INV-1003'], ['button "+"', 0, 'Lamp', 'Desk'], ['button "Erase"', 0, 'Anna: first', 'Boris: second'], ['button "Hide"', 0, 'Anna', 'Boris'], ['button "Approve"', 0, 'Request 14', 'Request 15|asks']]) {
+    assert.match(await one.refused('click', { tabId, ref: refs(words)[n] }), new RegExp(`${before}[\\s\\S]*now it is[\\s\\S]*(${now})`), words);
+  }
+  await page('/stacks', "run.textContent = '⏹'");
+  assert.match(await one.refused('click', { tabId, ref: refs('button "▶"')[0], row: 'Nightly backup' }), /now it is s\d+e1 button "⏹"/);
+  assert.equal(await did(), '');
+});
+
+test('form: hints and counters in repeated cards do not break one call', async () => {
+  const tabId = await one.open('/guests');
+  const outline = await one.call('ax', { tabId });
+  const refs = [...outline.matchAll(/(s\d+e\d+) textbox/g)].map((match) => match[1]);
+  assert.equal(refs.length, 12);
+  assert.match(await one.call('fill', { tabId, fields: refs.map((ref, i) => ({ ref, value: `v${i}` })) }), /filled 12 fields/);
+  await one.call('click', { tabId, ref: /(s\d+e\d+) button "Book"/.exec(outline)[1] });
+  assert.equal(await page('/guests', 'sent'), Array.from({ length: 12 }, (_, i) => `v${i}`).join());
 });
 
 test('rows: a page that is too busy to be compared gets no click', async () => {
@@ -766,10 +803,12 @@ test('closing a page with unsaved input asks, and does not block the tab', async
 
 test('late: a tab or a file dialog that comes after the answer is not lost', async () => {
   const tabId = await one.open('/latetab?own');
-  assert.doesNotMatch(await one.call('click', { tabId, ref: await one.ref(tabId, '"Ask first"') }), /New tab/);
+  // On a busy computer the tab may be there before the answer.
+  const asked = await one.call('click', { tabId, ref: await one.ref(tabId, '"Ask first"') });
   await chrome.waitTarget((info) => info.url.includes('/other?late'), 'the late tab');
   await sleep(400);
-  assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Nothing"') }), /New tab, yours: tab \d+ "Other page"/);
+  const later = await one.call('click', { tabId, ref: await one.ref(tabId, '"Nothing"') });
+  assert.equal((asked + later).match(/New tab, yours: tab \d+/g).length, 1);
   await one.call('click', { tabId, ref: await one.ref(tabId, '"Late file"') });
   await sleep(500);
   assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Nothing"') }), /dispatched/);

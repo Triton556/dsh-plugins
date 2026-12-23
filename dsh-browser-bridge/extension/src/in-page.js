@@ -142,15 +142,19 @@ export function ownName(name, { linked = false, bring = false } = {}, hit) {
     return other(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
   });
   // The longest piece carries the name; a cross, an arrow or a letter in a circle stands
-  // beside it.
+  // beside it. Of several links the first one is the entry itself.
   let best = null;
+  let link = null;
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const holder = text.parentElement.closest(holds);
+    if (linked && !(holder && target.contains(holder) && (!link || holder === link))) continue;
+    if (linked) link = holder;
     const range = document.createRange();
     range.selectNodeContents(text);
     const [box] = range.getClientRects();
     if (box && box.width >= 2 && box.height >= 2 && (!best || plain(text.data).length > plain(best.text.data).length)) best = { text, range };
   }
-  if (!best || (linked && !best.text.parentElement.closest(holds))) return hit ? false : null;
+  if (!best) return hit ? false : null;
   if (hit) {
     if (!best.text.parentElement.contains(hit)) return false;
     for (let node = hit; node && node !== target; node = node.parentNode) if (node instanceof Element && other(node)) return false;
@@ -187,7 +191,7 @@ export function sameAgain(hit, around) {
 }
 
 // The words of an element and of the block around it, without spaces.
-export function lettersAround(row) {
+export function lettersAround(row, title) {
   const element = this instanceof Element ? this : this.parentElement;
   const squeezed = (text) => text.replace(/\s+/g, '').toLowerCase();
   const read = (node) => ({
@@ -195,7 +199,7 @@ export function lettersAround(row) {
     labels: squeezed([...node.querySelectorAll('[alt], [aria-label]')].filter((item) => item.checkVisibility()).flatMap((item) => [item.getAttribute('alt'), item.getAttribute('aria-label')]).filter(Boolean).join('')),
   });
   const inside = (node) => { for (let i = node; i; i = i.assignedSlot || i.parentNode || i.host) if (i === row) return true; return false; };
-  return { own: read(element), ...(row && inside(element) ? { row: read(row) } : {}) };
+  return { own: read(element), ...(row && (title || inside(element)) ? { row: read(row) } : {}) };
 }
 
 // --- typing --------------------------------------------------------------

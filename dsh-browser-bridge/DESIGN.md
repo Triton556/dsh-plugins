@@ -48,19 +48,23 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 6. **Both sides check the protocol version first.** After an update DSH, the host and the
    extension restart at different times; old and new parts must not act on a page together.
    Raise `PROTOCOL_VERSION` in `broker.mjs` and `commands.js` when a message changes meaning.
-7. **An element is recognised, not guessed.** Before input the bridge compares role, name and
-   surroundings of the element with what the agent saw. The surroundings are the largest block
-   that holds no second control of the same kind: the card with its one "Buy", whatever tags it
-   is made of. Lists reuse their nodes: when an invoice is paid, the same Pay button stands
-   beside the next one. Rules that infer from the texts which change is harmless (running
-   clocks, "most words are the same", a unique rest) were written and tested here, and every
-   one of them pressed a wrong button in some ordinary page. So any change is shown to the
-   agent with a new reference. For a text that never stands still the agent names words
-   (`row`): they must stand in the surroundings as they did before, must fit no other control
-   of the kind, and the button itself must still say the same. Compare only texts from the
-   same source: `innerText` and the drawn text differ on a page that did not change. When a
-   busy page cannot be compared, the answer is a refusal, not a click. Reading, scrolling and
-   pictures send nothing and need no comparison.
+7. **An element is recognised, not guessed.** Lists reuse their nodes: when an invoice is
+   paid, the same Pay button stands beside the next one. Rules that infer from the texts which
+   change is harmless (running clocks, "most words are the same", a unique rest) were written
+   and tested here, and every one of them pressed a wrong button in some ordinary page. So any
+   change is shown to the agent with a new reference. Two questions are kept apart:
+   - *Is this still the same place?* (`placeOf`) For one of several "Buy" the largest block
+     without a second one is compared, for a button that exists once the nearest block with a
+     text; a block that says nothing beyond buttons does not count. Too large costs a question,
+     too small presses the wrong button, so large it is.
+   - *Which card do the agent's words name?* (`row`, `belongs`) Here the card beside it must
+     not count. The words must stand there as they did before, fit no other control of the
+     kind, and the button itself must still say the same.
+   While one call fills a form, its own card may show hints and sums, as long as its title and
+   all untouched cards stay as they were. Compare only texts from the same source: `innerText`
+   and the drawn text differ on a page that did not change. When a busy page cannot be
+   compared, the answer is a refusal, not a click. Reading, scrolling and pictures send nothing
+   and need no comparison.
 8. **Numbers never repeat.** Snapshots, requests to the extension and Chrome profiles have ids
    that survive or differ after a restart of any part, and only `nextNumber()` hands out
    snapshot numbers. Otherwise an old reference or a late answer meets something new.

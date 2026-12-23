@@ -4,7 +4,7 @@
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
-import { changesSince, forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
+import { cardsBefore, changesSince, forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
 import { assertFrameAllowed } from './frames.js';
 import { clickTarget, hoverTarget, pressKeys, typeText } from './input.js';
 import { fileFieldFor, fillField, theOnlyFileField, uploadFiles } from './fields.js';
@@ -417,14 +417,17 @@ export const commands = {
     const fields = Array.isArray(request.args.fields) ? request.args.fields : [];
     if (!fields.length) throw new BridgeError('INVALID_ARGUMENT', 'fields is empty', { next: 'Pass fields: [{"ref": "s3e2", "value": "text"}].' });
     // All of them first, so that a wrong reference leaves the whole form untouched.
-    if (fields.length > 1) for (const field of fields) await targetOf(tab, request.owner, field.ref, { row: field.row });
+    const targets = [];
+    if (fields.length > 1) for (const field of fields) targets.push(await targetOf(tab, request.owner, field.ref, { row: field.row }));
+    const filling = targets.some((target) => target.entry.inRow) ? await cardsBefore(tab, targets) : null;
     const filled = [];
     request.note({ filled, asked: fields.length });
     for (const field of fields) {
       try {
-        const target = await targetOf(tab, request.owner, field.ref, { row: field.row, filling: filled.length > 0 });
+        const target = await targetOf(tab, request.owner, field.ref, { row: field.row, filling });
+        if (target.entry.inRow) filling?.touched.add(target.entry.inRow.node);
         const entry = named(target);
-        const done = await fillField(tab, target, field, () => { sending(); request.note({ working: entry }); }, () => targetOf(tab, request.owner, field.ref, { row: field.row, filling: filled.length > 0 }));
+        const done = await fillField(tab, target, field, () => { sending(); request.note({ working: entry }); }, () => targetOf(tab, request.owner, field.ref, { row: field.row, filling }));
         filled.push({ ...entry, ...done });
         request.note({ working: undefined });
       } catch (error) {

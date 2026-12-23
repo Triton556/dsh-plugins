@@ -11,14 +11,9 @@
 // pictures and controls, and whether only its beginning is known.
 
 const lower = (list) => list.map((text) => text.toLowerCase());
-export const letters = (text) => (text.toLowerCase().match(/\p{L}+/gu) || []).join(' ');
 const plain = (text) => (String(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
-
-function within(few, many) {
-  let found = 0;
-  for (const item of many) if (item === few[found]) found += 1;
-  return found === few.length;
-}
+// A text without its numbers. Signs stay: "▶" is not "⏹", and "+" is not "−".
+export const numberless = (text) => text.toLowerCase().replace(/\d+(?:[.,:\s]+\d+)*/g, '#').replace(/\s+/g, ' ').trim();
 
 export function identical(before, now) {
   const [a, b] = [lower(before.parts), lower(now.parts)];
@@ -27,34 +22,23 @@ export function identical(before, now) {
 }
 
 // The same words, other numbers.
-export const onlyNumbers = (before, now) => before.length === now.length && before.every((text, i) => letters(text) === letters(now[i]));
+export const onlyNumbers = (before, now) => before.length === now.length && before.every((text, i) => numberless(text) === numberless(now[i]));
 
-// While a form is filled, hints appear in it and go away. Nothing that was there may
-// become something else, and the old row must not stand beside this one now.
-export function hintsOnly(before, now, others) {
-  const [a, b] = [lower(before.parts), lower(now.parts)];
-  return a[0] === b[0] && (within(a, b) || within(b, a)) && !others.some((other) => within(a, lower(other.parts)));
-}
-
-// Where the words stand: as a piece of their own, or inside a longer one. "Lamp" is a
+// How the words stand in a piece of text: as the whole of it, or inside. "Lamp" is a
 // piece of its own in one row and stands inside "Lamp XL" in the next.
-function spot(words, { parts, labels = [] }) {
-  const pieces = [...parts, ...labels];
+export function spot(said, pieces) {
+  const words = plain(said);
+  if (!words) return null;
   if (pieces.some((piece) => plain(piece) === words)) return { alone: true };
-  const holds = (piece) => ` ${plain(piece)} `.includes(` ${words} `);
-  const piece = pieces.find(holds) || (holds(pieces.join(' ')) ? pieces.join(' ') : null);
-  return piece === null ? null : { alone: false, in: letters(piece) };
+  const piece = pieces.find((text) => ` ${plain(text)} `.includes(` ${words} `));
+  return piece === undefined ? null : { alone: false, in: numberless(piece) };
 }
 
 // Do the words the agent named still mean this row? They have to stand in it as they
 // did before, and must not fit another row just as well. Returns null when they do,
 // otherwise what is wrong.
-export function rowProblem(said, before, now, others) {
-  const words = plain(said);
-  const [then, here] = [before && spot(words, before), words ? spot(words, now) : null];
+export function rowProblem(then, here, others) {
   if (!here) return 'missing';
-  if (before && !then && !before.cut) return 'unseen';
   if (then && !here.alone && (then.alone || then.in !== here.in)) return 'other';
-  const fits = (other) => { const there = spot(words, other); return Boolean(there && (there.alone || (!here.alone && there.in === here.in))); };
-  return others.some(fits) ? 'several' : null;
+  return others.some((there) => there && (there.alone || (!here.alone && there.in === here.in))) ? 'several' : null;
 }
