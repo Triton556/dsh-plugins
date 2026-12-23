@@ -1,28 +1,21 @@
 <#
-  dsh-plugins bootstrap: file-level installation for a fresh DSH machine.
+  The owner's personal layer for another Windows PC of their own. The plugins
+  themselves are installed by bootstrap/dsh-plugins.mjs; a work computer needs only
+  those.
 
   What it does:
-    - checks the prerequisites (Node 20+, the .NET Framework compiler, the clone);
-    - builds the browser-bridge native host from source (never registers it);
-    - writes $DSH_HOME/AGENTS.md from bootstrap/AGENTS.md, substituting the two
-      machine paths (placeholders __MEMORY_ROOT__ and __DSH_HOME__);
-    - optionally copies the custom skills into $DSH_HOME/.dsh/skills (merge only);
-    - merges the UI/skin/locale sections into the profile's cordis.patch.yml,
-      appending only ids that are absent, with a backup.
+    - writes $DSH_HOME/AGENTS.md from bootstrap/AGENTS.template.md with the two
+      machine paths filled in (__MEMORY_ROOT__ and __DSH_HOME__);
+    - with -WithSkills copies the custom skills into $DSH_HOME/.dsh/skills;
+    - adds the UI, skin and locale sections to the profile's cordis.patch.yml,
+      only ids that are absent, with a backup.
 
-  What it never does:
-    - install plugins or touch package.json / node_modules (that is the agent's
-      plugin_manager step, see bootstrap/INSTALL.md);
-    - write the native-messaging registry key, load the browser extension, restart
-      DSH, or touch the browser profile;
-    - write credentials, delete user files, or overwrite without -Force.
+  It never writes credentials, never deletes user files, and overwrites AGENTS.md
+  only with -Force, after a backup.
 
   Usage:
-    powershell -ExecutionPolicy Bypass -File bootstrap/install.ps1
-    powershell -ExecutionPolicy Bypass -File bootstrap/install.ps1 -DryRun
-    powershell -ExecutionPolicy Bypass -File bootstrap/install.ps1 -Force -WithSkills
-
-  Exit code 0 means every file operation it attempted succeeded.
+    powershell -ExecutionPolicy Bypass -File bootstrap/personal-layer.ps1 -DryRun
+    powershell -ExecutionPolicy Bypass -File bootstrap/personal-layer.ps1 [-Force] [-WithSkills]
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +25,6 @@ param(
   [string]$MemoryRoot,
   [switch]$WithSkills,
   [switch]$NoProfile,
-  [switch]$SkipBuild,
   [switch]$Force,
   [switch]$DryRun
 )
@@ -64,7 +56,12 @@ function Copy-Merge([string]$source, [string]$destination, [string]$label) {
   $files = Get-ChildItem $source -Recurse -File
   if ($DryRun) { Note ('[dry] merge ' + $files.Count + ' files into ' + $destination); return }
   New-Item -ItemType Directory -Force -Path $destination | Out-Null
-  Copy-Item (Join-Path $source '*') $destination -Recurse -Force
+  foreach ($file in $files) {
+    $target = Join-Path $destination $file.FullName.Substring($source.Length).TrimStart('\', '/')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    $text = [System.IO.File]::ReadAllText($file.FullName).Replace('__MEMORY_ROOT__', (Normalize $MemoryRoot))
+    [System.IO.File]::WriteAllText($target, $text, (New-Object System.Text.UTF8Encoding($false)))
+  }
   Note ('merged ' + $files.Count + ' files into ' + $destination)
 }
 
@@ -87,46 +84,12 @@ if (-not $ProfileName) { $ProfileName = 'desktop' }
 $profileDir = Join-Path $DshHome ('profiles/' + $ProfileName)
 if (-not $MemoryRoot) { $MemoryRoot = Join-Path $env:USERPROFILE 'Documents\knowledge-base' }
 
-Write-Host 'dsh-plugins bootstrap'
+Write-Host 'personal layer'
 Note ('clone      : ' + $clone)
 Note ('DSH_HOME   : ' + $DshHome)
 Note ('profile    : ' + $ProfileName + '  (' + $profileDir + ')')
 Note ('memory root: ' + $MemoryRoot)
 if ($DryRun) { Note 'mode       : DRY RUN, nothing is written' }
-
-Step 'prerequisites'
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) {
-  Warn 'node.exe is not on PATH'
-} else {
-  $nodeVersion = (& node -v).Trim()
-  if ($nodeVersion -match '^v(\d+)\.') {
-    if ([int]$Matches[1] -lt 20) { Warn ('node ' + $nodeVersion + ' is older than 20') } else { Note ('node ' + $nodeVersion) }
-  }
-}
-$bridge = Join-Path $clone 'dsh-browser-bridge'
-foreach ($required in @('bridge.mjs', 'build.ps1', 'install-host.ps1', 'check.ps1', 'extension/manifest.json', 'host/NativeHost.cs')) {
-  $path = Join-Path $bridge $required
-  if (-not (Test-Path $path)) { Warn ('bridge file missing: ' + $required) }
-}
-$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not $SkipBuild -and -not (Test-Path $csc)) { Warn ('C# compiler not found: ' + $csc + ' (pass -SkipBuild to skip the host build)') }
-foreach ($file in @('artifact-panes/package.json', 'dsh-computer-use/package.json', 'dsh-browser-bridge/plugin/package.json')) {
-  if (-not (Test-Path (Join-Path $clone $file))) { Warn ('package missing: ' + $file) }
-}
-
-# ---- build the native host (registration stays with the user) --------------
-
-Step 'browser-bridge native host'
-$hostExe = Join-Path $bridge 'host/NativeHost.exe'
-if ($SkipBuild) {
-  Note 'skipped (-SkipBuild)'
-} elseif (-not $DryRun) {
-  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bridge 'build.ps1')
-  if (-not (Test-Path $hostExe)) { Warn 'build did not produce host/NativeHost.exe' } else { Note ('built ' + $hostExe) }
-} else {
-  Note ('[dry] would run ' + (Join-Path $bridge 'build.ps1'))
-}
 
 # ---- agent instructions ----------------------------------------------------
 
@@ -163,9 +126,9 @@ if (-not $WithSkills) {
   Note 'skipped (pass -WithSkills to install them; they need the knowledge-base vault)'
 } else {
   $skillsTarget = Join-Path $DshHome '.dsh/skills'
-  $skillsSource = Join-Path $bootstrap 'skills'
+  $skillsSource = Join-Path $bootstrap 'personal-skills'
   if (-not (Test-Path $skillsSource)) {
-    Warn 'bootstrap/skills is missing'
+    Warn 'bootstrap/personal-skills is missing'
   } else {
     Copy-Merge $skillsSource $skillsTarget 'skills'
     Note 'the kb-* skills call the vault scripts, not a copy inside DSH_HOME'
@@ -221,7 +184,7 @@ if ($NoProfile) {
     }
     $body = ($blocksToAdd -join "`n`n")
     $trimmed = $existingText.TrimEnd()
-    $header = '# UI, skin and locale layer copied by bootstrap/install.ps1.' + "`n" + '# Bundles are installed separately (bootstrap/profile/plugins.txt).' + "`n`n"
+    $header = '# UI, skin and locale layer copied by bootstrap/personal-layer.ps1.' + "`n" + '# Bundles are installed separately (bootstrap/profile/plugins.txt).' + "`n`n"
     if ($trimmed) { $appended = $trimmed + "`n`n" + $body + "`n" }
     else { $appended = $header + $body + "`n" }
     [System.IO.File]::WriteAllText($patchPath, $appended, (New-Object System.Text.UTF8Encoding($false)))
@@ -229,19 +192,11 @@ if ($NoProfile) {
   }
 }
 
-# ---- what remains for the user --------------------------------------------
-
-Step 'remaining steps (user actions)'
-Note ('1. chrome://extensions -> Developer mode -> Load unpacked -> ' + (Join-Path $bridge 'extension'))
-Note ('2. powershell -ExecutionPolicy Bypass -File ' + (Join-Path $bridge 'install-host.ps1') + '   (writes the HKCU native-messaging registration)')
-Note '3. install the bundles from bootstrap/profile/plugins.txt with the agent, then restart DSH'
-Note ('verify afterwards: powershell -ExecutionPolicy Bypass -File ' + (Join-Path $bridge 'check.ps1') + '   (expect "all checks passed")')
-
 if ($problems.Count -gt 0) {
   Step 'warnings'
   foreach ($problem in $problems) { Warn $problem }
   exit 1
 }
 Write-Host ''
-Write-Host 'bootstrap file steps finished.'
+Write-Host 'Finished. Plugins: node bootstrap/dsh-plugins.mjs install'
 exit 0

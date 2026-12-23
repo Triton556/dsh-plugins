@@ -8,8 +8,8 @@ engines and verification suites.
 
 | package | what it does |
 |---|---|
-| [`dsh-computer-use`](dsh-computer-use/) | First-class tools for driving the desktop: windows, occlusion-proof screenshots, click/drag/type/hotkeys/scroll, focus, Chrome tabs, waits, clipboard, window control, silent launches, frame/video recording, OCR and UI Automation |
-| [`dsh-browser-bridge`](dsh-browser-bridge/) | Browser automation over an MV3 extension and a native messaging host: accessibility snapshots and trusted input in an already running browser, without a debug port or a browser restart |
+| [`dsh-computer-use`](dsh-computer-use/) | Windows complements to the built-in computer use: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control, real input as a fallback |
+| [`dsh-browser-bridge`](dsh-browser-bridge/) | Agents work in the Chrome you already have open, each in its own background tabs: read, fill, click, upload, take screenshots. No debugging port, no restart. Windows and macOS |
 | [`artifact-panes`](artifact-panes/) | Artifact panel for the chat: tabs with HTML artifacts plus a draggable divider (blue when widening, red when narrowing) that snaps on release and commits the width outside the gesture |
 | `dsh-claude-style` | Skin: typography, spacing and the mascot/ring indicators that make the desktop app read like a Claude-style workspace |
 | [`docs/`](docs/) | Research notes, plan and stories for the GUI performance work, crash reports collected from the machine |
@@ -19,14 +19,11 @@ Agents working in this repository: read [`AGENTS.md`](AGENTS.md) first. It carri
 the working rules (research, design, approval, reporting) and the build/verify
 steps for every package here.
 
-## Fresh machine
+## Install and update
 
-`bootstrap/` installs this setup on another Windows PC: the three bundles, the
-Claude-style skin from npm, the harness-level `AGENTS.md`, the optional custom
-skills, and the UI/skin profile layer. Start with
-[`bootstrap/README.md`](bootstrap/README.md); the agent runbook is
-[`bootstrap/INSTALL.md`](bootstrap/INSTALL.md). The browser extension and its
-native-messaging registration stay manual, as the hard rules require.
+Ask a DSH agent to install this repository as [`bootstrap/INSTALL.md`](bootstrap/INSTALL.md)
+describes. Later say "update the plugins from the repository". Details:
+[`bootstrap/README.md`](bootstrap/README.md).
 
 ## `dsh-computer-use` in detail
 
@@ -93,34 +90,12 @@ Design notes worth knowing:
 - the effect layer is a narrow column that travels with the divider — a blue guide
   when widening, red when narrowing.
 
-## Install
-
-All three plugins are DSH profile bundles. From a checkout, package the desired
-bundle and install its tarball into the profile you use. For example, to install
-Computer Use into the Web profile, run from the repository root:
-
-```sh
-npm pack ./dsh-computer-use
-dsh plugin --profile web add ./dsh-computer-use-0.1.0.tgz
-```
-
-Use the filename printed by `npm pack` if the package version differs. For
-Artifact Panes, pack `./artifact-panes`; for Browser Bridge, pack
-`./dsh-browser-bridge/plugin` (not the Browser Bridge repository subdirectory
-itself). Use your target profile instead of `web` when installing elsewhere.
-
-- **Computer Use** bundles its PowerShell engine. It needs Windows 10/11 for
-  desktop input, screenshots and OCR, and FFmpeg on `PATH` only for video clips.
-  It does not include a CDP helper.
-- **Browser Bridge** is separate and requires Chrome with the extension
-  and native messaging host. Follow the [Browser Bridge setup](dsh-browser-bridge/README.md#install-once-done-by-the-user).
-
 ## Verification
 
 Run the portable regression suites from the repository root:
 
 ```sh
-node --test artifact-panes/test/*.test.mjs dsh-browser-bridge/test/*.test.mjs
+node --test artifact-panes/test/*.test.mjs dsh-browser-bridge/test/*.test.mjs bootstrap/test/*.test.mjs
 node dsh-computer-use/tools/contract.mjs
 node dsh-computer-use/tools/text-encoding.mjs
 pwsh -NoProfile -File dsh-computer-use/tools/input-contract.ps1

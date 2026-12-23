@@ -1,0 +1,67 @@
+// What agents and people read must match the code, and a public repository must
+// not carry anything personal.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).split('\n').filter((file) => file && fs.existsSync(path.join(root, file)));
+
+const { TOOLS } = await import('../../dsh-browser-bridge/plugin/tools.mjs');
+const { CATALOG } = await import('../../artifact-panes/tools/contracts.js');
+const PLUGINS = {
+  'dsh-browser-bridge/plugin': TOOLS.map((tool) => tool.name),
+  'artifact-panes': CATALOG.map((tool) => tool.name),
+  'dsh-computer-use': [...read('dsh-computer-use/index.js').matchAll(/^ {4}name: '(computer_[a-z]+)'/gm)].map(([, name]) => name),
+};
+const EVERY_TOOL = new Set(Object.values(PLUGINS).flat());
+
+test('every plugin explains all of its tools in its own skill', () => {
+  for (const [folder, names] of Object.entries(PLUGINS)) {
+    assert.ok(names.length > 5, folder);
+    const skill = read(`${folder}/SKILL.md`);
+    const missing = names.filter((name) => !skill.includes(name));
+    assert.deepEqual(missing, [], `${folder}/SKILL.md does not mention`);
+  }
+});
+
+test('documents name only tools that exist', () => {
+  const removedOnPurpose = /DESIGN|docs\/|artifacts\/|CHANGELOG|computer-use\/(README|BROWSER-BRIDGE)|^README/;
+  for (const file of files.filter((name) => /\.(md|txt)$/.test(name) && !removedOnPurpose.test(name))) {
+    for (const [name] of read(file).matchAll(/\b(browser|computer|dsh_artifact|dsh_ui_panel)_[a-z]+\b/g)) {
+      assert.ok(EVERY_TOOL.has(name) || /_$/.test(name), `${file} names ${name}`);
+    }
+  }
+});
+
+test('skill headers can be read by a strict YAML reader', () => {
+  for (const file of files.filter((name) => name.endsWith('SKILL.md'))) {
+    const [, head] = /^---\r?\n([\s\S]*?)\r?\n---/.exec(read(file)) || [];
+    assert.ok(head, `${file} has a header`);
+    for (const line of head.split(/\r?\n/)) {
+      const [, , value] = /^([a-z-]+): (.*)$/.exec(line) || [];
+      assert.ok(value, `${file}: ${line}`);
+      assert.ok(/^".*"$/.test(value) || !/: |#/.test(value), `${file}: a value with a colon needs quotes`);
+    }
+  }
+});
+
+test('the three copies of skill.mjs are the same', () => {
+  const copies = Object.keys(PLUGINS).map((folder) => read(`${folder}/skill.mjs`));
+  assert.equal(new Set(copies).size, 1);
+});
+
+test('nothing personal in the files', () => {
+  const personal = [/[A-Z]:[\\/]+Users[\\/]+(?!Example|<|%|\.\.\.|user\b|you\b|name\b|me\b|a\b)[\w-]+/i, /\/Users\/(?!a\b|runner|Example|<|\$|name|you|long|О)[\w-]+/, /[\w.]+@(gmail|list|mail|yandex)\.\w+/, /-----BEGIN [A-Z ]*PRIVATE KEY/, /\b(ghp|gho|sk|xoxb)[-_][A-Za-z0-9]{16,}/];
+  const found = [];
+  for (const file of files.filter((name) => /\.(md|m?js|cjs|json|ps1|py|ya?ml|txt|html|css|sh)$/.test(name))) {
+    const text = read(file);
+    for (const pattern of personal) { const hit = pattern.exec(text); if (hit) found.push(`${file}: ${hit[0]}`); }
+  }
+  assert.deepEqual(found, []);
+});

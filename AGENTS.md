@@ -11,7 +11,7 @@ second, code third, and report every step.
 | `artifact-panes/` | DSH sidebar plugin that renders workspace HTML artifacts. File rewrites are applied immediately; there is no "Apply" step. |
 | `dsh-computer-use/` | Complements to the built-in `cua_run_code` (the primary desktop stack): occlusion-proof screenshots, OCR, video/frame recording, clipboard, parked launch, window move/park, and real mouse/keyboard as a fallback. |
 | `dsh-browser-bridge/` | Browser automation over an MV3 extension plus a native messaging host: accessibility snapshots and trusted input in an already running browser, with no debug port. |
-| `bootstrap/` | Fresh-machine payload: `install.ps1` (file-level install), the harness `AGENTS.template.md`, the custom skills, the UI/skin profile layer, `plugins.txt`, and the agent runbook `INSTALL.md`. |
+| `bootstrap/` | `dsh-plugins.mjs`: install, update, check and rollback on Windows and macOS; `INSTALL.md` for the installing agent; `skills/` installed with it; `personal-layer.ps1` and `personal-skills/` for the owner's own second PC |
 | `docs/`, `artifacts/`, `tools/` | Reference docs, sample artifacts, helper scripts. |
 
 ## Report everything, ask whenever the answer changes the work
@@ -97,10 +97,10 @@ to judge.
 
 | Package | Build and verify |
 | --- | --- |
-| `artifact-panes` | `node --test test/` (eleven suites, including client, host, csp, picker, survey, annotations, external-root, queue, push) |
+| `artifact-panes` | `node --test test/*.test.mjs`; after a change in `tools/*.js` run `node tools/build.mjs` |
 | `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
 | `dsh-browser-bridge` | Read `DESIGN.md` first. `node --test test/unit.test.mjs`; then `node setup.mjs prepare --channel=dev` and `node test/e2e.mjs` (private Chrome). `node setup.mjs check` looks at the installed bridge |
-| `bootstrap` | `powershell -ExecutionPolicy Bypass -File bootstrap/install.ps1 -DryRun` (file-level install only; it builds the bridge host and writes `AGENTS.md` and the profile UI layer, never plugins) |
+| `bootstrap` | `node --test bootstrap/test/*.test.mjs`: installs and updates throwaway clones, and checks that documents match the code |
 
 `dsh-browser-bridge` details:
 
@@ -111,21 +111,19 @@ to judge.
 - Develop against the dev channel: it has its own extension id, host and address and
   leaves the installed bridge alone.
 
-## Fresh machine (bootstrap)
+## Installing and updating
 
-`bootstrap/` reproduces this DSH setup on another Windows PC. Read
-`bootstrap/INSTALL.md` (agent runbook) and `bootstrap/README.md` (human view).
+Users install with `bootstrap/INSTALL.md` and update by asking an agent, which runs
+`bootstrap/dsh-plugins.mjs update`. What follows from that:
 
-- The agent may: clone, run `install.ps1` (files only), build the bridge host, run
-  `setup.mjs check`, install the bundles listed in
-  `bootstrap/profile/plugins.txt` with `plugin_manager`, and verify with
-  `list_bundles` / `dsh --dump-config`.
-- The user must: load `dsh-browser-bridge/extension` unpacked, run
-  `setup.mjs register`, and restart DSH.
-- The profile links the package directories, so the clone is the installation:
-  never move or delete it after installing.
-- Credentials, the knowledge-base vault, sessions and the model/provider config are
-  deliberately not in the repository; the bootstrap ships the UI/skin layer only.
+- The clone is the installation. `main` must work at every commit, because the next update
+  brings exactly that. Develop on a branch and in another worktree.
+- An update may only move forward and never overwrites local changes. The new version finishes
+  the update, so a step added to `apply` runs in the same update that brings it.
+- Raise the version in `dsh-browser-bridge/plugin/package.json` and
+  `extension/manifest.json` together when the bridge changes: the check compares them.
+- Nothing personal belongs in the plugins, their skills or the installer: they also run on work
+  computers. `bootstrap/test/repository.test.mjs` looks for personal paths and addresses.
 
 ## Hard rules for this repository
 
@@ -136,10 +134,9 @@ to judge.
   `chrome.debugger` attached inside the extension at tab scope).
 - Browser tests start their own Chrome with a temporary profile and
   `--remote-debugging-pipe`, which opens no port; they close only that process.
-- Installing or repairing the browser extension and its native host is the user's
-  action. An agent may run diagnostics and ask the user to reinstall; it must not
-  edit the Chrome profile, `Secure Preferences`, extension state or the registry on
-  its own initiative.
+- The browser extension and its native host are installed when the user asks for it,
+  through `dsh-plugins.mjs install`. Loading the extension stays with the user. The
+  Chrome profile, `Secure Preferences` and extension state are never edited.
 - No secrets in the repository: no passwords, private keys, tokens, cookies,
   `.env` files or machine-specific credential dumps. Keep them out of commits and
   out of the chat.

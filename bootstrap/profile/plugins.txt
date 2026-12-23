@@ -1,20 +1,13 @@
-# Bundles to install on the target, one per line: <kind> <target>
+# Plugins of this setup, one per line: <kind> <target> [system]
 #
-# local = a directory relative to the repository root; install it with
-#         plugin_manager install_bundle and the ABSOLUTE directory as target.
-# npm   = a package spec resolved through the configured registry.
-# official = an optional bundle shipped with DSH itself; turn it on with
-#         plugin_manager set_bundle (enabled: true), no download.
+# local    a folder of this repository
+# npm      a package from the configured registry
+# official a bundle that ships with DSH and only has to be switched on
 #
-# Keep the clone after installation: the profile links these directories, and the
-# browser-bridge plugin spawns ../bridge.mjs next to its own package.
-#
-# On a machine behind an internal registry (Artifactory and the like), replace the
-# npm line with the spec that registry serves, or point the profile's npm config
-# at that registry first.
+# system limits a line to win32 or darwin. bootstrap/dsh-plugins.mjs reads this file.
 local artifact-panes
-local dsh-computer-use
 local dsh-browser-bridge/plugin
+local dsh-computer-use win32
 npm dsh-claude-style@0.23.2
 official @deepseek-ai/dsh-experimental-tool-worktree
 official @deepseek-ai/dsh-experimental-forge-bundle

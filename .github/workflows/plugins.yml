@@ -1,0 +1,42 @@
+name: Plugins
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: plugins-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tests without a browser
+        run: node --test dsh-browser-bridge/test/unit.test.mjs bootstrap/test/repository.test.mjs bootstrap/test/dsh-plugins.test.mjs
+      - name: Artifact panel
+        shell: bash
+        run: node --test artifact-panes/test/*.test.mjs
+      - name: Browser bridge in a real Chrome
+        run: |
+          node dsh-browser-bridge/setup.mjs register --channel=dev
+          node dsh-browser-bridge/test/e2e.mjs
+      - name: Install as a user would
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dsh/profiles/desktop"
+          echo '{}' > "$RUNNER_TEMP/dsh/profiles/desktop/package.json"
+          node bootstrap/dsh-plugins.mjs install --home="$RUNNER_TEMP/dsh" | tee install.txt || true
+          grep "ok   Chrome knows the host" install.txt
+          grep "Install dsh-browser-bridge" install.txt
