@@ -3,7 +3,7 @@ import { LIMITS, VERSION, MUTATING, checkInput, fail, result, errorResult, bound
 
 // Memory-only queue. No replay after restart. Journal contains metadata only.
 export class CommandBroker {
-  constructor({ now = Date.now, heartbeatMs = LIMITS.heartbeat, waitMs = 20000 } = {}) { this.now = now; this.heartbeatMs = heartbeatMs; this.waitMs = waitMs; this.clients = new Map(); this.commands = new Map(); this.journal = []; this.closed = false; }
+  constructor({ now = Date.now, heartbeatMs = LIMITS.heartbeat, waitMs = 20000 } = {}) { this.now = now; this.heartbeatMs = heartbeatMs; this.waitMs = waitMs; this.clients = new Map(); this.commands = new Map(); this.journal = []; this.outcomes = []; this.closed = false; }
   bind(sessionId) {
     const old = this.clients.get(sessionId);
     if (old) return { version: VERSION, sessionId, clientId: old.id, token: old.token };
@@ -39,6 +39,13 @@ export class CommandBroker {
   }
   rows(sessionId) {
     return this.pending(sessionId).map((q, index) => ({ commandId: q.id, name: q.name, path: typeof q.args?.path === 'string' ? q.args.path : null, target: q.args?.target ?? null, position: index + 1, expiresAt: q.deadline }));
+  }
+  // What became of requests that waited for a hidden session. The caller got
+  // "queued" long ago; without this it would never learn the outcome.
+  recent(sessionId) {
+    const since = this.now() - LIMITS.deferred;
+    this.outcomes = this.outcomes.filter(x => x.at > since);
+    return this.outcomes.filter(x => x.sessionId === sessionId).map(({ sessionId: _, at, ...x }) => ({ ...x, secondsAgo: Math.round((this.now() - at) / 1000) }));
   }
   queuedResult(q) {
     const rows = this.rows(q.sessionId), row = rows.find(x => x.commandId === q.id);
@@ -218,7 +225,9 @@ export class CommandBroker {
   sweep() { for (const q of this.commands.values()) if (this.now() >= q.deadline) this.expire(q); }
   finish(q, value) {
     if (!this.commands.delete(q.id)) return;
-    clearTimeout(q.timer); clearTimeout(q.graceTimer); q.signal?.removeEventListener('abort', q.abort); this.log(q, value.ok ? 'done' : value.error.code); q.args = null; q.resolve(value);
+    clearTimeout(q.timer); clearTimeout(q.graceTimer); q.signal?.removeEventListener('abort', q.abort); this.log(q, value.ok ? 'done' : value.error.code);
+    if (q.deferred) this.outcomes = [...this.outcomes, { sessionId: q.sessionId, commandId: q.id, name: q.name, path: q.args?.path ?? null, tabId: value.context.tabId, status: value.ok ? 'applied' : 'failed', error: value.error, at: this.now() }].slice(-100);
+    q.args = null; q.resolve(value);
   }
   dispose() { this.closed = true; for (const c of this.clients.values()) c.waiting?.settle(null); for (const q of [...this.commands.values()]) this.expire(q); this.clients.clear(); }
 }

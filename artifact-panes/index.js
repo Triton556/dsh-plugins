@@ -14,6 +14,7 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { relative, resolve, join, isAbsolute } from 'node:path'
 import { artifactsScope, logicalArtifact, within } from './tools/artifacts-root.js'
+import { registerSkill } from './skill.mjs'
 
 // Diagnostic sinks belong to the profile, not to a source checkout: another
 // machine has no site-specific path, and a missing log directory must never make
@@ -96,6 +97,7 @@ const nodeIo = {
 }
 
 export function apply(ctx) {
+  registerSkill(ctx, 'dsh-artifact-panes')
   const has = (name) => { try { return !!ctx.get(name) } catch { return false } }
   boot('apply', { webServer: has('webServer'), tools: has('tools'), attachments: has('attachments') })
   const webServer = ctx.get('webServer')

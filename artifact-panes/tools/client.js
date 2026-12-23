@@ -59,6 +59,9 @@ export class FrameRegistry {
 
 // Native adapter uses only the observed sidebar controller. Optional kinds are
 // explicit integration providers, never guessed kind IDs or shell DOM selectors.
+const TAB_APPEARS_MS = 3000;
+// The answer has to reach the host before the command deadline.
+const ANSWER_MARGIN_MS = 1000;
 export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, providers = {}, focusSafe = () => false }) {
   const assertSession = id => { if (mountedSession() !== id) fail('SESSION_NOT_VISIBLE','Caller session is not mounted; no chat switch was made'); };
   const artifactTabs = async sessionId => {
@@ -66,7 +69,9 @@ export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, 
     return [...ids].slice(0,50).map(tabId=>{const e=known.find(e=>e.tabId===tabId),r=rows.find(r=>r.id===tabId);return {tabId,documentId:e?.documentId||null,path:e?.path||r?.path||null,kind:'artifact',ready:!!e?.ready,active:r?.active===true};});
   };
   const context = (sessionId,row) => ({sessionId,...row});
-  const checkFocus = focus => { if (focus && !focusSafe()) fail('FOCUS_NOT_OWNED','Explicit focus would interrupt user activity'); };
+  // Opening is what the caller needs; focus is a wish. While the user works
+  // elsewhere the tab opens anyway and the answer says that focus was left alone.
+  const takeFocus = (wanted, tabId) => { if (!wanted || !focusSafe()) return false; sidebar.focus(tabId); return true; };
   return {
     async execute(cmd, signal) {
       let issued = false;
@@ -103,7 +108,7 @@ export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, 
         frames.detach(e.tabId); return result(e,'applied',{closed:true},null,cmd.id);
       }
       if (cmd.name === 'dsh_artifact_open' || cmd.name === 'dsh_ui_panel_open' && a.kind === 'artifact') {
-        artifactPath(a.path); checkFocus(a.focus);
+        artifactPath(a.path);
         if (a.reload && !providers.reload) fail('UNSUPPORTED_ACTION','Native reload hook is not integrated');
         const before = (await readTabs(sessionId)).filter(t => t.safeKind === 'artifact');
         const previousIds = new Set(before.map(t=>t.id));
@@ -112,19 +117,25 @@ export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, 
         if (a.placement === 'current' && current && !before.some(t => t.id === current.id)) fail('TARGET_OUT_OF_SCOPE','Current tab is not an artifact');
         issued = true;
         sidebar.openResource(address, { ...(a.placement === 'current' && current ? {replaceTab:current.id}:{}), ...(a.placement === 'new'?{revealIfOpened:false}:{} ) });
-        const after = (await readTabs(sessionId)).filter(t=>t.safeKind==='artifact'&&t.path===a.path);
-        const expected = a.placement==='new' ? after.find(t=>!previousIds.has(t.id)) : after.find(t=>t.id===sidebar.active()?.id)||after.find(t=>t.id===current?.id)||after.find(t=>!previousIds.has(t.id))||(after.length===1?after[0]:null);
-        if (!expected) throw new ToolError('UNKNOWN_EFFECT','Open issued but exact destination tab was not observed','unknown');
+        const find = async () => {
+          const after = (await readTabs(sessionId)).filter(t=>t.safeKind==='artifact'&&t.path===a.path);
+          return a.placement==='new' ? after.find(t=>!previousIds.has(t.id)) : after.find(t=>t.id===sidebar.active()?.id)||after.find(t=>t.id===current?.id)||after.find(t=>!previousIds.has(t.id))||(after.length===1?after[0]:null);
+        };
+        // The panel publishes the new tab with its next render, not at once.
+        let expected = await find();
+        for (const until = Math.min(Date.now() + TAB_APPEARS_MS, cmd.deadline - ANSWER_MARGIN_MS); !expected && Date.now() < until;) { await new Promise(r=>setTimeout(r,50)); guard(); expected = await find(); }
+        if (!expected) throw new ToolError('UNKNOWN_EFFECT','The panel was asked to open the artifact, but its tab was not seen. Check dsh_artifact_tabs before opening again.','unknown');
         // Await the actual mount/ready and identify by exact caller path, never a
         // latest-chat fallback. A failed receipt after open has unknown effect.
         let entry;
-        while (Date.now() < cmd.deadline) {
+        while (Date.now() < cmd.deadline - ANSWER_MARGIN_MS) {
           guard();
           entry = [...frames.frames.values()].find(e => e.sessionId === sessionId && e.tabId===expected.id && e.path === a.path && e.ready);
           if (entry) break;
           await new Promise(r => setTimeout(r,50));
         }
-        if (!entry) throw new ToolError('UNKNOWN_EFFECT','Open issued but target did not become ready','unknown');
+        // The tab is there and still loads: that is a known, useful answer.
+        if (!entry) return result({sessionId,tabId:expected.id,path:a.path},'applied',{opened:true,ready:false,focused:takeFocus(a.focus,expected.id)},null,cmd.id);
         if (a.reload) {
           const old = entry.documentId;
           await providers.reload(entry,{signal,deadline:cmd.deadline});
@@ -132,20 +143,19 @@ export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, 
           while (Date.now() < cmd.deadline) { guard(); entry = [...frames.frames.values()].find(e => e.sessionId === sessionId && e.tabId===expected.id && e.path === a.path && e.ready && e.documentId !== old); if (entry) break; await new Promise(r=>setTimeout(r,50)); }
           if (!entry) throw new ToolError('UNKNOWN_EFFECT','Reload issued but new document not ready','unknown');
         }
-        guard(); if (a.focus) sidebar.focus(entry.tabId);
+        guard(); const focused = takeFocus(a.focus,entry.tabId);
         if (a.selector || a.hash || a.scroll) {
           const value = await frames.execute({...cmd,name:'dsh_artifact_navigate',args:{target:{tabId:entry.tabId,documentId:entry.documentId},...(a.selector?{selector:a.selector}:{}),...(a.hash?{hash:a.hash}:{}),...(a.scroll?{scroll:a.scroll}:{})}});
           if (!value.ok) return {...value,effect:'applied'};
         }
-        return result(context(sessionId,entry),'applied',{opened:true,reloaded:!!a.reload},null,cmd.id);
+        return result(context(sessionId,entry),'applied',{opened:true,ready:true,focused,reloaded:!!a.reload},null,cmd.id);
       }
       if (cmd.name === 'dsh_ui_panel_open') {
-        checkFocus(a.focus);
         if (!providers[a.kind]) fail('UNSUPPORTED_PANEL','Panel provider is not configured: '+a.kind);
         // Provider receives validated artifact path or policy-checked URL. It may
         // open a tab only; terminal commands/content and external file reads are absent.
         let data;
-        try { data = await providers[a.kind]({sessionId,path:a.path,url:a.url,focus:!!a.focus,deadline:cmd.deadline,signal}); }
+        try { data = await providers[a.kind]({sessionId,path:a.path,url:a.url,focus:!!a.focus&&focusSafe(),deadline:cmd.deadline,signal}); }
         catch(e) { if (!e?.code) throw new ToolError('UNKNOWN_EFFECT','Panel provider failed after invocation','unknown'); throw e; }
         return result({sessionId,kind:a.kind,tabId:data.tabId,path:a.path},data.effect || 'applied',{opened:true},null,cmd.id);
       }

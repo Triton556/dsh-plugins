@@ -22,6 +22,8 @@
   },
   "files": [
     "index.js",
+    "skill.mjs",
+    "SKILL.md",
     "client.js",
     "tools",
     "shot.ps1",

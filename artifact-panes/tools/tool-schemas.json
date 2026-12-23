@@ -30,7 +30,7 @@
     },
     {
       "name": "dsh_artifact_open",
-      "description": "Open an artifact in the right panel without taking system focus. A hidden caller session only queues the request (ok, effect none, data.queued true, position, expiresAt) and the tab opens when that session is shown again.",
+      "description": "Open an artifact in the right panel. The answer says whether it is ready (ready:false means it still loads) and whether it got the focus: focus is given only when the user is not busy elsewhere. In a chat that is not on screen the request waits (data.queued true) and the tab opens when the chat is shown; dsh_artifact_tabs then tells what became of it.",
       "input": {
         "type": "object",
         "properties": {
@@ -81,7 +81,7 @@
     },
     {
       "name": "dsh_artifact_tabs",
-      "description": "Artifact tabs of the current session plus requests still queued for it (each row carries pending). A hidden session reports live:false and only its queued requests.",
+      "description": "Artifact tabs of this session, requests still waiting for the chat to be shown (pending), and what became of earlier waiting requests in the last ten minutes (recent). live:false means the chat is not on screen.",
       "input": {
         "type": "object",
         "properties": {},

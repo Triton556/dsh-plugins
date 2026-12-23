@@ -93,13 +93,14 @@ export async function tabsWithQueue(sessionId, broker, signal) {
     ready: false, active: false, pending: true, request: row.name,
     commandId: row.commandId, position: row.position, expiresAt: row.expiresAt,
   }));
-  if (!broker.live(sessionId)) return result({ sessionId }, 'none', { live: false, pending: pending.length, tabs: pending });
+  const recent = broker.recent(sessionId);
+  if (!broker.live(sessionId)) return result({ sessionId }, 'none', { live: false, pending: pending.length, tabs: pending, recent });
   const value = await broker.submit(sessionId, 'dsh_artifact_tabs', {}, { signal });
   // The renderer can leave between the check above and the delivery; the queue
   // is still the honest answer in that race.
-  if (!value.ok) return value.error?.code === 'CLIENT_STALE' ? result({ sessionId }, 'none', { live: false, pending: pending.length, tabs: pending }) : value;
+  if (!value.ok) return value.error?.code === 'CLIENT_STALE' ? result({ sessionId }, 'none', { live: false, pending: pending.length, tabs: pending, recent }) : value;
   const tabs = Array.isArray(value.data?.tabs) ? value.data.tabs.map(tab => ({ ...tab, pending: false })) : [];
-  return { ...value, data: { ...value.data, live: true, pending: pending.length, tabs: [...tabs, ...pending] } };
+  return { ...value, data: { ...value.data, live: true, pending: pending.length, tabs: [...tabs, ...pending], recent } };
 }
 export function registerArtifactTools(ctx, { defineTool, origin, host, bootstrapWriter = writeBootstrap, broker = new CommandBroker(), allowedBrowserOrigins = [], attachments = null }) {
   if (typeof defineTool !== 'function' || !ctx.tools?.register || !ctx.webServer?.register) throw new Error('tools, webServer and defineTool are required');
