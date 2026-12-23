@@ -199,7 +199,7 @@ export function lettersAround(row, title) {
     labels: squeezed([...node.querySelectorAll('[alt], [aria-label]')].filter((item) => item.checkVisibility()).flatMap((item) => [item.getAttribute('alt'), item.getAttribute('aria-label')]).filter(Boolean).join('')),
   });
   const inside = (node) => { for (let i = node; i; i = i.assignedSlot || i.parentNode || i.host) if (i === row) return true; return false; };
-  return { own: read(element), ...(row && (title || inside(element)) ? { row: read(row) } : {}) };
+  return { own: read(element), ...(row && inside(element) ? { row: read(row) } : {}), ...(title ? { title: read(title) } : {}) };
 }
 
 // --- typing --------------------------------------------------------------

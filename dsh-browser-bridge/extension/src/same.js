@@ -9,7 +9,7 @@
 //
 // A text is { parts, labels, cut }: the pieces of text in an element, the names of its
 // pictures and controls, and whether only its beginning is written out; then `rest`
-// stands for the remainder.
+// stands for the remainder. `title`: the heading above it, where that counts as well.
 
 const lower = (list) => list.map((text) => text.toLowerCase());
 const plain = (text) => (String(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
@@ -18,7 +18,8 @@ export const numberless = (text) => text.toLowerCase().replace(/\d+(?:[.,:\s]+\d
 
 export function identical(before, now) {
   const [a, b] = [lower(before.parts), lower(now.parts)];
-  return a.join('\n') === b.join('\n') && lower(before.labels || []).join('\n') === lower(now.labels || []).join('\n') && (before.rest || 0) === (now.rest || 0);
+  return a.join('\n') === b.join('\n') && lower(before.labels || []).join('\n') === lower(now.labels || []).join('\n') && (before.rest || 0) === (now.rest || 0)
+    && Boolean(before.title) === Boolean(now.title) && (!before.title || identical(before.title, now.title));
 }
 
 // The same words, other numbers.

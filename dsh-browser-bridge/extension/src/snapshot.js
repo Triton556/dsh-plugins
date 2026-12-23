@@ -30,7 +30,6 @@ const WALL_TAGS = new Set(['NAV', 'MAIN', 'DIALOG']);
 const WALL_ROLES = new Set(['navigation', 'main', 'dialog', 'alertdialog', 'menubar', 'menu', 'tablist', 'tree']);
 const REGION_TAGS = new Set(['HEADER', 'FOOTER', 'FORM']);
 const REGION_ROLES = new Set(['banner', 'contentinfo', 'form', 'toolbar']);
-const FORM_FIELDS = 3; // from so many fields on, a block is a form to fill
 const CONTROL_TAGS = new Map([['A', 'link'], ['BUTTON', 'button'], ['SUMMARY', 'button'], ['INPUT', 'field'], ['SELECT', 'field'], ['TEXTAREA', 'field']]);
 const CONTROL_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem']);
 
@@ -312,13 +311,14 @@ async function childFrames(tab, frame, frames) {
 // announce. Chrome knows which elements listen for clicks or show a hand cursor.
 async function pageLayout(tab, frame) {
   let captured;
-  try { captured = await send(tab, 'DOMSnapshot.captureSnapshot', { computedStyles: ['cursor'] }, { sessionId: frame.sessionId, timeoutMs: LAYOUT_MS }); }
+  try { captured = await send(tab, 'DOMSnapshot.captureSnapshot', { computedStyles: ['cursor', 'display'] }, { sessionId: frame.sessionId, timeoutMs: LAYOUT_MS }); }
   catch (error) { if (error.code === 'CHROME_ERROR' || error.code === 'PAGE_NOT_RESPONDING') return null; throw error; }
   const { strings, documents } = captured;
   const document = documents.find((item) => strings[item.frameId] === frame.frameId) || null;
   if (!document) return null;
   const { nodes, layout } = document;
   const cursor = new Map(layout.nodeIndex.map((index, i) => [index, strings[layout.styles[i][0]]]));
+  const display = new Map(layout.nodeIndex.map((index, i) => [index, strings[layout.styles[i][1]]]));
   const listens = new Set((nodes.isClickable && nodes.isClickable.index) || []);
   const parentOf = nodes.parentIndex;
   const order = new Map(nodes.backendNodeId.map((id, i) => [id, i]));
@@ -344,22 +344,32 @@ async function pageLayout(tab, frame) {
     for (let i = 0; i < pairs.length; i += 2) if (strings[pairs[i]] === name) return strings[pairs[i + 1]] || '';
     return '';
   };
+  // The block a text stands in: what a person reads as one line may be many nodes, such
+  // as "Order #", "1002" and "Anna".
+  const lineOf = (index) => { let i = parentOf[index]; while (parentOf[i] >= 0 && /^(inline|contents)$/.test(display.get(i) ?? 'contents')) i = parentOf[i]; return i; };
+  const textAt = (index) => (nodes.nodeType[index] === 3 && cursor.has(index) ? strings[nodes.nodeValue[index]] || '' : '');
   // The same as lists: what same.js compares. One object per element, shared by
   // everything that stands in it.
   const words = new Map();
   const wordsOf = (root, max = 600) => {
     if (max === 600 && words.has(root)) return words.get(root);
-    const found = { parts: [], labels: [], cut: false, rest: 0, node: nodes.backendNodeId[root] };
+    const found = { parts: [], lines: [], labels: [], cut: false, rest: 0, node: nodes.backendNodeId[root], head: '' };
     let length = 0;
+    let line = { block: -1, texts: [] };
+    const close = () => { const text = clip(line.texts.join(''), 300); if (line.texts.length && !found.head) found.head = text.toLowerCase(); if (line.texts.length > 1) found.lines.push(text); };
     for (let i = root + 1; i < parentOf.length && parentOf[i] >= root; i += 1) {
       if (!cursor.has(i)) continue;
       if (nodes.nodeType[i] === 1 && !found.cut) for (const name of ['alt', 'aria-label']) { const label = clip(attribute(i, name), 200); if (label) found.labels.push(label); }
-      const text = nodes.nodeType[i] === 3 ? clip(strings[nodes.nodeValue[i]] || '', 200) : '';
+      if (!textAt(i)) continue;
+      const text = clip(textAt(i), 200);
+      if (length > max) { found.cut = true; found.rest = hashOf(found.rest, textAt(i)); continue; }
+      if (lineOf(i) !== line.block) { close(); line = { block: lineOf(i), texts: [] }; }
+      line.texts.push(textAt(i));
       if (!text) continue;
-      if (length > max) { found.cut = true; found.rest = hashOf(found.rest, strings[nodes.nodeValue[i]]); continue; }
       found.parts.push(text);
       length += text.length;
     }
+    close();
     if (max === 600) words.set(root, found);
     return found;
   };
@@ -417,7 +427,7 @@ async function pageLayout(tab, frame) {
     for (let i = block + 1, length = 0; i <= last[block] && length < 600; i += 1) {
       if (!cursor.has(i)) continue;
       const said = nodes.nodeType[i] === 3 ? (strings[nodes.nodeValue[i]] || '').trim() : attribute(i, 'alt').trim();
-      if (!said) continue;
+      if (!/[\p{L}\p{N}]/u.test(said)) continue; // "·" and "|" say nothing
       length += said.length;
       const holder = within[i];
       if (holder < block || (holder !== index && tagOf(holder) !== 'LABEL' && holds(holder, index))) return 'text';
@@ -426,8 +436,32 @@ async function pageLayout(tab, frame) {
     return answer;
   };
   const remembered = (compute) => { const seen = new Map(); return (key) => { if (!seen.has(key)) seen.set(key, compute(key)); return seen.get(key); }; };
+  const isHeading = (index) => /^H[1-6]$/.test(tagOf(index)) || attribute(index, 'role') === 'heading';
   const fieldsIn = remembered((block) => { let count = 0; for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i] && isField(i)) count += 1; return count; });
 
+  // Cards of one list: the same tag and classes, or built alike. The cells of a table row
+  // belong together.
+  const built = remembered((index) => { const tags = []; for (let i = index + 1; i <= last[index]; i = last[i] + 1) if (nodes.nodeType[i] === 1) tags.push(tagOf(i)); return tags.join(); });
+  const classesOf = remembered((index) => attribute(index, 'class').split(/\s+/).filter(Boolean));
+  const isCell = (index) => CELL_TAGS.has(tagOf(index)) || CELL_ROLES.has(attribute(index, 'role'));
+  const sameCards = (one, two) => {
+    if (tagOf(one) !== tagOf(two) || isCell(one)) return false;
+    if (isRow(one)) return true;
+    const [few, many] = [classesOf(one), classesOf(two)].sort((x, y) => x.length - y.length);
+    return many.length ? few.length > 0 && few.every((name) => many.includes(name)) : built(one) === built(two);
+  };
+  // A link is a button too, where the card says something beside it.
+  const hasButton = remembered((block) => { for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i] && !isField(i) && (!isLink(i) || says(block, -1) === 'text')) return true; return false; });
+  const hasControl = remembered((block) => { for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i]) return true; return false; });
+  const isRow = (index) => ROW_TAGS.has(tagOf(index)) || ROW_ROLES.has(attribute(index, 'role'));
+  const isCard = remembered((index) => { for (let i = parentOf[index] + 1; i <= last[parentOf[index]]; i = last[i] + 1) if (i !== index && nodes.nodeType[i] === 1 && cursor.has(i) && sameCards(i, index)) return true; return false; });
+  // Is this the first control of its kind in the card, and stand the others in a part of
+  // their own?
+  const opens = (card, index) => {
+    const inside = alike(index).filter((i) => i !== index && holds(card, i) && !holds(index, i));
+    return inside.every((i) => i > index && childOf(card, i) !== childOf(card, index) && !sameCards(childOf(card, i), childOf(card, index)));
+  };
+  const childOf = (outer, inner) => { let i = inner; while (parentOf[i] !== outer) i = parentOf[i]; return i; };
   // What stands around a control, to notice when its place got another content. For one
   // of several "Buy" that is the largest block without a second one; for a button that
   // exists once the nearest block with a text. A block that says nothing, or the same as
@@ -440,6 +474,7 @@ async function pageLayout(tab, frame) {
     let placeLevel = 0;
     for (const i of up(index)) {
       level += 1;
+      if (beside.some((other) => holds(i, other)) && isCard(i) && opens(i, index)) { place = i; break; }
       if (place !== null && beside.some((other) => holds(i, other))) {
         const twin = [...up(beside[0])][placeLevel - 1];
         if (sure || twin === undefined || identical(wordsOf(place), wordsOf(twin)) === false) break;
@@ -449,24 +484,16 @@ async function pageLayout(tab, frame) {
       if (kind === 'text' || (kind && beside.length)) { place = i; placeLevel = level; sure = sure || kind === 'text'; if (!beside.length) break; }
       // What lies outside a menu bar, or outside a form that is filled, says nothing
       // about a button in it. The form or the footer of one card is no such border.
-      if (WALL_TAGS.has(tagOf(i)) || WALL_ROLES.has(attribute(i, 'role')) || (!beside.length && tagOf(i) === 'FORM' && fieldsIn(i))) break;
+      if (WALL_TAGS.has(tagOf(i)) || WALL_ROLES.has(attribute(i, 'role')) || (!beside.length && tagOf(i) === 'FORM' && fieldsIn(i))) {
+        // The card around the form of a single record, unless it is half the page.
+        const card = parentOf[i];
+        if (place === null && tagOf(i) === 'FORM' && card >= 0 && tagOf(card) !== 'BODY' && !wordsOf(card).cut) place = card;
+        break;
+      }
       if (place !== null && (REGION_TAGS.has(tagOf(i)) || REGION_ROLES.has(attribute(i, 'role')))) break;
     }
     return place;
   });
-  // Cards of one list: the same tag and classes, or built alike. The cells of a table row
-  // belong together.
-  const built = remembered((index) => { const tags = []; for (let i = index + 1; i <= last[index]; i = last[i] + 1) if (nodes.nodeType[i] === 1) tags.push(tagOf(i)); return tags.join(); });
-  const classesOf = remembered((index) => attribute(index, 'class').split(/\s+/).filter(Boolean));
-  const isCell = (index) => CELL_TAGS.has(tagOf(index)) || CELL_ROLES.has(attribute(index, 'role'));
-  const sameCards = (one, two) => {
-    if (tagOf(one) !== tagOf(two) || isCell(one)) return false;
-    if (ROW_TAGS.has(tagOf(one)) || ROW_ROLES.has(attribute(one, 'role'))) return true;
-    const [few, many] = [classesOf(one), classesOf(two)].sort((x, y) => x.length - y.length);
-    return many.length ? few.length > 0 && few.every((name) => many.includes(name)) : built(one) === built(two);
-  };
-  const hasButton = remembered((block) => { for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i] && !isField(i) && !isLink(i)) return true; return false; });
-  const childOf = (outer, inner) => { let i = inner; while (parentOf[i] !== outer) i = parentOf[i]; return i; };
   // A text belongs to a control unless it stands in the card beside it. Returns that
   // card, or -1.
   const foreign = (piece, index) => {
@@ -474,43 +501,72 @@ async function pageLayout(tab, frame) {
     let common = parentOf[index];
     while (!holds(common, piece)) common = parentOf[common];
     const [theirs, ours] = [childOf(common, piece), childOf(common, index)];
-    return hasButton(theirs) && sameCards(theirs, ours) ? theirs : -1;
+    return sameCards(theirs, ours) && (isRow(theirs) || hasButton(theirs)) ? theirs : -1;
   };
   // The pieces of text in a block that can name a control, without those of the cards
   // beside it. `names`: also what only a screen reader says, and the control itself.
   const piecesIn = (place, index, limit, names = true) => {
     const pieces = [];
-    for (let i = place; i <= last[place] && pieces.length < limit; i += 1) {
+    // Without a block for each row only the order tells what belongs to a control: the
+    // texts since the one before it.
+    const beside = neighbours(index);
+    const [before, after] = [beside.findLast((i) => i < index), beside.find((i) => i > index)];
+    const start = before !== undefined && holds(place, before) ? last[before] + 1 : place;
+    const end = after !== undefined && holds(place, after) && !isCard(place) ? last[index] : last[place];
+    let line = { block: -1, texts: [] };
+    const close = () => { if (names ? line.texts.length > 1 : line.texts.length) pieces.push(clip(line.texts.join(''), 300)); line = { block: -1, texts: [] }; };
+    for (let i = start; i <= end && pieces.length < limit; i += 1) {
       if (!cursor.has(i)) continue;
-      const said = nodes.nodeType[i] === 3 ? [strings[nodes.nodeValue[i]] || ''] : [attribute(i, 'alt'), names ? attribute(i, 'aria-label') : ''];
-      if (!said.some((text) => text.trim())) continue;
+      const said = nodes.nodeType[i] === 3 ? [textAt(i)] : [attribute(i, 'alt'), names ? attribute(i, 'aria-label') : ''];
+      if (!said.some(Boolean)) continue;
       if (!names && holds(index, i)) { i = last[index]; continue; }
       const card = foreign(i, index);
       if (card >= 0) { i = last[card]; continue; }
+      if (nodes.nodeType[i] === 3) {
+        if (lineOf(i) !== line.block) { close(); line.block = lineOf(i); }
+        line.texts.push(said[0]);
+        if (!names) continue;
+      }
       for (const text of said) if (text.trim()) pieces.push(clip(text, 300));
     }
-    return pieces;
+    close();
+    return pieces.filter((piece) => piece.trim());
   };
   const naming = (index) => {
     const beside = neighbours(index);
     const widest = [...up(index)].findLast((i) => !beside.some((other) => holds(i, other)));
     return piecesIn(Math.min(widest ?? index, placeOf(index) ?? index), index, 400);
   };
-  // Of a form only the title counts for a button that exists once: hints come and go
-  // while it is filled.
-  const wordsAround = (index) => {
-    const place = placeOf(index);
-    if (place === null) return null;
-    if (neighbours(index).length || fieldsIn(place) < FORM_FIELDS) return wordsOf(place);
-    let title = null;
-    for (let i = place + 1; i <= last[place]; i += 1) {
-      if (!cursor.has(i) || nodes.nodeType[i] !== 3 || !(strings[nodes.nodeValue[i]] || '').trim() || within[i] >= place) continue;
-      const heading = [...up(i)].some((outer) => outer > place && /^H[1-6]$/.test(tagOf(outer)));
-      if (title === null || heading) title = i;
-      if (heading) break;
+  // For a button that exists once also the heading above it counts, since the nearest text
+  // may be only "or" or "This cannot be undone". Texts beside a field are left out: hints
+  // come and go while a form is filled.
+  const headingAbove = (index) => {
+    const wall = [...up(index)].find((i) => WALL_TAGS.has(tagOf(i)) || WALL_ROLES.has(attribute(i, 'role'))) ?? 0;
+    for (let i = index - 1; i > wall; i -= 1) {
+      if (!isHeading(i) || !cursor.has(i) || holds(i, index) || within[i] > wall) continue;
+      // It stands above the control, not in a card before it: only a bar with the title
+      // may lie between.
+      let common = parentOf[index];
+      while (!holds(common, i)) common = parentOf[common];
+      const bar = childOf(common, i);
+      if (bar === i || (!wordsOf(bar).cut && wordsOf(bar).parts.join('').length < 200 && !hasControl(bar))) return i;
     }
-    return title === null ? null : { parts: [clip(strings[nodes.nodeValue[title]], 200)], labels: [], cut: false, title: true, node: nodes.backendNodeId[parentOf[title]] };
+    return null;
   };
+  const wordsAround = remembered((index) => {
+    const place = placeOf(index);
+    const one = !neighbours(index).length;
+    if (place === null && !one) return null;
+    let around = place === null ? null : wordsOf(place);
+    if (one && place !== null && fieldsIn(place)) {
+      const besideField = (i) => { for (let k = parentOf[i]; k > place; k = parentOf[k]) if (fieldsIn(k)) return true; return false; };
+      around = { ...around, parts: [], labels: [], cut: false, rest: 0, partly: true };
+      for (let i = place + 1; i <= last[place] && around.parts.length < 40; i += 1) if (textAt(i).trim() && within[i] < place && !besideField(i)) around.parts.push(clip(textAt(i), 200));
+    }
+    const heading = one ? headingAbove(index) : null;
+    if (heading === null || (place !== null && holds(place, heading))) return around;
+    return { ...(around || { parts: [], labels: [], cut: false, rest: 0, node: nodes.backendNodeId[heading] }), title: { ...wordsOf(heading) } };
+  });
   const cardsOf = remembered((kind) => (kinds.get(kind) || []).map(wordsAround).filter(Boolean));
   const about = (index) => ({ text: textOf(index, 200) || wordsOf(index).labels.join(' '), words: wordsOf(index) });
   // An element and what stands around it. Null when it is not drawn.
@@ -520,7 +576,7 @@ async function pageLayout(tab, frame) {
     const words = wordsAround(at);
     return {
       own: about(at),
-      row: words && { words, text: clip((words.title ? words.parts : piecesIn(placeOf(at), at, 40, false)).join(' '), 200) },
+      row: words && { words, text: clip([...(words.title ? words.title.parts : []), ...(words.partly || placeOf(at) === null ? words.parts : piecesIn(placeOf(at), at, 40, false))].join(' '), 200) },
       several: neighbours(at).length > 0,
       pieces: () => naming(at),
       others: () => alike(at).filter((i) => i !== at).slice(0, 300).map(naming),
@@ -607,12 +663,14 @@ export async function resolveRef(tab, owner, ref, { row, filling = null, looking
   const sameName = sameRole && (clickable || SPOKEN.has(entry.axRole) || now.name === entry.name);
   if (!row && sameName && !entry.rowUnknown) {
     if (!entry.itself && !entry.inRow) return target;
-    const rowObject = entry.inRow && await objectOf(tab, frame, entry.inRow.node);
-    if (!entry.inRow || rowObject) {
-      const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround, ...(rowObject ? [{ objectId: rowObject }, Boolean(entry.inRow.title)] : []));
+    const around = entry.inRow;
+    const rowObject = around && !around.partly && around.parts.length ? await objectOf(tab, frame, around.node) : null;
+    const titleObject = around && around.title ? await objectOf(tab, frame, around.title.node) : null;
+    if (!around || ((rowObject || (!around.parts.length && !around.partly)) && (titleObject || !around.title))) {
+      const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround, ...[rowObject, titleObject].map((id) => (id ? { objectId: id } : false)));
       const squeezed = (list) => list.join('').replace(/\s+/g, '').toLowerCase();
       const asBefore = ({ parts, labels, cut }, text) => !cut && text.words === squeezed(parts) && text.labels === squeezed(labels);
-      if ((!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || (seen.row && asBefore(entry.inRow, seen.row)))) return target;
+      if ((!entry.itself || asBefore(entry.itself, seen.own)) && (!rowObject || (seen.row && asBefore(around, seen.row))) && (!titleObject || asBefore(around.title, seen.title))) return target;
     }
   }
 
@@ -626,7 +684,7 @@ export async function resolveRef(tab, owner, ref, { row, filling = null, looking
   // While a form is filled its own card may show hints and sums. The title stays, and the
   // cards that nobody touched stay as they were: a list that moves changes those as well.
   const ownDoing = (before, side) => {
-    if (!filling || !side || before.parts[0]?.toLowerCase() !== side.words.parts[0]?.toLowerCase()) return false;
+    if (!filling || !side || before.head !== side.words.head) return false;
     const nowBy = new Map(drawn.cards().map((card) => [card.node, card]));
     return [...filling.cards].every(([node, card]) => filling.touched.has(node) || (nowBy.has(node) && identical(card, nowBy.get(node))));
   };
@@ -637,7 +695,7 @@ export async function resolveRef(tab, owner, ref, { row, filling = null, looking
   if (row) {
     // The words speak for the row. What the button does has to be what the agent saw.
     const sameButton = clickable ? onlyNumbers(entry.itself.parts, drawn.own.words.parts) : sameRole && (now.name === entry.name || onlyNumbers([entry.name], [now.name]));
-    const inBlock = (block, name = '') => (block ? spot(row, [...block.parts, ...block.labels, name]) : null);
+    const inBlock = (block, name = '') => (block ? spot(row, [...block.parts, ...block.labels, ...(block.lines || []), ...(block.title ? block.title.parts : []), name]) : null);
     const then = inBlock(entry.inRow || entry.itself, entry.name);
     let problem = entry.several && !then && entry.inRow && !entry.inRow.cut ? 'unseen' : rowProblem(then, spot(row, [...drawn.pieces(), now.name || '']), drawn.others().map((pieces) => spot(row, pieces)));
     if (problem === 'missing' && drawn.row && inBlock(drawn.row.words)) problem = 'beside';

@@ -627,6 +627,32 @@ test('cards: forms, footers, bars, title links and cells do not hide the card', 
   assert.equal(await did(), '');
 });
 
+test('cards: links as buttons, answers to a comment, single records, split texts', async () => {
+  const tabId = await one.open('/desk');
+  const outline = await one.call('ax', { tabId, limit: 400 });
+  const lines = (words) => outline.split('\n').filter((line) => line.includes(words));
+  const ref = (words, n = 0) => /s\d+e\d+/.exec(lines(words)[n])[0];
+  const did = () => page('/desk', 'did.splice(0).join()');
+  // In a row with one buyable lamp the button is shown with that lamp.
+  assert.match(lines('"Add to cart"')[0], /\(in "Porto lamp/);
+  assert.match(await one.refused('click', { tabId, ref: ref('"Add to cart"'), row: 'Bergen lamp' }), /"Bergen lamp" stands in the card beside it/);
+  assert.match(await one.refused('click', { tabId, ref: ref('button "Book"'), row: 'Alpha' }), /beside it/);
+  for (const [n, name] of [[0, 'Anna'], [2, 'Boris'], [4, 'Clara']]) assert.match(lines('button "Remove"')[n], new RegExp(`\\(in "${name}`));
+  // Names of several text nodes, beside a clock.
+  await sleep(400);
+  for (const row of ['Order #1002, Anna Brown', 'Order #1002', 'Anna Brown', '1002']) await one.call('click', { tabId, ref: ref('button "Bid now"', 1), row });
+  assert.equal(await did(), 'bid 1002,bid 1002,bid 1002,bid 1002');
+  // A grid without a block for each row.
+  await one.call('click', { tabId, ref: ref('button "Trade"', 1), row: 'Ether' });
+  assert.equal(await did(), 'trade Ether');
+  await page('/desk', 'move()');
+  assert.match(await one.refused('click', { tabId, ref: ref('button "Remove"', 2) }), /Boris[\s\S]*now it is[\s\S]*Clara/);
+  for (const letter of ['A', 'B', 'C', 'D']) assert.match(await one.refused('click', { tabId, ref: ref(`button "Approve ${letter}"`) }), /Request 14[\s\S]*now it is[\s\S]*Request 15/, letter);
+  assert.match(await one.refused('click', { tabId, ref: ref('button "Save E"') }), /Anna Smith[\s\S]*now it is[\s\S]*Boris Brown/);
+  assert.match(await one.refused('fill', { tabId, fields: [{ ref: ref('textbox "Mobile"'), value: '999' }] }), /Anna Smith[\s\S]*now it is[\s\S]*Boris Brown/);
+  assert.equal(await did(), '');
+});
+
 test('form: hints and counters in repeated cards do not break one call', async () => {
   const tabId = await one.open('/guests');
   const outline = await one.call('ax', { tabId });
