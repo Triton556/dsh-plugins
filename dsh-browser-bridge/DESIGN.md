@@ -1,0 +1,73 @@
+# How the browser bridge works
+
+```
+agent ── browser_* tool ── broker ── pipe or socket ── native host ── extension ── tab
+        plugin/index.js  broker.mjs     pipe.mjs     native-host.mjs  extension/   chrome.debugger
+        plugin/tools.mjs
+```
+
+The extension attaches Chrome's debugger from inside the running browser. No debugging port
+is opened and Chrome is never restarted, so tabs and sign-ins survive.
+
+## Parts
+
+| Part | Job |
+| --- | --- |
+| `plugin/tools.mjs` | Tool names, descriptions, parameters, and the text of every answer |
+| `plugin/index.js` | Connects the tools, the skill and the status route to DSH; adds who is calling; checks upload paths |
+| `plugin/broker.mjs` | One connection per DSH process, many requests in flight, version check, deadlines |
+| `plugin/pipe.mjs` | The address. The host imports it too, so both sides always agree |
+| `host/native-host.mjs` | Passes requests between DSH and the extension; no knowledge of pages |
+| `extension/src/host-link.js` | Messages in and out of the extension |
+| `extension/src/commands.js` | What each request does; order within a tab; honest outcomes |
+| `extension/src/owners.js` | Who controls which tab; groups and badges |
+| `extension/src/debugger.js` | Debugger sessions, dialogs, frames, focus emulation |
+| `extension/src/snapshot.js` | The outline with references |
+| `extension/src/input.js`, `fields.js`, `page.js` | Mouse and keys, form fields, reading and navigation |
+| `extension/src/in-page.js` | Functions that run inside the page |
+| `setup.mjs` | Generated files, registration in Chrome, checks |
+
+## What must stay true
+
+1. **"Nothing was sent" is only said when it is so.** `sending()` is called right before the
+   first input event. A failure before it is a refusal, a failure after it is `UNCERTAIN`.
+   Otherwise an agent repeats an order that already went through.
+2. **An agent never activates a tab or a window.** The user works in the same Chrome. Chrome
+   itself brings new tabs and tabs with dialogs to the front; `new-tabs.js` gives the user
+   their place back.
+3. **Requests to one tab run in the order they came, different tabs run side by side.**
+   Waiting does not take a place in the queue: another agent may wait for what this one does.
+4. **A tab has at most one controlling agent.** The broker adds the DSH session id; tools have
+   no parameter for it, so an agent cannot act as another one.
+5. **The address decides which host serves.** The system gives a pipe or socket to one process
+   and frees it when that process dies. A lock file would need guesses about dead processes.
+6. **Both sides check the protocol version first.** After an update DSH, the host and the
+   extension restart at different times; old and new parts must not act on a page together.
+   Raise `PROTOCOL_VERSION` in `broker.mjs` and `commands.js` when a message changes meaning.
+7. **The log never holds page content.** People send logs to others.
+
+## Facts about Chrome behind the code
+
+Measured in Chrome 159, hidden and visible windows, December 2026.
+
+| Fact | Where it matters |
+| --- | --- |
+| Clicks and keys do not reach a background tab of a visible window. With `Emulation.setFocusEmulationEnabled` they do, also in a minimised or covered window, and the page counts as visible: animation frames and lazy loading run | `emulateFocus` |
+| Switching the emulation off sends `blur`, which closes open menus | It stays on while the debugger is attached |
+| Screenshots and mouse moves are answered with the next drawn frame; a still page may draw none | `draw.js` |
+| `DOM.getContentQuads` counts from the viewport, `DOM.getNodeForLocation` from the top of the document | `tryPoints` |
+| A command does not return while a page dialog is open | `send` ends early when a dialog opens |
+| A frame from another site has its own session and coordinates; the top session cannot click into it from a background tab | `frames.js` |
+| `openerTabId` is wrong for a link in a background tab; `webNavigation.onCreatedNavigationTarget` is right | `new-tabs.js` |
+| A click on a file button opens the system dialog on the user's screen | It is intercepted during `browser_click` |
+| In a fresh visible profile Chrome itself may not answer for the first seconds | Long times in a `--visible` test run |
+
+## Checking a change
+
+Unit tests cover everything outside Chrome. `test/e2e.mjs` starts a private Chrome, goes the
+whole way through the registered dev host, and reads the pages through a separate channel, so
+the bridge never confirms itself. Run it hidden while working and with `--visible` before a
+release: background input behaves differently in a visible window.
+
+`test/agents/` runs real DSH agents on ordinary tasks. It shows whether the names,
+descriptions and answers lead them to the goal, which no other test can.

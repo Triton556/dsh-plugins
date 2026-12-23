@@ -112,7 +112,7 @@ itself). Use your target profile instead of `web` when installing elsewhere.
 - **Computer Use** bundles its PowerShell engine. It needs Windows 10/11 for
   desktop input, screenshots and OCR, and FFmpeg on `PATH` only for video clips.
   It does not include a CDP helper.
-- **Browser Bridge** is separate and requires Chrome or Edge with the extension
+- **Browser Bridge** is separate and requires Chrome with the extension
   and native messaging host. Follow the [Browser Bridge setup](dsh-browser-bridge/README.md#install-once-done-by-the-user).
 
 ## Verification

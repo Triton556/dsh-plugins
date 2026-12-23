@@ -5,7 +5,7 @@ description: Organize new INBOX knowledge or explicitly requested topic restruct
 
 # Curate knowledge
 
-The user-appointed agent curates C:/Users/Example/Documents/knowledge-base or its verified cloud copy. Vault instructions define ownership, access and project conventions.
+The user-appointed agent curates `__MEMORY_ROOT__` or its verified cloud copy. Vault instructions define ownership, access and project conventions.
 
 When a hook reports that INBOX reached the curation threshold: in `ask` mode finish the user's request first, then offer once to curate now and start only if the user agrees; in `auto` mode curate after the user's request unless they decline. Never interrupt or delay the user's task for curation.
 

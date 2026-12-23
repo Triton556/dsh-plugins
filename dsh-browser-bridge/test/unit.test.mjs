@@ -1,0 +1,232 @@
+// Fast checks without a browser: the address, the host, the broker, the tools and
+// what is packed. Behaviour in Chrome is covered by test/e2e.mjs.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createLog, frameReader, startHost } from '../host/native-host.mjs';
+import { createBroker } from '../plugin/broker.mjs';
+import { readSkill, workspaceFiles } from '../plugin/index.js';
+import { bridgeAddress } from '../plugin/pipe.mjs';
+import { createStatusReader } from '../plugin/status.mjs';
+import { deadlineFor, renderError, TOOLS } from '../plugin/tools.mjs';
+import { launcherText, layout } from '../setup.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let serial = 0;
+const freshName = () => `dsh-bb-test-${process.pid}-${++serial}`;
+
+const frame = (message) => { const body = Buffer.from(JSON.stringify(message)); const head = Buffer.alloc(4); head.writeUInt32LE(body.length); return Buffer.concat([head, body]); };
+
+// A host with a scripted extension at its other end.
+function hostWith(extension, name = freshName(), options = {}) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const seen = [];
+  stdout.on('data', frameReader((body) => { const message = JSON.parse(body); seen.push(message); extension?.(message, (reply) => stdin.write(frame({ id: message.id, ...reply }))); }, () => {}));
+  const host = startHost({ address: bridgeAddress(name), stdin, stdout, retryMs: 100, ...options });
+  return { ...host, name, seen, stdin, end: async () => { stdin.end(); await host.finished; } };
+}
+const ready = async (host) => { for (let i = 0; i < 100 && !host.listening(); i += 1) await sleep(10); assert.ok(host.listening()); };
+const greet = (message, reply) => (message.op === 'hello' ? (reply({ ok: true, data: { protocol: 2, version: '2.0.0' } }), true) : false);
+
+test('address: one rule for host and client on every system', () => {
+  assert.equal(bridgeAddress('', { platform: 'win32' }), '\\\\.\\pipe\\dsh-browser-bridge');
+  assert.equal(bridgeAddress('\\\\.\\pipe\\own', { platform: 'win32' }), '\\\\.\\pipe\\own');
+  assert.equal(bridgeAddress('', { platform: 'darwin', home: '/Users/a' }), '/Users/a/.dsh-browser-bridge/dsh-browser-bridge.sock');
+  assert.equal(bridgeAddress('/tmp/own.sock', { platform: 'darwin' }), '/tmp/own.sock');
+  const long = bridgeAddress('dsh-browser-bridge-dev', { platform: 'darwin', home: `/Users/${'long'.repeat(25)}`, temp: `/var/folders/${'x'.repeat(60)}/T` });
+  assert.ok(Buffer.byteLength(long) < 100 && long.startsWith('/tmp/'), long);
+});
+
+test('frames: split anywhere, several at once, broken length', () => {
+  const got = [];
+  let broken = null;
+  const read = frameReader((body) => got.push(JSON.parse(body)), (size) => { broken = size; });
+  const all = Buffer.concat([frame({ a: 'мир' }), frame({ b: 2 })]);
+  for (const byte of all) read(Buffer.from([byte]));
+  read(all);
+  assert.deepEqual(got, [{ a: 'мир' }, { b: 2 }, { a: 'мир' }, { b: 2 }]);
+  read(Buffer.from([255, 255, 255, 255]));
+  assert.ok(broken > 1e9);
+});
+
+test('host: many requests at once, answers find their caller, ids do not clash', async () => {
+  const host = hostWith((message, reply) => { if (!greet(message, reply)) setTimeout(() => reply({ ok: true, data: { echo: message.args.n } }), message.args.n % 2 ? 5 : 60); });
+  await ready(host);
+  const brokers = [createBroker({ pipe: host.name }), createBroker({ pipe: host.name })];
+  const answers = await Promise.all(Array.from({ length: 60 }, (_, n) => brokers[n % 2].request({ op: 'x', args: { n } })));
+  assert.deepEqual(answers.map((item) => item.echo), Array.from({ length: 60 }, (_, n) => n));
+  assert.equal(new Set(host.seen.map((message) => message.id)).size, host.seen.length);
+  for (const broker of brokers) broker.close();
+  await host.end();
+});
+
+test('host: silent and leaving clients are cleaned up, work is cancelled', async () => {
+  const host = hostWith(null, undefined, { firstLineMs: 80 });
+  await ready(host);
+  const silent = net.connect(bridgeAddress(host.name));
+  await new Promise((resolve) => silent.on('close', resolve));
+  const leaving = net.connect(bridgeAddress(host.name));
+  leaving.write(JSON.stringify({ id: '1', op: 'click', tabId: 5 }) + '\n');
+  await sleep(50);
+  leaving.destroy();
+  await sleep(50);
+  assert.deepEqual(host.seen.map((message) => message.op), ['click', 'cancel']);
+  assert.equal(host.seen[0].id, host.seen[1].id);
+  await host.end();
+});
+
+test('host: the second one waits, is reported, and takes over', async () => {
+  const first = hostWith(greet);
+  await ready(first);
+  const second = hostWith(greet, first.name);
+  await sleep(250);
+  assert.ok(!second.listening());
+  const broker = createBroker({ pipe: first.name });
+  assert.equal((await broker.hostInfo()).waitingHosts, 1);
+  await first.end();
+  await ready(second);
+  assert.equal((await broker.hostInfo()).pid, process.pid);
+  broker.close();
+  await second.end();
+});
+
+test('host: refuses broken and oversized requests, tells clients when Chrome leaves', async () => {
+  const host = hostWith(greet);
+  await ready(host);
+  const ask = (text) => new Promise((resolve) => { const socket = net.connect(bridgeAddress(host.name)); let data = ''; socket.on('data', (chunk) => { data += chunk; if (data.includes('\n')) { resolve(JSON.parse(data)); socket.destroy(); } }); socket.write(text); });
+  assert.equal((await ask('nonsense\n')).error.code, 'INVALID_REQUEST');
+  assert.equal((await ask('{"op":"x"}\n')).error.code, 'INVALID_REQUEST');
+  assert.equal((await ask('x'.repeat(950 * 1024))).error.code, 'REQUEST_TOO_LARGE');
+  const lost = ask(JSON.stringify({ id: 'a', op: 'click' }) + '\n');
+  await sleep(50);
+  await host.end();
+  assert.equal((await lost).error.code, 'BROWSER_NOT_RUNNING');
+});
+
+test('log: names what happened, never what was on the page', async () => {
+  const file = path.join(os.tmpdir(), `${freshName()}.log`);
+  const host = hostWith((message, reply) => { if (!greet(message, reply)) reply({ ok: false, error: { code: 'TAB_OWNED', message: 'secret title' } }); }, undefined, { log: createLog(file, 600) });
+  await ready(host);
+  const broker = createBroker({ pipe: host.name });
+  for (let i = 0; i < 8; i += 1) await assert.rejects(broker.request({ op: 'type', tabId: 3, args: { text: 'private words' } }), { code: 'TAB_OWNED' });
+  broker.close();
+  await host.end();
+  const text = fs.readFileSync(file, 'utf8') + fs.readFileSync(`${file}.old`, 'utf8');
+  assert.match(text, /"op":"type","tabId":3/);
+  assert.match(text, /"code":"TAB_OWNED"/);
+  assert.doesNotMatch(text, /private|secret/);
+  assert.ok(fs.statSync(file).size <= 600);
+  for (const item of [file, `${file}.old`]) fs.rmSync(item);
+});
+
+test('broker: no browser, older parts, lost connection, reconnect', async () => {
+  const name = freshName();
+  const broker = createBroker({ pipe: name });
+  await assert.rejects(broker.request({ op: 'status' }), { code: 'BROWSER_NOT_RUNNING' });
+  const old = hostWith((message, reply) => reply({ ok: false, error: 'unknown command: undefined' }), name);
+  await ready(old);
+  await assert.rejects(broker.request({ op: 'status' }), { code: 'PROTOCOL_MISMATCH' });
+  await old.end();
+  const host = hostWith(greet, name);
+  await ready(host);
+  const action = broker.request({ op: 'click' }, { acting: true });
+  const reading = broker.request({ op: 'ax' });
+  const checks = [assert.rejects(action, { code: 'BROWSER_NOT_RUNNING' }), assert.rejects(reading, { code: 'BROWSER_NOT_RUNNING' })];
+  await sleep(80);
+  await host.end();
+  await Promise.all(checks);
+  const again = hostWith((message, reply) => greet(message, reply) || reply({ ok: true, data: 1 }), name);
+  await ready(again);
+  assert.equal(await broker.request({ op: 'x' }), 1);
+  broker.close();
+  await again.end();
+});
+
+test('broker: a cancelled call is cancelled in the browser too', async () => {
+  const host = hostWith(greet);
+  await ready(host);
+  const broker = createBroker({ pipe: host.name });
+  const control = new AbortController();
+  const call = assert.rejects(broker.request({ op: 'wait' }, { signal: control.signal }), { code: 'CANCELLED' });
+  await sleep(60);
+  control.abort();
+  await call;
+  await sleep(40);
+  assert.equal(host.seen.at(-1).op, 'cancel');
+  broker.close();
+  await host.end();
+});
+
+test('status: shared, short-lived, and honest about the reason', async () => {
+  let calls = 0;
+  let time = 0;
+  const read = createStatusReader({ request: async () => { calls += 1; return { tabs: [{ tabId: 1, agent: 'A1 x', title: 'T', url: 'u', owner: 'id' }] }; } }, { now: () => time });
+  const [one, two] = await Promise.all([read(), read()]);
+  assert.equal(one, two);
+  assert.deepEqual(one, { state: 'connected', tabs: [{ tabId: 1, agent: 'A1 x', title: 'T', url: 'u' }] });
+  time = 5000;
+  await read();
+  assert.equal(calls, 2);
+  const failing = createStatusReader({ request: async () => { throw Object.assign(new Error('x'), { code: 'PROTOCOL_MISMATCH' }); } });
+  assert.equal((await failing()).state, 'outdated');
+});
+
+test('tools: names, required tab, order of actions, enough time', () => {
+  assert.equal(new Set(TOOLS.map((tool) => tool.name)).size, TOOLS.length);
+  for (const tool of TOOLS) {
+    assert.match(tool.name, /^browser_[a-z]+$/);
+    assert.ok(tool.description.length < 420, tool.name);
+    if (tool.kind === 'act') assert.ok(tool.parameters.tabId.required, tool.name);
+  }
+  assert.ok(deadlineFor('click', { expect: { timeoutMs: 60000 } }) > 60000);
+  assert.ok(deadlineFor('wait', { timeoutMs: 1e9 }) <= 110000);
+  assert.equal(renderError({ code: 'A', message: 'b.', next: 'c.' }), 'A: b.\nNext: c.');
+});
+
+test('files: only real files inside the working folder', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bb-ws-'));
+  fs.mkdirSync(path.join(folder, 'in'));
+  fs.writeFileSync(path.join(folder, 'in', 'a.txt'), 'a');
+  fs.writeFileSync(path.join(folder, 'outside.txt'), 'b');
+  const cwd = path.join(folder, 'in');
+  assert.equal((await workspaceFiles(['a.txt'], cwd)).length, 1);
+  await assert.rejects(workspaceFiles(['../outside.txt'], cwd), { code: 'FILE_OUTSIDE_WORKSPACE' });
+  await assert.rejects(workspaceFiles(['.'], cwd), { code: 'FILE_OUTSIDE_WORKSPACE' });
+  await assert.rejects(workspaceFiles(['b.txt'], cwd), { code: 'FILE_NOT_FOUND' });
+  fs.rmSync(folder, { recursive: true });
+});
+
+test('skill: header can be read, every tool it names exists', async () => {
+  const { name, description, content } = await readSkill();
+  assert.equal(name, 'browser-bridge');
+  assert.ok(description.length > 80 && description.length < 1024);
+  assert.match(fs.readFileSync(path.join(root, 'plugin', 'SKILL.md'), 'utf8'), /^description: "[^"]+"$/m, 'quoted, so a colon cannot break the YAML');
+  const known = new Set(TOOLS.map((tool) => tool.name));
+  for (const [word] of content.matchAll(/browser_[a-z]+/g)) assert.ok(known.has(word), word);
+});
+
+test('package: everything the plugin loads is packed, one version everywhere', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bb-pack-'));
+  execFileSync('npm', ['pack', '--silent', '--pack-destination', folder], { cwd: path.join(root, 'plugin'), shell: process.platform === 'win32' });
+  execFileSync('tar', ['-xzf', fs.readdirSync(folder).find((file) => file.endsWith('.tgz'))], { cwd: folder });
+  const packed = await import(pathToFileURL(path.join(folder, 'package', 'index.js')).href);
+  assert.equal((await packed.readSkill()).name, 'browser-bridge');
+  fs.rmSync(folder, { recursive: true });
+  const version = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8')).version;
+  assert.equal(version('extension/manifest.json'), version('plugin/package.json'));
+});
+
+test('launcher: works for a path with spaces and other letters', () => {
+  const text = launcherText(layout('default'), process.platform === 'win32' ? 'C:\\Папка\\node.exe' : "/Users/О'Нил/node");
+  if (process.platform === 'win32') assert.match(text, /chcp 65001[\s\S]*"C:\\Папка\\node\.exe" "%~dp0run\.mjs" --channel=default %\*/);
+  else assert.match(text, /'\/Users\/О'\\''Нил\/node'[\s\S]*--channel='?default/);
+});

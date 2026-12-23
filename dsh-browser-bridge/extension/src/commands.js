@@ -1,0 +1,366 @@
+// What each request from DSH does. Requests to one tab run one after another in
+// the order they arrived; different tabs run side by side.
+
+import { BridgeError } from './errors.js';
+import * as owners from './owners.js';
+import { current, detach, emulateFocus, send, withSession } from './debugger.js';
+import { forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
+import { clickTarget, hoverTarget, pressKeys, typeText } from './input.js';
+import { fillField, uploadFiles } from './fields.js';
+import { assertReachable, navigate, readPageText, screenshot, scroll, waitFor, waitLoaded } from './page.js';
+import { takeOpened } from './new-tabs.js';
+import { clip, quietly, sleep } from './util.js';
+
+export const PROTOCOL_VERSION = 2;
+const SETTLE_MS = 120;
+const FOLLOW_NAVIGATION_MS = 10000;
+
+const queues = new Map(); // tabId -> promise of the last request
+const jobs = new Map();   // request id -> job
+
+class Job {
+  constructor(id, deadlineMs) {
+    this.id = id;
+    this.deadline = Date.now() + Math.min(Math.max(Number(deadlineMs) || 15000, 500), 120000);
+    this.cancelled = false;
+  }
+
+  // Called before the work starts and between its steps.
+  check() {
+    if (this.cancelled) throw new BridgeError('CANCELLED', 'the call was cancelled');
+  }
+}
+
+export function cancel(id) {
+  const job = jobs.get(id);
+  if (job) job.cancelled = true;
+}
+
+function inOrder(tabId, job, run) {
+  const last = queues.get(tabId) || Promise.resolve();
+  const next = last.then(async () => {
+    job.check();
+    // Nobody waits for this answer any more, so the page must stay untouched.
+    if (Date.now() > job.deadline) throw new BridgeError('DEADLINE_EXCEEDED', 'the tab was busy with earlier calls until the time ran out; nothing was done', { next: 'Repeat the call.' });
+    return run();
+  });
+  const settled = next.catch(() => {});
+  queues.set(tabId, settled);
+  settled.then(() => { if (queues.get(tabId) === settled) queues.delete(tabId); });
+  return next;
+}
+
+// --- access --------------------------------------------------------------
+
+const hostMatches = (host, rule) => {
+  const name = String(rule).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^\*\./, '').replace(/\/.*$/, '');
+  return Boolean(name) && (host === name || host.endsWith('.' + name));
+};
+
+export function assertAllowed(url, policy = {}, acting = false) {
+  if (!/^https?:/i.test(url || '')) {
+    throw new BridgeError('PAGE_NOT_SUPPORTED', `the bridge works with http and https pages, not ${clip(url || 'an empty tab', 80)}`, { next: 'Open the page you need with browser_open.' });
+  }
+  const { hostname, host } = new URL(url);
+  const blocked = (rules) => (rules || []).some((rule) => hostMatches(hostname, rule) || hostMatches(host, rule));
+  if (blocked(policy.blockedSites)) throw new BridgeError('SITE_BLOCKED', `the user closed ${hostname} to agents`, { next: 'Leave this site alone and tell the user if the task needs it.' });
+  if (acting && blocked(policy.readOnlySites)) throw new BridgeError('SITE_READ_ONLY', `the user allows only reading on ${hostname}`, { next: 'Tell the user what has to be done there.' });
+}
+
+async function tabInfo(tabId) {
+  if (!Number.isInteger(tabId)) throw new BridgeError('TAB_REQUIRED', 'tabId is missing', { next: 'Take it from browser_tabs or browser_open.' });
+  try { return await chrome.tabs.get(tabId); }
+  catch { throw new BridgeError('TAB_CLOSED', `there is no tab ${tabId}`, { next: 'List tabs with browser_tabs or open a new one with browser_open.' }); }
+}
+
+const brief = (tab) => ({ tabId: tab.id, title: clip(tab.title, 120), url: clip(tab.pendingUrl || tab.url, 300) });
+
+function readTab(request, run) {
+  const { tabId, job, owner, policy } = request;
+  return inOrder(tabId, job, async () => {
+    const info = await tabInfo(tabId);
+    assertAllowed(info.url, policy);
+    if (info.discarded) throw new BridgeError('TAB_UNLOADED', 'Chrome unloaded this tab to save memory', { next: 'Reload it with browser_navigate {"action":"reload"} after claiming it.' });
+    owners.touch(tabId, owner);
+    return withSession(tabId, (tab) => run(tab, info));
+  });
+}
+
+// Runs one action and reports what became of it. After `sending()` the honest
+// answers are "dispatched" and "uncertain", never "nothing happened".
+function actOnTab(request, run, { reachable = true } = {}) {
+  const { tabId, job, owner, policy, args } = request;
+  return inOrder(tabId, job, async () => {
+    const info = await tabInfo(tabId);
+    if (reachable) assertAllowed(info.url, policy, true);
+    await owners.requireControl(tabId, owner);
+    return withSession(tabId, async (tab) => {
+      const navigations = tab.navigations;
+      takeOpened(tabId);
+      let sent = false;
+      let closed = false;
+      let result = {};
+      try { result = (await run(tab, () => { job.check(); sent = true; }, info)) || {}; }
+      catch (error) {
+        if (!sent || (error.data && error.data.settled)) throw error;
+        if (error.code === 'TAB_CLOSED') closed = true;
+        else if (error.code === 'VALUE_NOT_APPLIED' || (error.code !== 'DIALOG_OPEN' && error.data && error.data.applied === false)) throw error;
+        else if (error.code !== 'DIALOG_OPEN') {
+          throw new BridgeError('UNCERTAIN', `the input was sent, but the answer was lost (${error.message})`, { next: 'Read the tab before you repeat anything: the action may already have happened.' });
+        }
+      }
+      const after = closed ? { closed: true } : await aftermath(tab, navigations, policy);
+      const answer = { outcome: 'dispatched', tabId, ...result, after };
+      if (args.expect && !closed && !tab.dialog) {
+        const { met, elapsedMs } = await waitFor(tab, args.expect, job, args.expect.timeoutMs);
+        answer.expectation = met ? 'met' : 'not_met';
+        answer.waitedMs = elapsedMs;
+        if (met) answer.outcome = 'confirmed';
+        const now = await quietly(() => chrome.tabs.get(tabId));
+        if (now) Object.assign(after, { url: clip(now.url, 300), title: clip(now.title, 120) });
+      }
+      return answer;
+    });
+  });
+}
+
+async function aftermath(tab, navigations, policy) {
+  await sleep(SETTLE_MS);
+  const end = Date.now() + FOLLOW_NAVIGATION_MS;
+  while (tab.loading && !tab.dialog && !tab.gone && Date.now() < end) await sleep(50);
+  const newTabs = [];
+  for (const id of takeOpened(tab.tabId)) {
+    const opened = await quietly(() => chrome.tabs.get(id));
+    if (opened) newTabs.push(brief(opened));
+  }
+  const info = await quietly(() => chrome.tabs.get(tab.tabId));
+  if (!info) return { closed: true, newTabs };
+  const after = { url: clip(info.pendingUrl || info.url, 300), title: clip(info.title, 120), navigated: tab.navigations > navigations };
+  if (tab.loading) after.loading = true;
+  if (newTabs.length) after.newTabs = newTabs;
+  if (tab.dialog) after.dialog = { type: tab.dialog.type, message: tab.dialog.message.slice(0, 500) };
+  if (tab.fileChooser) after.fileChooser = true;
+  if (after.navigated && /^https?:/i.test(info.url)) {
+    try { assertAllowed(info.url, policy); } catch (error) { after.warning = error.message; }
+  }
+  return after;
+}
+
+const targetOf = async (tab, owner, ref) => {
+  if (!ref) throw new BridgeError('INVALID_REF', 'ref is missing', { next: 'Take it from browser_ax.' });
+  return resolveRef(tab, owner, ref);
+};
+const named = (target) => ({ ref: target.ref, role: target.role, name: target.name });
+
+// --- commands ------------------------------------------------------------
+
+export const commands = {
+  async hello() {
+    const { version } = chrome.runtime.getManifest();
+    return { protocol: PROTOCOL_VERSION, version };
+  },
+
+  async status() {
+    const held = await Promise.all(owners.overview().map(async (item) => {
+      const tab = await quietly(() => chrome.tabs.get(item.tabId));
+      return { ...item, title: clip(tab && tab.title, 80), url: clip(tab && tab.url, 200), attached: Boolean(current(item.tabId)) };
+    }));
+    return { version: chrome.runtime.getManifest().version, protocol: PROTOCOL_VERSION, tabs: held };
+  },
+
+  async tabs({ args, owner, policy }) {
+    const match = String(args.match || '').trim().toLowerCase();
+    const all = await chrome.tabs.query({});
+    const tabs = [];
+    let hidden = 0;
+    for (const tab of all) {
+      if (match && !`${tab.title} ${tab.url}`.toLowerCase().includes(match)) continue;
+      try { assertAllowed(tab.pendingUrl || tab.url, policy); }
+      catch (error) { if (error.code === 'SITE_BLOCKED') hidden += 1; continue; }
+      const holder = owners.ownerOf(tab.id);
+      tabs.push({ ...brief(tab), active: tab.active, ...(holder ? { control: holder === owner.id ? 'you' : owners.label(holder) } : {}), ...(tab.discarded ? { unloaded: true } : {}) });
+    }
+    return { tabs, ...(hidden ? { hidden } : {}) };
+  },
+
+  async open({ args, owner, policy, job }) {
+    assertAllowed(args.url, policy);
+    const window = await quietly(() => chrome.windows.getLastFocused({ windowTypes: ['normal'] }));
+    const tab = window
+      ? await chrome.tabs.create({ url: args.url, active: false, windowId: window.id })
+      : (await chrome.windows.create({ url: args.url, focused: false })).tabs[0];
+    await owners.take(tab.id, { ...owner, name: args.label || owner.name }, 'agent');
+    return inOrder(tab.id, job, () => withSession(tab.id, async (session) => {
+      await emulateFocus(session);
+      const loaded = await waitLoaded(session, job);
+      await assertReachable(session);
+      return { ...brief(await tabInfo(tab.id)), loaded };
+    }));
+  },
+
+  async claim({ tabId, owner, policy }) {
+    const info = await tabInfo(tabId);
+    assertAllowed(info.url, policy);
+    await owners.take(tabId, owner);
+    return { ...brief(info), active: info.active };
+  },
+
+  async release({ tabId, owner }) {
+    await tabInfo(tabId);
+    const released = await owners.release(tabId, owner);
+    if (released) await detach(tabId);
+    return { tabId, released };
+  },
+
+  async close({ tabId, owner, job }) {
+    await tabInfo(tabId);
+    await owners.requireControl(tabId, owner);
+    if (!owners.openedByAgent(tabId, owner)) throw new BridgeError('NOT_YOUR_TAB', 'the user opened this tab, so it stays open', { next: 'Give it back with browser_release.' });
+    return inOrder(tabId, job, async () => { await chrome.tabs.remove(tabId); return { tabId, closed: true }; });
+  },
+
+  ax: (request) => readTab(request, async (tab, info) => ({ ...brief(info), ...(await takeSnapshot(tab, request.owner, request.args)) })),
+
+  text: (request) => readTab(request, async (tab, info) => {
+    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref) : null;
+    return { ...brief(info), ...(await readPageText(tab, target, request.args)) };
+  }),
+
+  shot: (request) => readTab(request, async (tab, info) => {
+    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref) : null;
+    return { ...brief(info), ...(await screenshot(tab, target, request.args, owners.ownerOf(request.tabId) === request.owner.id)) };
+  }),
+
+  // Waiting only looks at the page, so it must not hold up the agent that works in it.
+  async wait({ tabId, args, job, owner, policy }) {
+    const info = await tabInfo(tabId);
+    assertAllowed(info.pendingUrl || info.url, policy);
+    owners.touch(tabId, owner);
+    return withSession(tabId, async (tab) => {
+      const result = await waitFor(tab, args, job, args.timeoutMs);
+      return { ...brief(await tabInfo(tabId)), ...result };
+    });
+  },
+
+  scroll: (request) => actOnTab(request, async (tab) => {
+    await emulateFocus(tab);
+    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref) : null;
+    return { scroll: await scroll(tab, target, request.args) };
+  }),
+
+  click: (request) => actOnTab(request, async (tab, sending) => {
+    const { args, owner } = request;
+    const target = await targetOf(tab, owner, args.ref);
+    tab.fileChooser = null;
+    // A file button would open the system dialog on the user's screen.
+    await send(tab, 'Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
+    try {
+      await clickTarget(tab, target, { button: args.button, count: args.double ? 2 : 1, modifiers: args.modifiers }, sending);
+      await sleep(60);
+    } finally {
+      if (!tab.gone && !tab.dialog) await send(tab, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+    }
+    return { target: named(target) };
+  }),
+
+  hover: (request) => actOnTab(request, async (tab, sending) => {
+    const target = await targetOf(tab, request.owner, request.args.ref);
+    await hoverTarget(tab, target, sending);
+    return { target: named(target) };
+  }),
+
+  fill: (request) => actOnTab(request, async (tab, sending) => {
+    const fields = Array.isArray(request.args.fields) ? request.args.fields : [];
+    if (!fields.length) throw new BridgeError('INVALID_ARGUMENT', 'fields is empty', { next: 'Pass fields: [{"ref": "s3e2", "value": "text"}].' });
+    const filled = [];
+    for (const field of fields) {
+      try {
+        const target = await targetOf(tab, request.owner, field.ref);
+        filled.push({ ...named(target), ...(await fillField(tab, target, field, sending)) });
+      } catch (error) {
+        if (!filled.length || !(error instanceof BridgeError) || error.code === 'DIALOG_OPEN') throw error;
+        // Say what is done already, so the agent continues instead of starting over.
+        throw new BridgeError(error.code, `${error.message}. Already filled: ${filled.map((item) => item.ref).join(', ')}`, { next: error.next, data: { ...error.data, applied: false } });
+      }
+    }
+    return { filled };
+  }),
+
+  type: (request) => actOnTab(request, async (tab, sending) => {
+    const { args, owner } = request;
+    if (typeof args.text !== 'string' || !args.text) throw new BridgeError('INVALID_ARGUMENT', 'text is empty', { next: 'To clear a field use browser_fill with an empty value.' });
+    const target = args.ref ? await resolveRef(tab, owner, args.ref) : null;
+    await typeText(tab, args.text, target, sending);
+    if (args.submit) await pressKeys(tab, 'ENTER', () => {});
+    return { typed: args.text.length, ...(target ? { target: named(target) } : {}) };
+  }),
+
+  key: (request) => actOnTab(request, async (tab, sending) => ({ pressed: await pressKeys(tab, request.args.keys, sending) })),
+
+  navigate: (request) => {
+    const { args, policy } = request;
+    if (args.url) assertAllowed(args.url, policy);
+    else if (!['back', 'forward', 'reload'].includes(args.action)) throw new BridgeError('INVALID_ARGUMENT', 'pass a url or an action', { next: 'action is back, forward or reload.' });
+    return actOnTab(request, async (tab, sending) => {
+      await emulateFocus(tab);
+      const result = await navigate(tab, args, request.job, sending);
+      await assertReachable(tab).catch((error) => { throw new BridgeError(error.code, error.message, { next: error.next, data: { settled: true } }); });
+      return result;
+    }, { reachable: false });
+  },
+
+  dialog: (request) => {
+    const { tabId, args, owner, job } = request;
+    return inOrder(tabId, job, async () => {
+      await owners.requireControl(tabId, owner);
+      return withSession(tabId, async (tab) => {
+        const { dialog, navigations } = tab;
+        if (!dialog) throw new BridgeError('NO_DIALOG', 'no dialog is open on this tab', { next: 'Go on with the page.' });
+        await send(tab, 'Page.handleJavaScriptDialog', { accept: args.accept !== false, ...(args.text !== undefined ? { promptText: String(args.text) } : {}) }, { duringDialog: true });
+        for (let i = 0; i < 20 && tab.dialog === dialog; i += 1) await sleep(25);
+        if (tab.dialog === dialog) tab.dialog = null;
+        // Leaving the page starts only after the answer.
+        if (dialog.type === 'beforeunload' && args.accept !== false) for (let i = 0; i < 40 && tab.navigations === navigations; i += 1) await sleep(50);
+        return { tabId, answered: { type: dialog.type, accept: args.accept !== false }, after: await aftermath(tab, navigations, request.policy) };
+      });
+    });
+  },
+
+  upload: (request) => actOnTab(request, async (tab, sending) => {
+    const { args, owner } = request;
+    let target;
+    if (args.ref) target = await resolveRef(tab, owner, args.ref);
+    else if (tab.fileChooser) target = { ...tab.fileChooser };
+    else throw new BridgeError('INVALID_REF', 'there is no file field to fill', { next: 'Click the upload button first, then call browser_upload without ref; or pass the ref of the file field.' });
+    const names = await uploadFiles(tab, target, args.files, sending);
+    tab.fileChooser = null;
+    return { files: names || args.files.map((file) => file.split(/[\\/]/).pop()) };
+  }),
+
+  // --- sent by the plugin, not by an agent ---
+
+  async 'agent.end'({ args }) {
+    await owners.ready();
+    const freed = await owners.endAgent(args.agent);
+    forgetSnapshots(undefined, args.agent);
+    await Promise.all(freed.map((tabId) => (queues.has(tabId) ? null : detach(tabId))));
+    return { released: freed.length };
+  },
+
+  async 'extension.reload'() {
+    setTimeout(() => chrome.runtime.reload(), 200);
+    return { reloading: true };
+  },
+};
+
+export async function execute(message) {
+  const command = Object.hasOwn(commands, message.op) ? commands[message.op] : null;
+  if (!command) throw new BridgeError('UNKNOWN_COMMAND', `this extension does not know ${JSON.stringify(message.op)}`, { next: 'Reload the extension in chrome://extensions so it matches the plugin.' });
+  const job = new Job(message.id, message.deadlineMs);
+  jobs.set(message.id, job);
+  try {
+    await owners.ready();
+    const owner = message.owner && message.owner.id ? message.owner : { id: 'cli', name: 'cli' };
+    return await command({ op: message.op, tabId: message.tabId, args: message.args || {}, owner, policy: message.policy || {}, job });
+  } finally { jobs.delete(message.id); }
+}

@@ -5,10 +5,10 @@
 
 ## Что уже известно
 
-- `git` есть: `C:\Program Files\Git\cmd\git.exe`, `user.name = Danil`, `user.email = user@example.com`.
+- `git` есть; `user.name` и `user.email` настроены локально (в репозиторий не переносятся).
 - `gh` есть и **авторизован**: аккаунт **Triton556**, токен со scope `repo` — значит создание
   репозитория и push можно делать напрямую (`gh repo create … --push`).
-- Workspace: `C:\Users\Example\Documents\deepseek-harness\default-workspace`, под git **не находится**.
+- Workspace: `<workspace>`, под git **не находится**.
 
 ## Что предлагается хранить в репозитории
 

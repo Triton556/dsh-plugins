@@ -17,7 +17,7 @@ built-in lacks on this machine.
 2. **Web pages in the user's browser** -> `browser_*` tools of
    `dsh-browser-bridge` (`browser_tabs`, `browser_claim`, `browser_ax`,
    `browser_click`, `browser_type`, `browser_navigate`, `browser_shot`, ...).
-   Never restart Chrome or Edge with `--remote-debugging-port`: a restart drops
+Never restart Chrome with `--remote-debugging-port`: a restart drops
    session cookies and open tabs.
 3. **OCR, video/frame recording, clipboard, parked launch, occlusion-proof window
    screenshots, window move/park, waiting for a window** -> `computer_*` tools

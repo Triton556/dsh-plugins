@@ -1,7 +1,7 @@
-# Build output and machine-local state of the browser bridge.
-# The extension manifest and extension-id.txt ARE committed: they pin the id.
-host/NativeHost.exe
-host/com.dsh.browser.json
+# Written by setup.mjs for this computer.
+/host/launch.cmd
+/host/launch.sh
+/host/com.dsh.browser.json
+/dev/
 node_modules/
-*.user
 *.log

@@ -129,7 +129,7 @@ assert.equal(def.title(addr('artifacts/%D1%81%D1%85%D0%B5%D0%BC%D0%B0.html')), '
 // A closed workspace has no session id, so its tabs are addressed by root:
 // dsh-resource://file/workspace/<base64url(root)>/<path>. The type claims both
 // scopes; only the artifact extensions are accepted.
-const rootPath = 'C:\\Users\\Example\\Documents\\ChatGPT\\AI-Sasha';
+const rootPath = 'C:\\Users\\Example\\Documents\\Workspace';
 const wsAddr = (p, root = rootPath) =>
   'dsh-resource://file/workspace/' + Buffer.from(root, 'utf8').toString('base64url') + '/' + p;
 assert.equal(def.canOpen(wsAddr('artifacts/closed.html')), true, 'a workspace-scope artifact opens');

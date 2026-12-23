@@ -91,7 +91,7 @@ change is live.
 1. `chrome://extensions` → Developer mode → **Load unpacked** →
    `<clone>\dsh-browser-bridge\extension`.
 2. `powershell -ExecutionPolicy Bypass -File <clone>\dsh-browser-bridge\install-host.ps1`
-   — it writes the HKCU native-messaging registration for Chrome and Edge.
+— it writes the HKCU native-messaging registration for Chrome.
 3. Restart DSH.
 
 ## 6. Verify after the restart

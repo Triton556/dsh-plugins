@@ -5,7 +5,7 @@ description: Synchronize the configured knowledge base when requested or through
 
 # Knowledge transport
 
-Verify the configured vault (C:/Users/Example/Documents/knowledge-base) and that the repository (git@github.com:OWNER/knowledge-base.git) is the owner's and private. Preserve unsent files before fetching. Connection settings belong to SYSTEM/connection.json, not the skill.
+Verify `__MEMORY_ROOT__` and that its repository is the owner's and private. Preserve unsent files before fetching. Connection settings belong to SYSTEM/connection.json, not the skill.
 
 - Git clone: inspect the supplied sync helper on first use, then run `"node" "SYSTEM/scripts/kb.mjs" sync` in the vault. It commits, fetches, merges and pushes; report the actual result.
 - Cloud file snapshot without .git: use the API exchange below. Do not run Git sync or call a local STATUS.md an API receipt.
@@ -22,6 +22,6 @@ Only for the owner's authorized cloud copy ([configure authorized cloud copy pat
 
 - Download: read repository metadata, main and the file/blob-SHA listing; pin a commit. Fetch only needed files, rejecting symlinks and root escapes; inspect code before executing it. Keep base SHAs and receipts in .kb. If a local file differs from its base SHA, keep local and remote separately. An absent local file never authorizes remote deletion.
 - Upload: capture with `"node" "SYSTEM/scripts/kb.mjs" capture`. Before uploading INBOX, check id/fingerprint in INBOX, ARCHIVE and open PRs; a match is a duplicate, different content is a conflict to preserve. New raw INBOX records may go to main; never alter existing raw records. Change existing files with their current blob SHA; related changes go in one tree/commit with a fast-forward ref update, never force. Success requires a commit SHA and readback of the exact file. On failure reread before retrying and keep the local queue.
-- Status: keep API receipts (commit, paths/SHAs, time, errors; no credentials) in .kb/connector-state.json. Schedule: Existing Windows task Danil-Knowledge-Sync: hourly and at sign-in; Rumi curation daily at 06:00 Asia/Vladivostok; it is active only once actually configured. Report only a material result, error or required decision.
+- Status: keep API receipts (commit, paths/SHAs, time, errors; no credentials) in .kb/connector-state.json. Schedule: as configured on this machine; it is active only once actually configured. Report only a material result, error or required decision.
 
 Shell examples use POSIX syntax with quoted executable and script paths. PowerShell: prepend `&` to invoke the quoted executable. Prefer the absolute command emitted by the active hook when available.

@@ -1,0 +1,249 @@
+// One debugger session per tab, opened on demand and closed when idle.
+//
+// Chrome shows its "started debugging" bar while any tab is attached. Attaching
+// and detaching around every call would make that bar flicker and shift the page,
+// and would drop the emulated focus, which closes open menus. So a tab stays
+// attached between the calls of one agent and detaches after IDLE_DETACH_MS.
+
+import { BridgeError } from './errors.js';
+
+const PROTOCOL = '1.3';
+export const IDLE_DETACH_MS = 60000;
+const COMMAND_MS = 20000; // a computer busy with builds may need seconds for one command
+
+const tabs = new Map(); // tabId -> TabSession
+let onStoppedByUser = () => {};
+let onSessionChange = () => {};
+let onDialog = () => {};
+
+export function configureDebugger(handlers) {
+  onStoppedByUser = handlers.onStoppedByUser || onStoppedByUser;
+  onSessionChange = handlers.onSessionChange || onSessionChange;
+  onDialog = handlers.onDialog || onDialog;
+}
+
+class TabSession {
+  constructor(tabId) {
+    this.tabId = tabId;
+    this.children = new Map();   // sessionId -> { frameId, parent } for cross-site frames
+    this.worlds = new Map();     // sessionId:frameId:loaderId -> isolated world context
+    this.dialog = null;          // the open JavaScript dialog, if any
+    this.interrupts = new Set(); // reject functions of commands in flight
+    this.focusEmulated = false;
+    this.fileChooser = null;     // a file field whose system dialog was held back
+    this.mainFrameId = null;
+    this.navigations = 0;        // main-frame loads and same-document navigations seen
+    this.loading = false;
+    this.busy = 0;
+    this.idleTimer = null;
+    this.gone = null;            // BridgeError once the session is over
+  }
+
+  interrupt(error) {
+    for (const reject of [...this.interrupts]) reject(error);
+  }
+}
+
+function dialogError(tab) {
+  const { type, message } = tab.dialog;
+  return new BridgeError('DIALOG_OPEN', `the page shows a ${type} dialog: ${JSON.stringify(message.slice(0, 300))}`, {
+    next: 'Answer it with browser_dialog; the page does nothing until then.',
+    data: { dialog: { type, message } },
+  });
+}
+
+function fromChrome(error, method) {
+  if (error instanceof BridgeError) return error;
+  let text = String((error && error.message) || error);
+  try { text = JSON.parse(text).message || text; } catch { /* already plain text */ }
+  if (/no tab with (given )?id/i.test(text)) return closedError();
+  if (/detached|not attached|target closed|session with given id not found/i.test(text)) {
+    return new BridgeError('SESSION_LOST', 'the connection to the page was lost', { next: 'Repeat the call; the bridge reconnects by itself.' });
+  }
+  return new BridgeError('CHROME_ERROR', `${method}: ${text}`.slice(0, 300));
+}
+
+export function closedError() {
+  return new BridgeError('TAB_CLOSED', 'this tab is closed', { next: 'List tabs with browser_tabs or open a new one with browser_open.' });
+}
+
+// Every page command goes through here. It ends early when a dialog opens
+// (Chrome answers nothing until the dialog is gone), when the tab closes, and
+// when the page does not answer in time.
+export async function send(tab, method, params = {}, { sessionId = '', timeoutMs = COMMAND_MS, duringDialog = false } = {}) {
+  if (tab.gone) throw tab.gone;
+  if (tab.dialog && !duringDialog) throw dialogError(tab);
+  let timer;
+  let interrupt;
+  const stopped = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new BridgeError('PAGE_NOT_RESPONDING', `the page did not answer ${method} in ${timeoutMs} ms`, {
+      next: 'The page may be busy or a dialog may be open in it. Wait a little and read the tab again.',
+    })), timeoutMs);
+    if (!duringDialog) { interrupt = reject; tab.interrupts.add(reject); }
+  });
+  const target = sessionId ? { tabId: tab.tabId, sessionId } : { tabId: tab.tabId };
+  const command = Promise.resolve().then(() => chrome.debugger.sendCommand(target, method, params));
+  command.catch(() => {});
+  try { return await Promise.race([command, stopped]); }
+  catch (error) { throw fromChrome(error, method); }
+  finally { clearTimeout(timer); if (interrupt) tab.interrupts.delete(interrupt); }
+}
+
+export function current(tabId) {
+  return tabs.get(tabId) || null;
+}
+
+export function attachedTabs() {
+  return [...tabs.keys()];
+}
+
+// Runs `fn` with an attached session and restarts the idle countdown afterwards.
+export async function withSession(tabId, fn) {
+  const tab = await open(tabId);
+  clearTimeout(tab.idleTimer);
+  tab.busy += 1;
+  try { return await fn(tab); }
+  finally {
+    tab.busy -= 1;
+    if (!tab.gone && tab.busy === 0) scheduleDetach(tab);
+  }
+}
+
+function scheduleDetach(tab) {
+  clearTimeout(tab.idleTimer);
+  tab.idleTimer = setTimeout(() => {
+    if (tab.busy > 0 || tab.dialog) scheduleDetach(tab);
+    else detach(tab.tabId);
+  }, IDLE_DETACH_MS);
+}
+
+async function open(tabId) {
+  const known = tabs.get(tabId);
+  if (known && !known.gone) { await known.ready; return known; }
+  const tab = new TabSession(tabId);
+  tabs.set(tabId, tab);
+  tab.ready = start(tab);
+  try { await tab.ready; } catch (error) {
+    if (tabs.get(tabId) === tab) tabs.delete(tabId);
+    throw error;
+  }
+  onSessionChange(tabId);
+  return tab;
+}
+
+async function start(tab) {
+  try { await chrome.debugger.attach({ tabId: tab.tabId }, PROTOCOL); }
+  catch (error) {
+    // The service worker restarted while Chrome kept the session.
+    if (!/already attached/i.test(String(error && error.message))) {
+      const known = fromChrome(error, 'attach');
+      if (known.code !== 'CHROME_ERROR') throw known;
+      throw new BridgeError('TAB_UNAVAILABLE', `Chrome does not let the bridge into this tab: ${known.message}`, { next: 'Use another tab.' });
+    }
+  }
+  await send(tab, 'Page.enable');
+  const { frameTree } = await send(tab, 'Page.getFrameTree');
+  tab.mainFrameId = frameTree.frame.id;
+  await autoAttach(tab, '');
+}
+
+function autoAttach(tab, sessionId) {
+  return send(tab, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, { sessionId });
+}
+
+export async function detach(tabId) {
+  const tab = tabs.get(tabId);
+  if (!tab) return;
+  end(tab, new BridgeError('SESSION_LOST', 'the bridge disconnected from this tab', { next: 'Repeat the call.' }));
+  try { await chrome.debugger.detach({ tabId }); } catch { /* already gone */ }
+}
+
+function end(tab, reason) {
+  tab.gone = reason;
+  clearTimeout(tab.idleTimer);
+  if (tabs.get(tab.tabId) === tab) tabs.delete(tab.tabId);
+  tab.interrupt(reason);
+  onSessionChange(tab.tabId);
+}
+
+// Makes the page behave as the focused, visible one without activating the tab:
+// input is accepted, animation frames and lazy loading run. Without it Chrome
+// ignores clicks and keys in a background tab of a visible window.
+export async function emulateFocus(tab) {
+  if (tab.focusEmulated) return;
+  await send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+  tab.focusEmulated = true;
+}
+
+export function listenToChrome() {
+  chrome.debugger.onDetach.addListener((source, reason) => {
+    const tab = source && tabs.get(source.tabId);
+    if (reason === 'canceled_by_user') {
+      if (tab) end(tab, stoppedError());
+      onStoppedByUser(source.tabId);
+      return;
+    }
+    if (tab) end(tab, reason === 'target_closed' ? closedError() : fromChrome(new Error('detached'), 'detach'));
+  });
+
+  chrome.debugger.onEvent.addListener((source, method, params) => {
+    const tab = source && tabs.get(source.tabId);
+    if (!tab) return;
+    const sessionId = source.sessionId || '';
+    switch (method) {
+      case 'Page.javascriptDialogOpening':
+        tab.dialog = { type: params.type || 'alert', message: String(params.message || ''), defaultPrompt: params.defaultPrompt || '' };
+        tab.interrupt(dialogError(tab));
+        onDialog(tab.tabId);
+        break;
+      case 'Page.javascriptDialogClosed':
+        tab.dialog = null;
+        break;
+      case 'Page.fileChooserOpened':
+        tab.fileChooser = { frame: { sessionId }, backendNodeId: params.backendNodeId, multiple: params.mode === 'selectMultiple' };
+        break;
+      // A slow server: Chrome knows about the navigation long before it loads.
+      case 'Page.frameRequestedNavigation':
+        if (params.frameId === tab.mainFrameId && (params.disposition || 'currentTab') === 'currentTab') tab.loading = true;
+        break;
+      case 'Page.frameStartedNavigating':
+      case 'Page.frameStartedLoading':
+        if (params.frameId === tab.mainFrameId) tab.loading = true;
+        break;
+      case 'Page.frameNavigated':
+        if (params.frame.id === tab.mainFrameId) tab.navigations += 1;
+        break;
+      case 'Page.navigatedWithinDocument':
+        if (params.frameId === tab.mainFrameId) tab.navigations += 1;
+        break;
+      case 'Page.domContentEventFired':
+      case 'Page.loadEventFired':
+        if (!sessionId) tab.loading = false;
+        break;
+      case 'Page.frameStoppedLoading':
+        if (params.frameId === tab.mainFrameId) tab.loading = false;
+        break;
+      case 'Target.attachedToTarget':
+        if (params.targetInfo.type !== 'iframe') break;
+        tab.children.set(params.sessionId, { frameId: params.targetInfo.targetId, parent: sessionId });
+        // A frame can hold frames of further sites; each level attaches the next.
+        send(tab, 'Page.enable', {}, { sessionId: params.sessionId }).catch(() => {});
+        autoAttach(tab, params.sessionId).catch(() => {});
+        break;
+      case 'Target.detachedFromTarget':
+        tab.children.delete(params.sessionId);
+        break;
+    }
+  });
+
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    const tab = tabs.get(tabId);
+    if (tab) end(tab, closedError());
+  });
+}
+
+export function stoppedError() {
+  return new BridgeError('STOPPED_BY_USER', 'the user stopped browser control in Chrome', {
+    next: 'Tell the user and ask before continuing. browser_claim takes the tab again once they agree.',
+  });
+}

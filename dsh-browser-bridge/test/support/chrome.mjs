@@ -1,0 +1,133 @@
+// Starts a private Chrome for tests: temporary profile, no debugging port
+// (--remote-debugging-pipe), the given extension loaded through CDP. The owner's
+// profile and running browser are never touched; close() removes the profile.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Chrome leaves helper processes behind when its main process is killed, and they
+// keep the profile folder locked.
+function killTree(pid) {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  else { try { process.kill(pid, 'SIGKILL'); } catch {} }
+}
+
+export function findChrome() {
+  const local = process.env.LOCALAPPDATA || '';
+  return [
+    process.env.CHROME_PATH,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    local && path.join(local, 'Google/Chrome/Application/chrome.exe'),
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+  ].filter(Boolean).find((file) => fs.existsSync(file)) || null;
+}
+
+export async function startChrome({ extensionDir, visible = false, args = [], profile } = {}) {
+  const exe = findChrome();
+  if (!exe) throw new Error('Chrome not found; set CHROME_PATH');
+  const userDataDir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-test-'));
+  const child = spawn(exe, [
+    ...(visible ? ['--window-size=1100,800'] : ['--headless=new', '--disable-gpu']),
+    '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+    '--no-first-run', '--no-default-browser-check', '--disable-default-apps', '--disable-search-engine-choice-screen',
+    `--user-data-dir=${userDataDir}`, ...args, 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: !visible });
+  let exited = false;
+  child.once('close', () => { exited = true; });
+
+  let nextId = 0;
+  let rx = '';
+  const pending = new Map();
+  const listeners = new Set();
+  child.stdio[3].on('error', () => {});
+  child.stdio[4].setEncoding('utf8');
+  child.stdio[4].on('data', (chunk) => {
+    rx += chunk;
+    let end;
+    while ((end = rx.indexOf('\0')) >= 0) {
+      const message = JSON.parse(rx.slice(0, end));
+      rx = rx.slice(end + 1);
+      const waiter = message.id !== undefined ? pending.get(message.id) : null;
+      if (!waiter) { for (const listener of listeners) listener(message); continue; }
+      pending.delete(message.id);
+      clearTimeout(waiter.timer);
+      if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
+      else waiter.resolve(message.result);
+    }
+  });
+
+  function cdp(method, params = {}, sessionId, timeoutMs = 40000) {
+    return new Promise((resolve, reject) => {
+      const id = ++nextId;
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout: ' + method)); }, timeoutMs);
+      pending.set(id, { resolve, reject, timer, method });
+      child.stdio[3].write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
+    });
+  }
+
+  async function evaluate(sessionId, expression, timeoutMs) {
+    const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId, timeoutMs);
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    return result.result?.value;
+  }
+
+  async function targets(filter) {
+    return (await cdp('Target.getTargets')).targetInfos.filter(filter);
+  }
+
+  async function waitTarget(filter, what, timeoutMs = 30000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const [hit] = await targets(filter);
+      if (hit) return hit;
+      await sleep(100);
+    }
+    throw new Error('no ' + what);
+  }
+
+  const sessions = new Map();
+  async function session(targetId) {
+    if (!sessions.has(targetId)) sessions.set(targetId, (await cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId);
+    return sessions.get(targetId);
+  }
+
+  // Reads the page from outside the bridge, so a check never depends on the code
+  // it is checking.
+  async function pageEval(urlPart, expression) {
+    const target = await waitTarget((info) => (info.type === 'page' || info.type === 'iframe') && info.url.includes(urlPart), 'page ' + urlPart, 3000);
+    return evaluate(await session(target.targetId), expression);
+  }
+
+  async function loadExtension(dir) {
+    const { id } = await cdp('Extensions.loadUnpacked', { path: dir });
+    return id;
+  }
+
+  async function workerEval(extensionId, expression, timeoutMs) {
+    const target = await waitTarget((info) => info.type === 'service_worker' && info.url.includes(extensionId), 'extension service worker');
+    return evaluate(await session(target.targetId), expression, timeoutMs);
+  }
+
+  async function close({ keepProfile = false } = {}) {
+    if (!exited) {
+      try { child.stdio[3].write(JSON.stringify({ id: ++nextId, method: 'Browser.close' }) + '\0'); } catch {}
+      for (let i = 0; i < 40 && !exited; i++) await sleep(100);
+      if (!exited) { killTree(child.pid); await sleep(700); }
+    }
+    for (let i = 0; i < 40 && !keepProfile && fs.existsSync(userDataDir); i++) {
+      try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch { await sleep(150); }
+    }
+    return { profileRemoved: !fs.existsSync(userDataDir) };
+  }
+
+  const version = (await cdp('Browser.getVersion')).product;
+  const chrome = { version, cdp, evaluate, targets, waitTarget, session, pageEval, workerEval, loadExtension, close, profile: userDataDir, onEvent: (fn) => listeners.add(fn) };
+  if (extensionDir) chrome.extensionId = await loadExtension(extensionDir);
+  return chrome;
+}

@@ -15,7 +15,7 @@ attachment, so the chat shows the picture without a second tool call.
 
 1. Native apps -> `cua_run_code`.
 2. Web pages in the user's browser -> `browser_*` (`dsh-browser-bridge`); never
-   restart Chrome/Edge with `--remote-debugging-port`.
+restart Chrome with `--remote-debugging-port`.
 3. OCR, video/record, clipboard, parked launch, occlusion-proof window
    screenshots -> `computer_*` below.
 4. Real mouse/keyboard -> `computer_click` etc., fallback only.

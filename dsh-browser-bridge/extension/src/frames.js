@@ -1,0 +1,103 @@
+// Frames of a tab, including cross-site ones, and code execution inside them.
+//
+// Same-site frames share the tab's session; every cross-site frame has its own
+// session and its own coordinates, so a frame always travels with its sessionId.
+// Page code runs in an isolated world: it sees the DOM but not the page's
+// variables, and the page cannot change what the bridge reads.
+
+import { BridgeError } from './errors.js';
+import { send } from './debugger.js';
+
+const MAX_FRAMES = 30;
+const WORLD = 'dsh-bridge';
+
+const readable = (url) => /^(https?:|about:(blank|srcdoc)|blob:)/i.test(url || 'about:blank');
+
+// Returns frames in document order: { sessionId, frameId, loaderId, url, parent }.
+export async function listFrames(tab) {
+  const frames = [];
+  const skipped = [];
+  const visit = async (sessionId, parentId) => {
+    const { frameTree } = await send(tab, 'Page.getFrameTree', {}, { sessionId });
+    const walk = (node, parent) => {
+      const { id, loaderId, url } = node.frame;
+      if (!readable(url)) { skipped.push(url.slice(0, 80)); return; }
+      if (frames.length >= MAX_FRAMES) { skipped.push(url.slice(0, 80)); return; }
+      frames.push({ sessionId, frameId: id, loaderId, url, parent });
+      for (const child of node.childFrames || []) walk(child, id);
+    };
+    walk(frameTree, parentId);
+  };
+  await visit('', null);
+  for (const [sessionId, child] of [...tab.children]) {
+    const parent = frames.find((frame) => frame.sessionId === child.parent) || frames[0];
+    try { await visit(sessionId, parent ? parent.frameId : null); }
+    catch (error) {
+      // An advertising frame may vanish between two reads; the page is still fine.
+      if (error.code === 'DIALOG_OPEN' || error.code === 'TAB_CLOSED') throw error;
+      skipped.push('frame ' + child.frameId);
+    }
+  }
+  return { frames, skipped };
+}
+
+async function worldOf(tab, frame) {
+  const key = `${frame.sessionId}:${frame.frameId}:${frame.loaderId}`;
+  if (!tab.worlds.has(key)) {
+    const { executionContextId } = await send(tab, 'Page.createIsolatedWorld', { frameId: frame.frameId, worldName: WORLD }, frame);
+    tab.worlds.set(key, executionContextId);
+  }
+  return { key, contextId: tab.worlds.get(key) };
+}
+
+async function inWorld(tab, frame, run) {
+  for (let attempt = 0; ; attempt += 1) {
+    const { key, contextId } = await worldOf(tab, frame);
+    try { return await run(contextId); }
+    catch (error) {
+      // The context dies with its document. A frame that reloaded gets a new one.
+      if (attempt > 0 || error.code !== 'CHROME_ERROR' || !/context/i.test(error.message)) throw error;
+      tab.worlds.delete(key);
+    }
+  }
+}
+
+function unwrap(result) {
+  if (result.exceptionDetails) {
+    const details = result.exceptionDetails;
+    throw new BridgeError('PAGE_SCRIPT_FAILED', String((details.exception && details.exception.description) || details.text).split('\n')[0].slice(0, 200));
+  }
+  const value = result.result ? result.result.value : undefined;
+  if (value && value.refused) throw new BridgeError(value.refused, value.reason, { next: value.next, data: value.data });
+  return value;
+}
+
+// Calls a self-contained function in the frame. A function reports a refusal by
+// returning { refused: CODE, reason, next }.
+export function callInFrame(tab, frame, fn, ...args) {
+  return inWorld(tab, frame, async (contextId) => unwrap(await send(tab, 'Runtime.callFunctionOn', {
+    functionDeclaration: fn.toString(), executionContextId: contextId,
+    arguments: args.map((value) => ({ value })), returnByValue: true, awaitPromise: true,
+  }, frame)));
+}
+
+export function objectOf(tab, frame, backendNodeId) {
+  return inWorld(tab, frame, async (contextId) => {
+    try {
+      const { object } = await send(tab, 'DOM.resolveNode', { backendNodeId, executionContextId: contextId }, frame);
+      return object.objectId;
+    } catch (error) {
+      if (error.code === 'CHROME_ERROR' && !/context/i.test(error.message)) return null;
+      throw error;
+    }
+  });
+}
+
+// Calls a function with `this` set to the element behind an object id.
+export async function callOnObject(tab, frame, objectId, fn, ...args) {
+  return unwrap(await send(tab, 'Runtime.callFunctionOn', {
+    functionDeclaration: fn.toString(), objectId,
+    arguments: args.map((value) => (value && value.objectId ? { objectId: value.objectId } : { value })),
+    returnByValue: true, awaitPromise: true,
+  }, frame));
+}

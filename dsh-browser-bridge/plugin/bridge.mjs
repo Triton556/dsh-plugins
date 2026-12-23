@@ -1,93 +1,29 @@
-// DSH Browser Bridge - local client.
+#!/usr/bin/env node
+// Diagnostic client: sends one request to the bridge and prints the answer.
 //
-// Sends one JSON request to the native host over the named pipe and prints the
-// JSON reply. The request comes from argv[2] or stdin, so callers never fight
-// with shell quoting:
+//   node bridge.mjs '{"op":"status"}'
+//   node bridge.mjs '{"op":"ax","tabId":123,"args":{"query":"save"}}'
+//   node bridge.mjs '{"op":"shot","tabId":123}' --out=page.png
 //
-//   node bridge.mjs '{"cmd":"ping"}'
-//   node bridge.mjs '{"cmd":"tabs.list"}'
-//   echo '{"cmd":"ax.snapshot","args":{"tabMatch":"yourvm","limit":80,"bounds":true}}' | node bridge.mjs
-//
-// Optional args: out (write page.shot to this path), raw (compact JSON).
+// DSH_BRIDGE_PIPE=dsh-browser-bridge-dev talks to the dev bridge.
 
-import { connect } from 'node:net';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createBroker } from './broker.mjs';
 
-const PIPE = '\\\\.\\pipe\\dsh-browser-bridge';
-
-function readStdin() {
-  return new Promise((resolve) => {
-    let data = '';
-    if (process.stdin.isTTY) return resolve('');
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => { data += chunk; });
-    process.stdin.on('end', () => resolve(data));
-  });
-}
-
-const argRequest = process.argv[2] && process.argv[2].trim().startsWith('{') ? process.argv[2] : null;
-const payload = (argRequest || (await readStdin())).trim();
-if (!payload) {
-  console.error('usage: node bridge.mjs \'{"cmd":"ping"}\'   (or JSON on stdin)');
+const argument = process.argv.slice(2).find((item) => !item.startsWith('--')) || (process.stdin.isTTY ? '' : readFileSync(0, 'utf8'));
+const out = process.argv.slice(2).find((item) => item.startsWith('--out='))?.slice(6);
+let message;
+try { message = JSON.parse(argument); } catch { /* reported below */ }
+if (!message || typeof message.op !== 'string') {
+  console.error('usage: node bridge.mjs \'{"op":"status"}\' [--out=file]');
   process.exit(2);
 }
-
-let request;
-try { request = JSON.parse(payload); } catch (error) { console.error('invalid JSON request: ' + error.message); process.exit(2); }
-
-if (!request || typeof request !== 'object' || Array.isArray(request) || typeof request.cmd !== 'string' || !request.cmd.trim() ||
-    (request.args != null && (typeof request.args !== 'object' || Array.isArray(request.args)))) {
-  console.error('invalid bridge request: expected an object with cmd and optional object args');
-  process.exit(2);
-}
-request.id = request.id || 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-if (!request.args) request.args = {};
-
-const outPath = request.args.out;
-const wantRaw = request.args.raw;
-delete request.args.out;
-delete request.args.raw;
-
-const reply = await new Promise((resolve, reject) => {
-  const socket = connect(PIPE);
-  let buffer = '';
-  const timer = setTimeout(() => {
-    socket.destroy();
-    reject(new Error('bridge timeout (60s): is the DSH Browser Bridge extension loaded and its native host registered?'));
-  }, 60000);
-  socket.setEncoding('utf8');
-  socket.on('connect', () => { socket.write(JSON.stringify(request) + '\n'); });
-  socket.on('data', (chunk) => {
-    buffer += chunk;
-    const newline = buffer.indexOf('\n');
-    if (newline >= 0) {
-      clearTimeout(timer);
-      socket.end();
-      resolve(buffer.slice(0, newline));
-    }
-  });
-  socket.on('error', (error) => { clearTimeout(timer); reject(new Error('bridge pipe error: ' + error.message)); });
-  socket.on('end', () => { clearTimeout(timer); reject(new Error('browser bridge closed before sending a reply')); });
-}).catch((error) => {
-  console.error(error.message);
+const broker = createBroker();
+try {
+  const data = message.op === 'host.info' ? await broker.hostInfo() : await broker.request({ args: {}, ...message }, { deadlineMs: 60000 });
+  if (out && data.data) { writeFileSync(out, Buffer.from(data.data, 'base64')); data.data = `written to ${out}`; }
+  console.log(JSON.stringify({ ok: true, data }, null, 2));
+} catch (error) {
+  console.log(JSON.stringify({ ok: false, error: { code: error.code, message: error.message, next: error.next } }, null, 2));
   process.exitCode = 1;
-  return null;
-});
-if (reply === null) process.exit(1);
-
-let parsed;
-try { parsed = JSON.parse(reply); } catch (error) { console.error('invalid reply from bridge: ' + reply.slice(0, 200)); process.exit(1); }
-
-if (!parsed || typeof parsed !== 'object' || parsed.id !== request.id || typeof parsed.ok !== 'boolean') {
-  console.error('invalid reply from browser bridge: mismatched request ID or missing status');
-  process.exit(1);
-}
-
-if (outPath && parsed.ok && parsed.data && parsed.data.data) {
-  const bytes = Buffer.from(parsed.data.data, 'base64');
-  writeFileSync(outPath, bytes);
-  parsed.data = { tabId: parsed.data.tabId, format: parsed.data.format, saved: outPath, bytes: bytes.length };
-}
-
-process.stdout.write(JSON.stringify(parsed, null, wantRaw ? 0 : 2) + '\n');
-if (!parsed.ok) process.exitCode = 1;
+} finally { broker.close(); }

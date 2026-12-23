@@ -99,18 +99,17 @@ to judge.
 | --- | --- |
 | `artifact-panes` | `node --test test/` (eleven suites, including client, host, csp, picker, survey, annotations, external-root, queue, push) |
 | `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
-| `dsh-browser-bridge` | `powershell -ExecutionPolicy Bypass -File build.ps1`, then `install-host.ps1`, then load `extension/` unpacked at `chrome://extensions`; verify with `check.ps1` and `node bridge.mjs '{"cmd":"ping"}'` |
+| `dsh-browser-bridge` | Read `DESIGN.md` first. `node --test test/unit.test.mjs`; then `node setup.mjs prepare --channel=dev` and `node test/e2e.mjs` (private Chrome). `node setup.mjs check` looks at the installed bridge |
 | `bootstrap` | `powershell -ExecutionPolicy Bypass -File bootstrap/install.ps1 -DryRun` (file-level install only; it builds the bridge host and writes `AGENTS.md` and the profile UI layer, never plugins) |
 
 `dsh-browser-bridge` details:
 
 - The extension id is pinned by the `key` field in `extension/manifest.json`; do not
   regenerate it casually, `allowed_origins` in the host manifest depends on it.
-- After changing extension code, the extension must be reloaded from its card in
-  `chrome://extensions` (a full browser restart also works). Restarting only the
-  service worker does not re-read the files from disk.
-- `reload-extension.ps1` reloads it through UI Automation; it needs the
-  `chrome://extensions` tab to be the active one.
+- A new build of the extension works after **Reload** on its card in
+  `chrome://extensions`, or after `node plugin/bridge.mjs '{"op":"extension.reload"}'`.
+- Develop against the dev channel: it has its own extension id, host and address and
+  leaves the installed bridge alone.
 
 ## Fresh machine (bootstrap)
 
@@ -118,11 +117,11 @@ to judge.
 `bootstrap/INSTALL.md` (agent runbook) and `bootstrap/README.md` (human view).
 
 - The agent may: clone, run `install.ps1` (files only), build the bridge host, run
-  `check.ps1` diagnostics, install the bundles listed in
+  `setup.mjs check`, install the bundles listed in
   `bootstrap/profile/plugins.txt` with `plugin_manager`, and verify with
   `list_bundles` / `dsh --dump-config`.
 - The user must: load `dsh-browser-bridge/extension` unpacked, run
-  `install-host.ps1` (HKCU registration), and restart DSH.
+  `setup.mjs register`, and restart DSH.
 - The profile links the package directories, so the clone is the installation:
   never move or delete it after installing.
 - Credentials, the knowledge-base vault, sessions and the model/provider config are
@@ -130,11 +129,13 @@ to judge.
 
 ## Hard rules for this repository
 
-- **Never start Chrome or Edge with `--remote-debugging-port`** and never open an
+- **Never start Chrome with `--remote-debugging-port`** and never open an
   external DevTools port to a browser the user is working in. That needs a browser
   restart, which drops session cookies and open tabs. Drive an already running
   browser only through `dsh-browser-bridge` (extension + native messaging,
   `chrome.debugger` attached inside the extension at tab scope).
+- Browser tests start their own Chrome with a temporary profile and
+  `--remote-debugging-pipe`, which opens no port; they close only that process.
 - Installing or repairing the browser extension and its native host is the user's
   action. An agent may run diagnostics and ask the user to reinstall; it must not
   edit the Chrome profile, `Secure Preferences`, extension state or the registry on

@@ -5,7 +5,7 @@ description: Save new reusable knowledge to the configured vault INBOX; skip dup
 
 # Save knowledge
 
-Vault: C:/Users/Example/Documents/knowledge-base; in Cloud use its verified file copy. Write saved content in the vault's configured language unless the user asks otherwise; machine keys stay as below.
+Vault: `__MEMORY_ROOT__`; in Cloud use its verified file copy. Write saved content in the vault's configured language unless the user asks otherwise; machine keys stay as below.
 
 ## What to save
 

@@ -16,7 +16,7 @@ import { relative, resolve, join, isAbsolute } from 'node:path'
 import { artifactsScope, logicalArtifact, within } from './tools/artifacts-root.js'
 
 // Diagnostic sinks belong to the profile, not to a source checkout: another
-// machine has no C:/Users/Example path, and a missing log directory must never make
+// machine has no site-specific path, and a missing log directory must never make
 // the plugin fail. With DSH_HOME unset the plugin simply logs nowhere.
 const dshHomePath = (() => {
   const value = process.env.DSH_HOME

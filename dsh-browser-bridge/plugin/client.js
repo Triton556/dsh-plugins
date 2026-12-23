@@ -1,7 +1,6 @@
 // dsh-browser-bridge - web indicator under the composer.
 //
-// Shows whether the browser bridge is reachable and which tab DSH currently
-// holds. It polls the host route /dsh-browser-bridge/status every 10 seconds,
+// Shows whether the browser bridge is reachable and which agent holds which tab. It polls the host route /dsh-browser-bridge/status every 10 seconds,
 // only while the page is visible, and refreshes once when the page becomes
 // visible again. No other work happens in the page.
 
@@ -17,28 +16,24 @@ window.__ModuleLoader__.load({
     const DICTS = {
       en: {
         label: 'Browser',
-        offline: 'extension offline',
-        error: 'bridge error',
+        offline: 'not connected',
+        outdated: 'needs a restart',
+        error: 'error',
         ready: 'ready',
-        controls: 'AI controls',
-        claimed: 'claimed',
-        tooltipOffline: 'DSH Browser Bridge: no native host is listening. Load or enable the extension in chrome://extensions.',
-        tooltipReady: 'DSH Browser Bridge is connected; no tab is held.',
-        tooltipActive: 'DeepSeek Harness is controlling a browser tab (debugger attached).',
-        tooltipClaimed: 'DeepSeek Harness claimed a browser tab; the debugger is idle.',
+        tooltipOffline: 'Chrome is closed, or the DSH Browser Bridge extension is off. Open Chrome and look at chrome://extensions.',
+        tooltipOutdated: 'The extension and the plugin are from different releases. Press Reload on DSH Browser Bridge in chrome://extensions, then restart DeepSeek Harness.',
+        tooltipReady: 'Chrome is connected. No agent holds a tab.',
         untitled: 'untitled tab',
       },
       ru: {
         label: 'Браузер',
-        offline: 'расширение не подключено',
-        error: 'ошибка моста',
+        offline: 'не подключён',
+        outdated: 'нужен перезапуск',
+        error: 'ошибка',
         ready: 'готов',
-        controls: 'ИИ управляет',
-        claimed: 'захвачена',
-        tooltipOffline: 'DSH Browser Bridge: нативный хост не отвечает. Загрузите или включите расширение в chrome://extensions.',
-        tooltipReady: 'DSH Browser Bridge подключён; вкладки не захвачены.',
-        tooltipActive: 'DeepSeek Harness управляет вкладкой браузера (отладчик подключён).',
-        tooltipClaimed: 'DeepSeek Harness захватил вкладку; отладчик сейчас не подключён.',
+        tooltipOffline: 'Chrome закрыт или расширение DSH Browser Bridge выключено. Откройте Chrome и проверьте chrome://extensions.',
+        tooltipOutdated: 'Расширение и плагин из разных версий. Нажмите «Обновить» у DSH Browser Bridge в chrome://extensions, затем перезапустите DeepSeek Harness.',
+        tooltipReady: 'Chrome подключён. Ни один агент не держит вкладку.',
         untitled: 'вкладка без названия',
       },
     };
@@ -82,26 +77,27 @@ window.__ModuleLoader__.load({
       if (!status || status.state === 'unavailable') return null;
       const t = translator.t;
       const tabs = Array.isArray(status.tabs) ? status.tabs : [];
-      const active = tabs.find((tab) => tab.attached);
-      const claimed = tabs.find((tab) => tab.claimed);
+      // One entry per agent: "A1 researcher → «Bridge Lab»".
+      const agents = new Map();
+      for (const tab of tabs) agents.set(tab.agent, [...(agents.get(tab.agent) || []), tab.title || t('untitled')]);
       let color = 'var(--dsw-alias-state-idle-primary)';
       let text;
       let tooltip;
       if (status.state === 'missing') {
         text = t('offline');
         tooltip = t('tooltipOffline');
+      } else if (status.state === 'outdated') {
+        color = 'var(--dsw-alias-state-error-primary)';
+        text = t('outdated');
+        tooltip = t('tooltipOutdated');
       } else if (status.state !== 'connected') {
         color = 'var(--dsw-alias-state-error-primary)';
         text = t('error');
         tooltip = t('error') + (status.error ? ': ' + status.error : '');
-      } else if (active) {
+      } else if (agents.size) {
         color = 'var(--dsw-alias-state-warn-primary)';
-        text = t('controls') + ': ' + (active.title || t('untitled'));
-        tooltip = t('tooltipActive');
-      } else if (claimed) {
-        color = 'var(--dsw-alias-state-success-primary)';
-        text = t('claimed') + ': ' + (claimed.title || t('untitled'));
-        tooltip = t('tooltipClaimed');
+        text = [...agents].map(([agent, titles]) => agent + ' → «' + titles[0] + '»' + (titles.length > 1 ? ' +' + (titles.length - 1) : '')).join(' · ');
+        tooltip = [...agents].map(([agent, titles]) => agent + ': ' + titles.join(', ')).join('\n');
       } else {
         color = 'var(--dsw-alias-state-success-primary)';
         text = t('ready');
@@ -119,7 +115,7 @@ window.__ModuleLoader__.load({
       },
       h('span', { 'aria-hidden': true, style: { width: 7, height: 7, borderRadius: '50%', background: color, flex: '0 0 auto' } }),
       h('span', { style: { flex: '0 0 auto' } }, t('label') + ':'),
-      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 320 } }, text));
+      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, maxWidth: 520 } }, text));
     }
 
     return {

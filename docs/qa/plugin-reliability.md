@@ -111,7 +111,7 @@ Record DSH version, commit, DPI, display topology and screenshots before/after.
    origin is negative, including a crop and a resized attachment. Play a short
    capture before using it as evidence; use an independent desktop recording
    for overlay timing if window-only recordings omit that layer.
-3. Chrome/Edge in a clean profile where the owner has installed the native host
+3. Chrome in a clean profile where the owner has installed the native host
    and extension: wait, snapshot, fill/clear, click, navigate, verify a stale
    index is rejected. Check detach after an input never repeats it.
 4. In DSH Desktop, render a disposable HTML artifact, run annotation and

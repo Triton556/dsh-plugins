@@ -1,10 +1,13 @@
 # Build a favicon-sized badge: the DeepSeek whale cursor on a brand-blue roundel.
 import base64
 import os
+import tempfile
+from pathlib import Path
 from PIL import Image, ImageDraw
 
-OUT = r"C:\Users\Example\AppData\Local\Temp\favicon-badge.b64"
-SPRITE = r"C:\Users\Example\Documents\deepseek-harness\default-workspace\dsh-computer-use\tools\cursor-neon-crisp.png"
+OUT = os.path.join(tempfile.gettempdir(), "favicon-badge.b64")
+SPRITE = str(Path(__file__).resolve().parent / "cursor-neon-crisp.png")
+PREVIEW = os.path.join(tempfile.gettempdir(), "favicon-badge.png")
 
 SIZE = 64
 img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
@@ -16,7 +19,7 @@ w = 40
 whale = whale.resize((w, w), Image.LANCZOS)
 img.alpha_composite(whale, ((SIZE - w) // 2, (SIZE - w) // 2))
 
-img.save(r"C:\Users\Example\AppData\Local\Temp\favicon-badge.png")
-b64 = base64.b64encode(open(r"C:\Users\Example\AppData\Local\Temp\favicon-badge.png", "rb").read()).decode()
+img.save(PREVIEW)
+b64 = base64.b64encode(open(PREVIEW, "rb").read()).decode()
 open(OUT, "w").write(b64)
 print("badge bytes:", len(b64))

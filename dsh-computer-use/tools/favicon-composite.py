@@ -1,13 +1,14 @@
 # Composite: the site's original favicon + the DeepSeek whale cursor on top.
 # Usage: python favicon-composite.py <favicon_path> <out_b64_path>
 import base64
+import os
 import sys
 
 from PIL import Image
 
 FAV = sys.argv[1]
 OUT = sys.argv[2]
-SPRITE = r"C:\Users\Example\Documents\deepseek-harness\default-workspace\dsh-computer-use\tools\cursor-neon-crisp.png"
+SPRITE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cursor-neon-crisp.png")
 
 SIZE = 64
 canvas = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))

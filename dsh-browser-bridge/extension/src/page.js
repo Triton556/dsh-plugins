@@ -1,0 +1,156 @@
+// Reading, waiting, navigation and pictures of a page.
+
+import { BridgeError } from './errors.js';
+import { emulateFocus, send } from './debugger.js';
+import { drawUntil } from './draw.js';
+import { callInFrame, callOnObject, listFrames } from './frames.js';
+import * as inPage from './in-page.js';
+import { sleep } from './util.js';
+
+export const DEFAULT_WAIT_MS = 10000;
+export const MAX_WAIT_MS = 60000;
+const LOAD_MS = 15000;
+const MAX_TEXT = 200000;
+const FULL_PAGE_HEIGHT = 8000;
+
+export async function readPageText(tab, target, { maxChars = 8000, offset = 0 } = {}) {
+  const limit = Math.min(Math.max(Number(maxChars) || 8000, 200), 60000);
+  const from = Math.max(Number(offset) || 0, 0);
+  let whole;
+  if (target) whole = (await callOnObject(tab, target.frame, target.objectId, inPage.readText, MAX_TEXT, 0)).text;
+  else {
+    const { frames } = await listFrames(tab);
+    const parts = [];
+    for (const [i, frame] of frames.entries()) {
+      const { text } = await callInFrame(tab, frame, inPage.readText, MAX_TEXT, 0).catch((error) => {
+        if (i === 0 || error.code === 'DIALOG_OPEN') throw error;
+        return { text: '' };
+      });
+      if (text) parts.push(i === 0 ? text : `[frame ${frame.url.slice(0, 100)}]\n${text}`);
+    }
+    whole = parts.join('\n\n');
+  }
+  const text = whole.slice(from, from + limit);
+  const end = from + text.length;
+  return { text, from, total: whole.length, ...(end < whole.length ? { nextOffset: end } : {}) };
+}
+
+// `want`: { text, selector, url, gone }. Never holds the tab's queue by itself.
+export async function waitFor(tab, want, job, timeoutMs = DEFAULT_WAIT_MS) {
+  if (!want || !(want.text || want.selector || want.url)) throw new BridgeError('INVALID_ARGUMENT', 'nothing to wait for', { next: 'Pass text, selector or url.' });
+  const limit = Math.min(Math.max(Number(timeoutMs) || DEFAULT_WAIT_MS, 100), MAX_WAIT_MS);
+  const started = Date.now();
+  for (;;) {
+    job.check();
+    const met = await conditionMet(tab, want, Math.max(500, Math.min(3000, limit - (Date.now() - started))));
+    if (met !== null && met !== Boolean(want.gone)) return { met: true, elapsedMs: Date.now() - started };
+    if (Date.now() - started >= limit) return { met: false, elapsedMs: Date.now() - started };
+    await sleep(120);
+  }
+}
+
+// null: the page is changing right now, so there is no answer yet.
+async function conditionMet(tab, want, timeoutMs) {
+  try {
+    const { frames } = await listFrames(tab);
+    if (!frames.length) return null;
+    if (want.url && !frames[0].url.includes(want.url)) return false;
+    if (!want.text && !want.selector) return true;
+    for (const frame of frames) {
+      const hit = await Promise.race([callInFrame(tab, frame, inPage.matches, { text: want.text, selector: want.selector }), sleep(timeoutMs).then(() => false)]);
+      if (hit) return true;
+    }
+    return false;
+  } catch (error) {
+    if (['CHROME_ERROR', 'PAGE_SCRIPT_FAILED', 'PAGE_NOT_RESPONDING'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+// Ready to read: the document is parsed. Pictures and late requests may follow.
+export async function waitLoaded(tab, job, timeoutMs = LOAD_MS) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    job.check();
+    const info = await chrome.tabs.get(tab.tabId);
+    if (!info.pendingUrl) {
+      if (info.status === 'complete') return true;
+      const { frameTree } = await send(tab, 'Page.getFrameTree').catch((error) => { if (error.code !== 'CHROME_ERROR') throw error; return { frameTree: null }; });
+      if (frameTree && frameTree.frame.unreachableUrl) return true;
+      if (frameTree && /^https?:/i.test(frameTree.frame.url)) {
+        const state = await send(tab, 'Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }).catch(() => null);
+        if (state && state.result && state.result.value !== 'loading') return true;
+      }
+    }
+    await sleep(100);
+  }
+  return false;
+}
+
+export async function assertReachable(tab) {
+  const { frameTree } = await send(tab, 'Page.getFrameTree');
+  if (frameTree.frame.unreachableUrl) {
+    throw new BridgeError('NAVIGATION_FAILED', `Chrome could not open ${frameTree.frame.unreachableUrl.slice(0, 200)}`, { next: 'Check the address and that the server is running.' });
+  }
+}
+
+export async function navigate(tab, { url, action }, job, sending) {
+  if (url) {
+    sending();
+    const result = await send(tab, 'Page.navigate', { url }, { timeoutMs: 30000 });
+    if (result.errorText) {
+      throw new BridgeError('NAVIGATION_FAILED', `Chrome could not open ${url.slice(0, 200)}: ${result.errorText}`, {
+        next: result.errorText === 'net::ERR_ABORTED' ? 'The address may be a download, or the page cancelled the navigation.' : 'Check the address and that the server is running.', data: { settled: true },
+      });
+    }
+  } else if (action === 'reload') {
+    sending();
+    await send(tab, 'Page.reload');
+  } else {
+    const { currentIndex, entries } = await send(tab, 'Page.getNavigationHistory');
+    const entry = entries[currentIndex + (action === 'back' ? -1 : 1)];
+    if (!entry) throw new BridgeError('NAVIGATION_FAILED', `there is no page to go ${action} to`, { next: 'Pass a url.' });
+    if (!/^https?:/i.test(entry.url)) throw new BridgeError('NAVIGATION_FAILED', `the page ${action} is ${entry.url.slice(0, 80)}, which the bridge does not open`, { next: 'Pass a url.' });
+    sending();
+    await send(tab, 'Page.navigateToHistoryEntry', { entryId: entry.id });
+  }
+  await sleep(100);
+  return { loaded: await waitLoaded(tab, job) };
+}
+
+export async function scroll(tab, target, { to = 'down', pages = 1 } = {}) {
+  const amount = Math.min(Math.max(Number(pages) || 1, 0.1), 50);
+  let result;
+  if (target) result = await callOnObject(tab, target.frame, target.objectId, inPage.scrollPage, to, amount);
+  else {
+    const { frames } = await listFrames(tab);
+    result = await callInFrame(tab, frames[0], inPage.scrollPage, to, amount);
+  }
+  // Give lazy lists one moment to add what comes next.
+  await sleep(250);
+  return result;
+}
+
+export async function screenshot(tab, target, { format = 'png', fullPage = false } = {}, controlled) {
+  if (controlled) await emulateFocus(tab);
+  const params = { format, ...(format === 'jpeg' ? { quality: 80 } : {}) };
+  if (target || fullPage) {
+    const { cssContentSize: size, cssVisualViewport: view } = await send(tab, 'Page.getLayoutMetrics');
+    if (fullPage) params.captureBeyondViewport = true;
+    if (fullPage) params.clip = { x: 0, y: 0, width: Math.ceil(size.width), height: Math.min(Math.ceil(size.height), FULL_PAGE_HEIGHT), scale: 1 };
+    else {
+      if (target.frame.sessionId) throw new BridgeError('UNSUPPORTED_INPUT', 'one element of a frame from another site cannot be captured alone', { next: 'Take the screenshot without ref.' });
+      await send(tab, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backendNodeId }).catch(() => {});
+      const now = (await send(tab, 'Page.getLayoutMetrics')).cssVisualViewport || view;
+      const { quads } = await send(tab, 'DOM.getContentQuads', { backendNodeId: target.backendNodeId });
+      if (!quads.length) throw new BridgeError('TARGET_HIDDEN', `${target.ref} has no visible area`, { next: 'Take the screenshot without ref.' });
+      const xs = quads.flatMap((quad) => [quad[0], quad[2], quad[4], quad[6]]);
+      const ys = quads.flatMap((quad) => [quad[1], quad[3], quad[5], quad[7]]);
+      const x = Math.max(Math.min(...xs) - 4, 0), y = Math.min(...ys) - 4;
+      params.clip = { x: x + now.pageX, y: Math.max(y + now.pageY, 0), width: Math.max(Math.max(...xs) - x + 4, 8), height: Math.min(Math.max(Math.max(...ys) - y + 4, 8), FULL_PAGE_HEIGHT), scale: 1 };
+      params.captureBeyondViewport = y < 0 || y + params.clip.height > now.clientHeight || x + params.clip.width > now.clientWidth;
+    }
+  }
+  const { data } = await drawUntil(tab, send(tab, 'Page.captureScreenshot', params, { timeoutMs: 15000 }));
+  return { data, format, clipped: Boolean(fullPage && params.clip.height === FULL_PAGE_HEIGHT) };
+}

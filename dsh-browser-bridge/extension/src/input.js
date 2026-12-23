@@ -1,0 +1,265 @@
+// Mouse and keyboard. Input is sent only after the target was checked, and
+// `sending()` marks the moment after which a failure can no longer be called
+// "nothing happened".
+
+import { BridgeError } from './errors.js';
+import { emulateFocus, send } from './debugger.js';
+import { drawUntil } from './draw.js';
+import { callInFrame, callOnObject, listFrames } from './frames.js';
+import * as inPage from './in-page.js';
+import { sleep } from './util.js';
+
+const MODIFIERS = { ALT: 1, OPTION: 1, CTRL: 2, CONTROL: 2, META: 4, CMD: 4, COMMAND: 4, WIN: 4, SHIFT: 8 };
+const KEYS = {
+  ENTER: ['Enter', 'Enter', 13, '\r'], RETURN: ['Enter', 'Enter', 13, '\r'], TAB: ['Tab', 'Tab', 9], ESC: ['Escape', 'Escape', 27], ESCAPE: ['Escape', 'Escape', 27],
+  BACKSPACE: ['Backspace', 'Backspace', 8], DELETE: ['Delete', 'Delete', 46], INSERT: ['Insert', 'Insert', 45], SPACE: [' ', 'Space', 32, ' '],
+  UP: ['ArrowUp', 'ArrowUp', 38], DOWN: ['ArrowDown', 'ArrowDown', 40], LEFT: ['ArrowLeft', 'ArrowLeft', 37], RIGHT: ['ArrowRight', 'ArrowRight', 39],
+  ARROWUP: ['ArrowUp', 'ArrowUp', 38], ARROWDOWN: ['ArrowDown', 'ArrowDown', 40], ARROWLEFT: ['ArrowLeft', 'ArrowLeft', 37], ARROWRIGHT: ['ArrowRight', 'ArrowRight', 39],
+  HOME: ['Home', 'Home', 36], END: ['End', 'End', 35], PAGEUP: ['PageUp', 'PageUp', 33], PAGEDOWN: ['PageDown', 'PageDown', 34],
+  PLUS: ['+', 'Equal', 187, '+'], COMMA: [',', 'Comma', 188, ','],
+};
+for (let i = 1; i <= 12; i += 1) KEYS[`F${i}`] = [`F${i}`, `F${i}`, 111 + i];
+// The US layout, for keys pressed together with modifiers.
+const SHIFTED = { 1: '!', 2: '@', 3: '#', 4: '$', 5: '%', 6: '^', 7: '&', 8: '*', 9: '(', 0: ')' };
+const PUNCTUATION = { '-': ['Minus', 189], '=': ['Equal', 187], '[': ['BracketLeft', 219], ']': ['BracketRight', 221], '\\': ['Backslash', 220], ';': ['Semicolon', 186], "'": ['Quote', 222], ',': ['Comma', 188], '.': ['Period', 190], '/': ['Slash', 191], '`': ['Backquote', 192] };
+// macOS applies editing shortcuts in the menu, which CDP input does not reach.
+const MAC_EDITING = { a: 'selectAll', c: 'copy', v: 'paste', x: 'cut', z: 'undo' };
+
+const isMac = /Mac/i.test((globalThis.navigator && (navigator.platform || navigator.userAgent)) || '');
+
+export function parseKeys(input, mac = isMac) {
+  const combos = String(input || '').split(',').map((part) => part.trim()).filter(Boolean);
+  if (!combos.length) throw new BridgeError('UNSUPPORTED_INPUT', 'no key was given', { next: 'Pass for example "ENTER", "MOD+A" or "TAB,TAB,ENTER". A comma or plus key is COMMA or PLUS.' });
+  return combos.map((combo) => {
+    const parts = combo === '+' ? ['PLUS'] : combo.split('+').map((part) => part.trim());
+    const name = parts.pop();
+    let modifiers = 0;
+    for (const part of parts) {
+      const bit = part.toUpperCase() === 'MOD' ? (mac ? 4 : 2) : MODIFIERS[part.toUpperCase()];
+      if (!bit) throw new BridgeError('UNSUPPORTED_INPUT', `unknown modifier ${JSON.stringify(part)} in ${JSON.stringify(combo)}`, { next: 'Modifiers: MOD (Ctrl, or Cmd on a Mac), CTRL, ALT, SHIFT, META.' });
+      modifiers |= bit;
+    }
+    const known = KEYS[name.toUpperCase()];
+    if (known) return key(combo, known, modifiers, mac);
+    if ([...name].length !== 1) throw new BridgeError('UNSUPPORTED_INPUT', `unknown key ${JSON.stringify(name)}`, { next: 'Named keys: ENTER, TAB, ESC, BACKSPACE, DELETE, INSERT, SPACE, UP, DOWN, LEFT, RIGHT, HOME, END, PAGEUP, PAGEDOWN, F1-F12. For text use browser_type.' });
+    return character(combo, name, modifiers, mac);
+  });
+}
+
+function key(combo, [value, code, virtual, text], modifiers, mac) {
+  return { combo, key: value, code, virtual, modifiers, text: modifiers & ~8 ? undefined : text, commands: undefined, mac };
+}
+
+function character(combo, char, modifiers, mac) {
+  const upper = char.toUpperCase();
+  const letter = /^[a-z]$/i.test(char);
+  const digit = /^[0-9]$/.test(char);
+  const [code, virtual] = letter ? [`Key${upper}`, upper.charCodeAt(0)] : digit ? [`Digit${char}`, char.charCodeAt(0)] : PUNCTUATION[char] || ['', 0];
+  const shifted = modifiers & 8 ? (digit ? SHIFTED[char] : upper) : letter && modifiers ? char.toLowerCase() : char;
+  const command = mac && modifiers === 4 ? MAC_EDITING[char.toLowerCase()] : undefined;
+  return { combo, key: shifted, code, virtual, modifiers, text: modifiers & ~8 ? undefined : shifted, commands: command ? [command] : undefined };
+}
+
+async function press(tab, item, sessionId) {
+  const common = { modifiers: item.modifiers, key: item.key, code: item.code, windowsVirtualKeyCode: item.virtual, nativeVirtualKeyCode: item.virtual };
+  await send(tab, 'Input.dispatchKeyEvent', {
+    ...common, type: item.text ? 'keyDown' : 'rawKeyDown',
+    ...(item.text ? { text: item.text, unmodifiedText: item.text } : {}), ...(item.commands ? { commands: item.commands } : {}),
+  }, { sessionId });
+  await send(tab, 'Input.dispatchKeyEvent', { ...common, type: 'keyUp' }, { sessionId });
+}
+
+export async function pressKeys(tab, keys, sending) {
+  const items = parseKeys(keys);
+  await emulateFocus(tab);
+  const sessionId = await focusedSession(tab);
+  sending();
+  for (const item of items) await press(tab, item, sessionId);
+  return items.map((item) => item.combo);
+}
+
+// Keys go to the frame that holds the focus; a cross-site frame has its own
+// session, and the top session does not pass keys on to it.
+async function focusedSession(tab) {
+  if (!tab.children.size) return '';
+  const { frames } = await listFrames(tab);
+  let deepest = '';
+  for (const frame of frames) {
+    if (!frame.sessionId) continue;
+    const state = await callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none');
+    if (state === 'editable' || state === 'other') deepest = frame.sessionId;
+  }
+  return deepest;
+}
+
+// Types like a person: every character is a key press, so suggestions, masks and
+// shortcuts react. Very long text is inserted in one go.
+export async function typeText(tab, text, target, sending) {
+  await emulateFocus(tab);
+  let sessionId;
+  if (target) {
+    await callOnObject(tab, target.frame, target.objectId, inPage.checkTarget);
+    await callOnObject(tab, target.frame, target.objectId, inPage.focusForTyping);
+    await callOnObject(tab, target.frame, target.objectId, inPage.hasFocus);
+    sessionId = target.frame.sessionId;
+  } else {
+    sessionId = await focusedSession(tab);
+    const { frames } = await listFrames(tab);
+    const states = await Promise.all(frames.filter((frame) => frame.sessionId === sessionId).map((frame) => callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none')));
+    if (!states.includes('editable')) throw new BridgeError('NOT_FOCUSED', 'no text field has the focus, so the text would be lost', { next: 'Pass the ref of the field.' });
+  }
+  sending();
+  if (text.length > 800) { await send(tab, 'Input.insertText', { text }, { sessionId }); return; }
+  for (const char of text.replace(/\r\n?/g, '\n')) {
+    await press(tab, char === '\n' ? key('ENTER', KEYS.ENTER, 0) : char === '\t' ? key('TAB', KEYS.TAB, 0) : character(char, char, 0), sessionId);
+  }
+}
+
+export async function insertText(tab, text, sessionId) {
+  await send(tab, 'Input.insertText', { text }, { sessionId });
+}
+
+export async function pressOne(tab, name, sessionId) {
+  await press(tab, key(name, KEYS[name], 0), sessionId);
+}
+
+// --- mouse ---------------------------------------------------------------
+
+export async function clickTarget(tab, target, { button = 'left', count = 1, modifiers = '' } = {}, sending) {
+  const mask = String(modifiers).split('+').filter(Boolean).reduce((bits, name) => {
+    const bit = name.trim().toUpperCase() === 'MOD' ? (isMac ? 4 : 2) : MODIFIERS[name.trim().toUpperCase()];
+    if (!bit) throw new BridgeError('UNSUPPORTED_INPUT', `unknown modifier ${JSON.stringify(name)}`, { next: 'Modifiers: MOD, CTRL, ALT, SHIFT, META.' });
+    return bits | bit;
+  }, 0);
+  await emulateFocus(tab);
+  await callOnObject(tab, target.frame, target.objectId, inPage.checkTarget);
+  const { x, y } = await pointOn(tab, target);
+  const { sessionId } = target.frame;
+  sending();
+  // Chrome confirms a move only with the next frame. The press that follows makes
+  // it deliver the move first, so there is no need to wait here.
+  const moved = send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mask }, { sessionId });
+  moved.catch(() => {});
+  for (let n = 1; n <= count; n += 1) {
+    const press = { x, y, button, modifiers: mask, clickCount: n };
+    await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mousePressed', buttons: { left: 1, right: 2, middle: 4 }[button] }, { sessionId });
+    await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mouseReleased', buttons: 0 }, { sessionId });
+  }
+  await moved;
+}
+
+export async function hoverTarget(tab, target, sending) {
+  await emulateFocus(tab);
+  const { x, y } = await pointOn(tab, target);
+  sending();
+  await drawUntil(tab, send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: 0 }, target.frame));
+}
+
+// A point inside the element where a click really lands on it.
+export async function pointOn(tab, target) {
+  await send(tab, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backendNodeId }, target.frame).catch((error) => {
+    if (error.code !== 'CHROME_ERROR') throw error;
+  });
+  let result = await tryPoints(tab, target);
+  if (!result.point) {
+    // A sticky header may cover the edge the element was scrolled to.
+    await callOnObject(tab, target.frame, target.objectId, inPage.centerTarget);
+    result = await tryPoints(tab, target);
+  }
+  if (result.point) return result.point;
+  if (!result.seen) {
+    throw new BridgeError('TARGET_HIDDEN', `${target.ref} (${target.role} ${JSON.stringify(target.name)}) has no visible area`, { next: 'It may sit in a closed menu or panel. Open that first, then read the tab again.' });
+  }
+  throw new BridgeError('TARGET_COVERED', `${target.ref} (${target.role} ${JSON.stringify(target.name)}) is covered by ${result.cover}`, { next: 'Close or scroll away what covers it, then try again.' });
+}
+
+async function tryPoints(tab, target) {
+  const quads = await stableQuads(tab, target);
+  const { cssLayoutViewport: view, cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, target.frame);
+  let cover = 'another element';
+  let seen = false;
+  for (const quad of quads) {
+    const xs = [quad[0], quad[2], quad[4], quad[6]];
+    const ys = [quad[1], quad[3], quad[5], quad[7]];
+    const left = Math.max(Math.min(...xs), 0), right = Math.min(Math.max(...xs), view.clientWidth);
+    const top = Math.max(Math.min(...ys), 0), bottom = Math.min(Math.max(...ys), view.clientHeight);
+    if (right - left < 1 || bottom - top < 1) continue;
+    seen = true;
+    const point = { x: Math.floor((left + right) / 2), y: Math.floor((top + bottom) / 2) };
+    // Hit testing counts from the top of the document, input from the viewport.
+    const hit = await hitAt(tab, target, point.x + visual.pageX, point.y + visual.pageY);
+    if (hit.ok) {
+      const above = await coveredFrame(tab, target.frame, point);
+      if (!above) return { point, seen };
+      cover = above;
+    } else cover = hit.cover;
+  }
+  return { point: null, seen, cover };
+}
+
+async function stableQuads(tab, target) {
+  let last = '';
+  for (let i = 0; i < 12; i += 1) {
+    let quads = [];
+    try { ({ quads } = await send(tab, 'DOM.getContentQuads', { backendNodeId: target.backendNodeId }, target.frame)); }
+    catch (error) { if (error.code !== 'CHROME_ERROR') throw error; }
+    const now = JSON.stringify(quads);
+    if (now === last) return quads;
+    last = now;
+    await sleep(40);
+  }
+  return JSON.parse(last);
+}
+
+async function hitAt(tab, target, x, y) {
+  let node;
+  try { node = await send(tab, 'DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false }, target.frame); }
+  catch (error) { if (error.code !== 'CHROME_ERROR') throw error; return { ok: false, cover: 'something outside the page' }; }
+  let ok = false;
+  try {
+    // Both nodes must come from the same JavaScript world to be compared. A node of
+    // another frame cannot be resolved there, and it is not our target either.
+    const executionContextId = tab.worlds.get(`${target.frame.sessionId}:${target.frame.frameId}:${target.frame.loaderId}`);
+    const { object } = await send(tab, 'DOM.resolveNode', { backendNodeId: node.backendNodeId, executionContextId }, target.frame);
+    ok = await callOnObject(tab, target.frame, target.objectId, inPage.reaches, { objectId: object.objectId });
+  } catch (error) { if (error.code !== 'CHROME_ERROR') throw error; }
+  return ok ? { ok: true } : { ok: false, cover: await nameOfNode(tab, target.frame, node.backendNodeId) };
+}
+
+async function nameOfNode(tab, frame, backendNodeId) {
+  try {
+    const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: true }, frame);
+    const named = nodes.find((node) => !node.ignored && node.name && node.name.value && node.role.value !== 'RootWebArea');
+    if (named) return `${named.role.value} ${JSON.stringify(named.name.value.slice(0, 80))}`;
+    const { node } = await send(tab, 'DOM.describeNode', { backendNodeId }, frame);
+    const attributes = node.attributes || [];
+    const of = (name) => { const i = attributes.indexOf(name); return i >= 0 && i % 2 === 0 ? attributes[i + 1] : ''; };
+    return `<${node.nodeName.toLowerCase()}${of('id') ? ` id="${of('id')}"` : ''}${of('class') ? ` class="${of('class').slice(0, 60)}"` : ''}>`;
+  } catch (error) {
+    if (error.code === 'CHROME_ERROR') return 'another element';
+    throw error;
+  }
+}
+
+// For a cross-site frame, checks in every parent that nothing lies over the frame.
+async function coveredFrame(tab, frame, point) {
+  let { sessionId } = frame;
+  let { x, y } = point;
+  while (sessionId) {
+    const child = tab.children.get(sessionId);
+    if (!child) return null;
+    const parent = { sessionId: child.parent };
+    const { backendNodeId } = await send(tab, 'DOM.getFrameOwner', { frameId: child.frameId }, parent);
+    const { quads: [quad] } = await send(tab, 'DOM.getContentQuads', { backendNodeId }, parent);
+    if (!quad) return 'its own frame, which is hidden';
+    x += quad[0];
+    y += quad[1];
+    const { cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, parent);
+    let hit;
+    try { hit = await send(tab, 'DOM.getNodeForLocation', { x: Math.round(x + visual.pageX), y: Math.round(y + visual.pageY) }, parent); }
+    catch (error) { if (error.code !== 'CHROME_ERROR') throw error; return 'the edge of the page'; }
+    if (hit.backendNodeId !== backendNodeId) return nameOfNode(tab, parent, hit.backendNodeId);
+    sessionId = child.parent;
+  }
+  return null;
+}

@@ -153,10 +153,10 @@ never fight the human for the cursor, and ask before acting on destructive UI.
 
 ### Chrome: never restart the browser to control it (hard rule)
 
-- Never start Chrome or Edge with `--remote-debugging-port`, and never open an
+- Never start Chrome with `--remote-debugging-port`, and never open an
   external DevTools port to the user's browser. That requires a browser restart,
-  which drops session cookies and open tabs; it already cost Danil his
-  kvmka/yourvm sessions once.
+  which drops session cookies and open tabs; it already cost the user
+  signed-in sessions once.
 - The only sanctioned path to an already running browser is the
   `dsh-browser-bridge` plugin (MV3 extension + native messaging, `chrome.debugger`
   attached inside the extension at tab scope). If it is unavailable, ask the

@@ -1,9 +1,12 @@
 // Add the computer-use bundle to the desktop profile: dependency link plus the
 // bundle entry, keeping the rest of the profile untouched.
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const profile = 'F:/DeepSeek-Harness/data/profiles/desktop/package.json';
-const target = 'C:/Users/Example/Documents/deepseek-harness/default-workspace/dsh-computer-use';
+const profile = process.env.DSH_PROFILE_PACKAGE
+  || path.join(process.env.DSH_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh'), 'profiles', 'desktop', 'package.json');
+const target = process.env.DSH_PLUGIN_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(profile, 'utf8'));
 
 pkg.dependencies = pkg.dependencies || {};

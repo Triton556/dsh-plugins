@@ -6,10 +6,12 @@
 //   DSH_REAL_TOOLS=<path to extracted dsh-tools lib/index.js> node tools/real-schema.mjs
 import { registerHooks } from 'node:module';
 import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const realPath = process.env.DSH_REAL_TOOLS
-  || 'C:/Users/Example/AppData/Local/Temp/dsh-real-tools/dsh/node_modules/@deepseek-ai/dsh-tools/lib/index.js';
+  || join(tmpdir(), 'dsh-real-tools', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib', 'index.js');
 
 if (!existsSync(realPath)) {
   console.log(`SKIP: real dsh-tools not found at ${realPath}`);

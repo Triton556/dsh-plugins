@@ -1,0 +1,304 @@
+// The page as a short outline with references the agent can act on.
+//
+// A reference such as s3e14 belongs to snapshot 3 of this tab for this agent. It
+// stays valid while the document, the element, its role and its name are the
+// same, so a whole form can be filled from one snapshot.
+
+import { BridgeError } from './errors.js';
+import { send } from './debugger.js';
+import { listFrames, objectOf } from './frames.js';
+import { clip } from './util.js';
+
+const KEEP = 4;            // snapshots remembered per agent and tab
+const DEFAULT_LIMIT = 250;
+const MAX_LIMIT = 1500;
+const OPTIONS_SHOWN = 12;
+
+const ACTIONABLE = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'Date', 'DateTime', 'InputTime', 'ColorWell', 'PopUpButton', 'DisclosureTriangle']);
+const LANDMARK = new Set(['heading', 'dialog', 'alertdialog', 'alert', 'status', 'Iframe', 'IframePresentational']);
+const SPOKEN = new Set(['alert', 'status']);
+const NOISE = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 'ListMarker', 'GenericContainer', 'Ignored', 'LayoutTable', 'LayoutTableRow', 'LayoutTableCell']);
+const ROLE_NAMES = { Date: 'date', DateTime: 'datetime', InputTime: 'time', ColorWell: 'color', PopUpButton: 'combobox', DisclosureTriangle: 'summary', Iframe: 'frame', IframePresentational: 'frame', StaticText: 'text', RootWebArea: 'page', image: 'img' };
+const STATES = ['disabled', 'checked', 'pressed', 'expanded', 'selected', 'required', 'readonly', 'focused', 'invalid', 'modal'];
+
+const store = new Map(); // `${owner}|${tabId}` -> [{ n, mode, entries, url }]
+let counter = 0;
+
+const roleOf = (node) => (node.role && node.role.value) || '';
+const nameOf = (node) => clip(node.name && node.name.value, 200);
+
+export function forgetSnapshots(tabId, ownerId) {
+  for (const key of [...store.keys()]) {
+    const [owner, tab] = key.split('|');
+    if ((tabId === undefined || tab === String(tabId)) && (ownerId === undefined || owner === ownerId)) store.delete(key);
+  }
+}
+
+export async function takeSnapshot(tab, owner, { mode = 'interactive', limit, cursor, query, ref } = {}) {
+  const key = `${owner.id}|${tab.tabId}`;
+  const size = Math.min(Math.max(Number(limit) || DEFAULT_LIMIT, 1), MAX_LIMIT);
+  if (cursor) return nextPage(key, cursor, size);
+  const root = ref ? await resolveRef(tab, owner, ref) : null;
+  const { frames, skipped } = await listFrames(tab);
+  const inside = root ? frames.filter((frame) => frame.frameId === root.frame.frameId) : frames.filter((frame) => !frame.parent);
+  const entries = [];
+  for (const frame of inside) await readFrame(tab, frame, { frames, mode, entries, depth: 0, from: root && root.backendNodeId, skipped });
+
+  const found = query ? search(entries, query) : entries;
+  const snapshot = { n: ++counter, entries: found, url: frames[0].url };
+  found.forEach((entry, i) => { entry.ref = `s${snapshot.n}e${i + 1}`; });
+  const kept = store.get(key) || [];
+  kept.push(snapshot);
+  store.set(key, kept.slice(-KEEP));
+  return { ...page(snapshot, 0, size), ...(skipped.length ? { unreadFrames: skipped } : {}) };
+}
+
+function nextPage(key, cursor, size) {
+  const [, n, from] = /^s(\d+):(\d+)$/.exec(String(cursor)) || [];
+  const snapshot = (store.get(key) || []).find((item) => item.n === Number(n));
+  if (!snapshot) throw new BridgeError('STALE_REF', `the snapshot behind cursor ${cursor} is no longer kept`, { next: 'Read the tab again with browser_ax without a cursor.' });
+  return page(snapshot, Number(from), size);
+}
+
+function page(snapshot, from, size) {
+  const part = snapshot.entries.slice(from, from + size);
+  const end = from + part.length;
+  return {
+    snapshot: `s${snapshot.n}`, lines: part.map(line), from, returned: part.length, total: snapshot.entries.length,
+    ...(end < snapshot.entries.length ? { nextCursor: `s${snapshot.n}:${end}` } : {}),
+  };
+}
+
+function search(entries, query) {
+  const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+  return entries.filter((entry) => {
+    const text = `${entry.role} ${entry.name} ${entry.value ?? ''}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  }).map((entry) => ({ ...entry, depth: 0 }));
+}
+
+export function line(entry) {
+  const parts = [entry.ref, entry.role];
+  if (entry.name) parts.push(JSON.stringify(entry.name));
+  if (entry.value !== undefined && entry.value !== null && entry.value !== '') parts.push(`value=${JSON.stringify(clip(entry.value, 120))}`);
+  for (const [state, value] of Object.entries(entry.states || {})) parts.push(value === true ? state : `${state}=${value}`);
+  if (entry.options) parts.push(`options=[${entry.options.join(' | ')}]`);
+  if (entry.href) parts.push(`→ ${entry.href}`);
+  return '  '.repeat(Math.min(entry.depth, 8)) + parts.join(' ');
+}
+
+async function readFrame(tab, frame, context) {
+  const { mode, entries, depth, from, frames } = context;
+  const { nodes } = await send(tab, 'Accessibility.getFullAXTree', { frameId: frame.frameId }, { sessionId: frame.sessionId, timeoutMs: 20000 });
+  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+  const children = await childFrames(tab, frame, frames);
+  const clickable = mode === 'full' ? null : await clickableElements(tab, frame);
+  const start = entries.length;
+
+  const visit = async (node, level, spoken) => {
+    const role = roleOf(node);
+    const kept = !node.ignored && keep(node, role, mode, spoken);
+    if (kept) {
+      const entry = describe(node, role, frame, level, mode);
+      if (role === 'combobox' || role === 'PopUpButton') entry.options = optionNames(node, byId);
+      if (SPOKEN.has(role) && !entry.name) entry.name = clip(textBelow(node, byId), 200);
+      entries.push(entry);
+      if (entry.options) { if (!entry.options.length) delete entry.options; else return; }
+    }
+    const child = children.get(node.backendDOMNodeId);
+    if (child) await readFrame(tab, child, { ...context, depth: level + 1, from: null });
+    const below = kept && role !== 'RootWebArea' ? level + 1 : level;
+    for (const id of node.childIds || []) if (byId.has(id)) await visit(byId.get(id), below, kept && namesItsText(role) ? true : spoken);
+  };
+
+  const top = from ? nodes.find((node) => node.backendDOMNodeId === from) : nodes.find((node) => !node.parentId) || nodes[0];
+  if (top) await visit(top, depth, false);
+  if (clickable && !from) mergeClickable(entries, start, clickable, frame, mode);
+}
+
+// The name of these roles already contains the text inside them.
+const namesItsText = (role) => ['button', 'link', 'heading', 'tab', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'alert', 'status', 'treeitem'].includes(role);
+
+function keep(node, role, mode, spoken) {
+  if (role === 'RootWebArea' || NOISE.has(role)) return mode !== 'full' ? false : role === 'generic' && Boolean(nameOf(node));
+  if (mode === 'full') return true;
+  if (ACTIONABLE.has(role) || LANDMARK.has(role)) return true;
+  if (role === 'StaticText') return mode === 'content' && !spoken && Boolean(nameOf(node));
+  if (mode === 'content' && ['image', 'img', 'row', 'table', 'list', 'listitem', 'figure', 'code', 'blockquote'].includes(role)) return role === 'row' || role === 'table' || (/^im/.test(role) && Boolean(nameOf(node)));
+  return property(node, 'focusable') === true && Boolean(nameOf(node));
+}
+
+function property(node, name) {
+  const found = (node.properties || []).find((item) => item.name === name);
+  return found && found.value ? found.value.value : undefined;
+}
+
+function describe(node, role, frame, depth, mode) {
+  const states = {};
+  for (const state of STATES) {
+    const value = property(node, state);
+    if (value === undefined || value === null) continue;
+    // "Not checked" and "closed" matter; "not disabled" is only noise.
+    if (['checked', 'pressed', 'expanded', 'selected'].includes(state)) states[state] = value === true || value === 'true' ? true : value === 'mixed' ? 'mixed' : false;
+    else if (value === true || value === 'true') states[state] = true;
+  }
+  if (states.selected === false && role !== 'tab') delete states.selected;
+  const level = role === 'heading' ? property(node, 'level') : undefined;
+  if (level) states.level = level;
+  const url = mode !== 'interactive' && role === 'link' ? property(node, 'url') : undefined;
+  return {
+    role: ROLE_NAMES[role] || role, axRole: role, name: nameOf(node), value: node.value ? node.value.value : undefined,
+    states, depth, frame, backendNodeId: node.backendDOMNodeId, ...(url ? { href: clip(url, 120) } : {}),
+  };
+}
+
+function* descendants(node, byId) {
+  for (const id of node.childIds || []) {
+    const child = byId.get(id);
+    if (!child) continue;
+    yield child;
+    yield* descendants(child, byId);
+  }
+}
+
+function optionNames(node, byId) {
+  const names = [];
+  for (const child of descendants(node, byId)) if (roleOf(child) === 'option') names.push(nameOf(child));
+  return names.length > OPTIONS_SHOWN ? [...names.slice(0, OPTIONS_SHOWN), `… ${names.length - OPTIONS_SHOWN} more`] : names;
+}
+
+function textBelow(node, byId) {
+  const words = [];
+  for (const child of descendants(node, byId)) if (roleOf(child) === 'StaticText') words.push(nameOf(child));
+  return words.join(' ');
+}
+
+async function childFrames(tab, frame, frames) {
+  const map = new Map();
+  for (const child of frames) {
+    if (child.parent !== frame.frameId) continue;
+    try {
+      const { backendNodeId } = await send(tab, 'DOM.getFrameOwner', { frameId: child.frameId }, { sessionId: frame.sessionId });
+      map.set(backendNodeId, child);
+    } catch (error) { if (error.code !== 'CHROME_ERROR') throw error; }
+  }
+  return map;
+}
+
+// Many pages build buttons from plain <div>s that assistive technology does not
+// announce. Chrome knows which elements listen for clicks or show a hand cursor.
+async function clickableElements(tab, frame) {
+  let captured;
+  try { captured = await send(tab, 'DOMSnapshot.captureSnapshot', { computedStyles: ['cursor'] }, { sessionId: frame.sessionId, timeoutMs: 8000 }); }
+  catch (error) { if (error.code === 'CHROME_ERROR' || error.code === 'PAGE_NOT_RESPONDING') return null; throw error; }
+  const { strings, documents } = captured;
+  const document = documents.find((item) => strings[item.frameId] === frame.frameId) || null;
+  if (!document) return null;
+  const { nodes, layout } = document;
+  const cursor = new Map(layout.nodeIndex.map((index, i) => [index, strings[layout.styles[i][0]]]));
+  const listens = new Set((nodes.isClickable && nodes.isClickable.index) || []);
+  const parentOf = nodes.parentIndex;
+  const order = new Map(nodes.backendNodeId.map((id, i) => [id, i]));
+  const candidates = [];
+  for (const index of cursor.keys()) {
+    const name = strings[nodes.nodeName[index]];
+    if (nodes.nodeType[index] !== 1 || name === 'HTML' || name === 'BODY') continue;
+    const hand = cursor.get(index) === 'pointer' && cursor.get(parentOf[index]) !== 'pointer';
+    if (hand || listens.has(index)) candidates.push(index);
+  }
+  const textOf = (root) => {
+    const words = [];
+    let length = 0;
+    // Nodes are stored in document order, so the subtree of `root` follows it.
+    for (let i = root + 1; i < parentOf.length && length < 120; i += 1) {
+      if (parentOf[i] < root) break;
+      if (nodes.nodeType[i] === 3 && cursor.has(i)) { const word = strings[nodes.nodeValue[i]] || ''; words.push(word.trim()); length += word.length; }
+    }
+    return clip(words.filter(Boolean).join(' '), 80);
+  };
+  const isLabel = (index) => strings[nodes.nodeName[index]] === 'LABEL';
+  return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, isLabel };
+}
+
+function mergeClickable(entries, start, found, frame, mode) {
+  const { order, parentOf, candidates, backend, textOf, isLabel } = found;
+  const own = entries.slice(start).filter((entry) => entry.frame === frame && order.has(entry.backendNodeId));
+  const actionable = new Set(own.filter((entry) => ACTIONABLE.has(entry.axRole)).map((entry) => order.get(entry.backendNodeId)));
+  const inside = (index, set) => { for (let i = index; i >= 0; i = parentOf[i]) if (set.has(i)) return true; return false; };
+  const holds = new Map();
+  for (const index of actionable) for (let i = parentOf[index]; i >= 0; i = parentOf[i]) holds.set(i, (holds.get(i) || 0) + 1);
+
+  const added = [];
+  const chosen = new Set();
+  for (const index of candidates.sort((a, b) => a - b)) {
+    // Inside a real button, or a wrapper that only collects the clicks of many.
+    if (inside(index, actionable) || (holds.get(index) || 0) > 3 || inside(parentOf[index], chosen)) continue;
+    if (isLabel(index) && holds.has(index)) continue; // its field is listed already
+    const name = textOf(index);
+    if (!name) continue;
+    chosen.add(index);
+    added.push({ index, entry: { role: 'clickable', axRole: 'clickable', name, states: {}, frame, backendNodeId: backend[index] } });
+  }
+  if (!added.length) return;
+
+  const part = entries.splice(start);
+  const out = [];
+  let position = -1;
+  let depth = 0;
+  for (const entry of part) {
+    const index = entry.frame === frame ? order.get(entry.backendNodeId) : undefined;
+    if (index !== undefined) position = index;
+    while (added.length && index !== undefined && added[0].index < position) {
+      const { entry: extra } = added.shift();
+      out.push({ ...extra, depth: entry.depth });
+    }
+    // The text of a clickable element is its name already.
+    if (mode === 'content' && entry.axRole === 'StaticText' && index !== undefined && inside(index, chosen)) continue;
+    depth = entry.depth;
+    out.push(entry);
+  }
+  for (const { entry } of added) out.push({ ...entry, depth });
+  entries.push(...out);
+}
+
+// --- references ----------------------------------------------------------
+
+function find(owner, tabId, ref) {
+  const [, n, e] = /^s(\d+)e(\d+)$/.exec(String(ref || '').trim()) || [];
+  if (!n) throw new BridgeError('INVALID_REF', `${JSON.stringify(ref)} is not a reference`, { next: 'Use a reference such as s3e14 from browser_ax.' });
+  const snapshot = (store.get(`${owner.id}|${tabId}`) || []).find((item) => item.n === Number(n));
+  const entry = snapshot && snapshot.entries[Number(e) - 1];
+  if (!entry) throw new BridgeError('STALE_REF', `${ref} does not belong to a snapshot you took of this tab`, { next: 'Read the tab with browser_ax and use a reference from that answer.' });
+  return entry;
+}
+
+// Checks that the reference still means what the agent saw, and returns the
+// element ready for use. A changed element comes back with a new reference.
+export async function resolveRef(tab, owner, ref) {
+  const entry = find(owner, tab.tabId, ref);
+  if (!entry.backendNodeId) throw new BridgeError('INVALID_REF', `${ref} has no element behind it`, { next: 'Use the element next to it.' });
+  const { frames } = await listFrames(tab);
+  const frame = frames.find((item) => item.frameId === entry.frame.frameId && item.loaderId === entry.frame.loaderId);
+  const gone = () => new BridgeError('STALE_REF', `${ref} (${entry.role} ${JSON.stringify(entry.name)}) is no longer in the page`, { next: 'The page changed. Read it again with browser_ax.' });
+  if (!frame) throw gone();
+  const objectId = await objectOf(tab, frame, entry.backendNodeId);
+  if (!objectId) throw gone();
+  if (entry.axRole !== 'clickable') {
+    const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId: entry.backendNodeId, fetchRelatives: false }, frame);
+    const now = nodes.find((node) => node.backendDOMNodeId === entry.backendNodeId) || nodes[0];
+    const role = now ? roleOf(now) : '';
+    const name = now ? nameOf(now) : '';
+    const spoken = SPOKEN.has(entry.axRole);
+    if (role !== entry.axRole || (!spoken && name !== entry.name)) {
+      const fresh = { ...describe(now || {}, role, frame, 0, 'interactive') };
+      const kept = store.get(`${owner.id}|${tab.tabId}`);
+      const snapshot = { n: ++counter, entries: [fresh], url: frame.url };
+      fresh.ref = `s${snapshot.n}e1`;
+      kept.push(snapshot);
+      throw new BridgeError('STALE_REF', `${ref} changed: it was ${entry.role} ${JSON.stringify(entry.name)}, now it is ${line(fresh)}`, {
+        next: `If this is still the element you want, use ${fresh.ref}; otherwise read the tab again.`,
+      });
+    }
+  }
+  return { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
+}

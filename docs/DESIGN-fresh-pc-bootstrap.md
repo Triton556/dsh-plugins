@@ -41,8 +41,8 @@ Other verified facts that shape the plan:
   `cordis.patch.yml` made the bundle fail to load (`rows: []`). Fixed in the working
   tree, not committed yet.
 - `artifact-panes/index.js` carries this machine's paths: `bootLog` and
-  `dividerDiagLog` point into `C:/Users/Example/…`, and the closed-workspace index
-  falls back to `F:/DeepSeek-Harness/data` when `DSH_HOME` is unset.
+  `dividerDiagLog` point into a user-specific home directory, and the
+  closed-workspace index falls back to `<DSH_HOME>` when `DSH_HOME` is unset.
 - Build prerequisites for the bridge: .NET Framework 4 `csc.exe` at the fixed path,
   Node 20+ for `genkey.cjs` (only when the manifest is absent — it is committed, so
   the extension id stays stable).
@@ -78,8 +78,8 @@ that runs pnpm itself — a second, unaudited path into the profile, and the too
 already reports whether the change became live.
 
 **B3. `AGENTS.md` is shipped as a template, not a raw copy.** Its two machine
-paths (`C:/Users/Example/Documents/knowledge-base`, and the
-`F:/DeepSeek-Harness/data/.dsh/harness-policy.json` line) are replaced by
+  paths (the owner's knowledge-base vault, and the
+  `<DSH_HOME>/.dsh/harness-policy.json` line) are replaced by
 `__MEMORY_ROOT__` and `__DSH_HOME__`; `install.ps1` substitutes
 `$env:USERPROFILE\Documents\knowledge-base` and `$env:DSH_HOME` unless
 `-MemoryRoot` says otherwise. The target file is backed up as
@@ -116,7 +116,7 @@ must not write that registry key on its own initiative.
 
 **B8. Portability fixes in `artifact-panes`.** Replace the two hard-coded log paths
 with `$env:DSH_HOME\artifact-panes-logs\…` (or `%TEMP%` when unset) and drop the
-`'F:/DeepSeek-Harness/data'` fallback in favour of "no index" when `DSH_HOME` is
+  hard-coded home fallback in favour of "no index" when `DSH_HOME` is
 unset. Same commit as the bootstrap, because the bootstrap is what makes the
 package run on another machine.
 
@@ -171,7 +171,7 @@ moving or deleting the clone breaks the plugins.
 - Root `AGENTS.md` / `README.md` — layout entry, fresh-machine section, setup row.
 - `artifact-panes/index.js` — diagnostic logs now live under
   `$DSH_HOME/.dsh/artifact-panes` (no log at all without `DSH_HOME`), and the closed
-  workspace index no longer falls back to a hard-coded `F:/DeepSeek-Harness/data`.
+  workspace index no longer falls back to a hard-coded home path.
 - `dsh-browser-bridge/plugin/{package.json,cordis.patch.yml}` — UTF-8 BOM removed;
   the bundle loads again.
 

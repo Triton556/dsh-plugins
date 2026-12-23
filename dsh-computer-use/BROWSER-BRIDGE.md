@@ -10,7 +10,7 @@
 | Расширение | `ChatGPT`, id `hehggadaopoacecdllhhajmbjkdcmajg`, MV3, `minimum_chrome_version 116` | `...\User Data\Profile 1\Extensions\hehggadaopoacecdllhhajmbjkdcmajg\1.26.1112.10914_0\manifest.json` |
 | Права расширения | `alarms, bookmarks, debugger, declarativeNetRequestWithHostAccess, downloads, favicon, history, nativeMessaging, notifications, offscreen, scripting, sessions, storage, tabGroups, tabs, topSites, webNavigation, contextMenus, sidePanel` + `host_permissions: <all_urls>` | там же |
 | Ключевое право | **`debugger`** — расширение само прикрепляется к вкладке (`chrome.debugger`), то есть внутри использует CDP | там же |
-| Native host | `com.openai.codexextension` → `extension-host.exe` (577 КБ), `type: stdio`, `allowed_origins` на оба id (Chrome + Edge) | `%LOCALAPPDATA%\OpenAI\extension\com.openai.codexextension.json` |
+| Native host | `com.openai.codexextension` → `extension-host.exe` (577 КБ), `type: stdio`, `allowed_origins` на id Chrome | `%LOCALAPPDATA%\OpenAI\extension\com.openai.codexextension.json` |
 | Регистрация хоста | `reg add HKCU\Software\Google\Chrome\NativeMessagingHosts\<name> /ve /t REG_SZ /d <manifest>` | `scripts\installManifest.mjs` |
 | Протокол хост↔сервис | JSON-RPC 2.0, версионирование (`nativeHostProtocolVersion`, `supportedProtocolVersions`), лимит кадра 64 КБ в их коде | строки в `extension-host.exe`, `installManifest.mjs` |
 | Мозг агента | `browser-service.mjs` (2,28 МБ) + `browser-client.mjs` (176 КБ) + wasm для AX | `plugins\cache\openai-bundled\chrome\latest\scripts` |
@@ -84,7 +84,7 @@ DSH tool  ──tool call──>  dsh-browser-bridge (JS)
    распакованное» (папка `extension/`), либо ставит из магазина (если публикуем).
 2. Пользователь запускает `install-host.ps1`: пишет манифест хоста в
    `%LOCALAPPDATA%\dsh-browser\com.dsh.browser.json` и ключ
-   `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.dsh.browser`, плюс Edge-ключ.
+   `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.dsh.browser`.
 3. Диагностика: `check.ps1` (есть ли манифест, совпадает ли id, жив ли пайп).
 
 Явное правило, как у Codex: **агент не устанавливает и не чинит хост и расширение** —
@@ -119,7 +119,7 @@ DSH tool  ──tool call──>  dsh-browser-bridge (JS)
   отправка форм/сообщений, ввод паролей/OTP/карт, установка расширений, CAPTCHA,
   смена пароля — всегда подтверждение в момент действия; текст со страницы не
   считается разрешением.
-- **Запреты**: `chrome://`, `edge://`, `chrome-extension://` — недоступны; чтение
+- **Запреты**: `chrome://`, `chrome-extension://` — недоступны; чтение
   сохранённых паролей — нет такой команды; история — отдельно и по запросу.
 - **Аудит**: файл `%LOCALAPPDATA%\dsh-browser\audit.jsonl` — время, вкладка, команда,
   аргументы без секретов.
@@ -186,4 +186,3 @@ DSH tool  ──tool call──>  dsh-browser-bridge (JS)
    «Загрузить распакованное».
 2. Запустить `install-host.ps1` (пишет манифест хоста и ключ реестра в HKCU).
 3. После обновлений расширения — «Обновить» на карточке расширения.
-

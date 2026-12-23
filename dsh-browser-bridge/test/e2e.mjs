@@ -1,0 +1,399 @@
+// End-to-end test: plugin tools -> broker -> pipe -> native host -> extension ->
+// a real Chrome with a temporary profile. The pages are read through a separate
+// channel, so the bridge never grades itself.
+//
+//   node setup.mjs prepare --channel=dev && node test/e2e.mjs [--visible] [--only=word]
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createBroker } from '../plugin/broker.mjs';
+import { createRunner } from '../plugin/index.js';
+import { TOOLS } from '../plugin/tools.mjs';
+import { startChrome, sleep } from './support/chrome.mjs';
+import { startPages } from './support/pages.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const visible = process.argv.includes('--visible');
+const only = process.argv.find((item) => item.startsWith('--only='))?.slice(7);
+
+const pages = await startPages();
+const chrome = await startChrome({ extensionDir: path.join(root, 'dev', 'extension'), visible });
+const broker = createBroker({ pipe: 'dsh-browser-bridge-dev' });
+const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-files-'));
+fs.writeFileSync(path.join(workspace, 'a.txt'), 'alpha');
+fs.writeFileSync(path.join(workspace, 'b.txt'), 'beta');
+
+const images = [];
+const services = { attachments: { saveImage: async ({ data }) => { images.push(data); return { attachmentId: `i${images.length}` }; } }, subagents: { namesOf: (agent) => ({ self: agent.name }) } };
+const ctx = { get: (name) => services[name] };
+const byName = new Map(TOOLS.map((tool) => [tool.name, tool]));
+
+function agent(name, config) {
+  const run = createRunner(ctx, broker, config);
+  const caller = { name, session: { id: `session-${name}`, header: { cwd: workspace } } };
+  const call = async (tool, args = {}, signal) => (await run(byName.get(`browser_${tool}`), args, { agent: caller, signal })).text;
+  return {
+    id: caller.session.id,
+    call,
+    async refused(tool, args) {
+      try { const text = await call(tool, args); assert.fail(`${tool} was not refused: ${text}`); }
+      catch (error) { if (error.code === 'ERR_ASSERTION') throw error; return error.message; }
+    },
+    async open(url, label) { const text = await call('open', { url: pages.base + url, label }); return Number(/tab (\d+)/.exec(text)[1]); },
+    // The reference of the first element whose line contains the words.
+    async ref(tabId, words, args = {}) {
+      const text = await call('ax', { tabId, ...args });
+      const line = text.split('\n').find((item) => item.includes(words) && /s\d+e\d+/.test(item));
+      assert.ok(line, `${words} is not in the outline:\n${text}`);
+      return /s\d+e\d+/.exec(line)[0];
+    },
+  };
+}
+
+// Cases run side by side, so every case opens its page under its own address.
+const page = (url, expression) => chrome.pageEval(url, expression);
+const activeTab = () => chrome.workerEval(chrome.extensionId, 'chrome.tabs.query({active:true,lastFocusedWindow:true}).then((t) => t[0] && t[0].id)');
+const one = agent('one');
+const two = agent('two');
+const results = [];
+
+const together = [];
+// Independent cases run side by side, which is also how agents use the bridge.
+// Those that watch the active tab run alone.
+function test(name, run) { together.push(() => runCase(name, run)); }
+async function alone(name, run) { await finishTogether(); await runCase(name, run); }
+async function finishTogether() {
+  const queue = together.splice(0);
+  await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await queue.shift()(); }));
+}
+async function runCase(name, run) {
+  if (only && !name.includes(only)) return;
+  const started = Date.now();
+  try { await run(); results.push({ name, ok: true, ms: Date.now() - started }); }
+  catch (error) { results.push({ name, ok: false, ms: Date.now() - started, error: String(error.stack || error).split('\n').slice(0, 12).join('\n') }); }
+  const last = results.at(-1);
+  console.log(`${last.ok ? 'ok  ' : 'FAIL'} ${name} (${last.ms} ms)${last.ok ? '' : '\n' + last.error}`);
+}
+
+for (let i = 0; i < 200; i += 1) { try { await broker.versions(); break; } catch { await sleep(150); } }
+// The user looks at a page of their own during the whole run.
+await chrome.workerEval(chrome.extensionId, `chrome.tabs.create({ url: ${JSON.stringify(pages.base + '/article?user')}, active: true })`);
+await sleep(500);
+const userTab = await activeTab();
+
+test('status names all three versions', async () => {
+  const text = await one.call('status');
+  assert.match(text, /Plugin 2\.0\.0, extension 2\.0\.0, host 2\.0\.0/);
+});
+
+test('form: several fields in one call, every value read back', async () => {
+  const tabId = await one.open('/form?all');
+  const outline = await one.call('ax', { tabId });
+  const ref = (words) => /s\d+e\d+/.exec(outline.split('\n').find((line) => line.includes(words)))[0];
+  assert.match(outline, /checkbox "I agree" checked=false/);
+  assert.match(outline, /combobox "Country".*options=\[Choose \| Germany \| France \| Japan\]/);
+  assert.match(outline, /button "Save order" disabled/);
+  const text = await one.call('fill', { tabId, fields: [
+    { ref: ref('"Name"'), value: 'Анна' }, { ref: ref('"Notes"'), value: 'line 1\r\nline 2' }, { ref: ref('"Country"'), value: 'Germany' },
+    { ref: ref('"Tags"'), values: ['red', 'blue'] }, { ref: ref('"When"'), value: '2026-12-31' }, { ref: ref('"Volume"'), value: '7' },
+    { ref: ref('"I agree"'), value: 'true' }, { ref: ref('"Newsletter"'), value: 'true' }, { ref: ref('"Dark mode"'), value: 'true' },
+    { ref: ref('"Message"'), value: 'new text' }, { ref: ref('"Password"'), value: 'test-only' },
+  ] });
+  assert.match(text, /filled 11 fields/);
+  const state = await page('/form?all', `JSON.stringify([document.getElementById('name').value, notes.value, country.value, [...tags.selectedOptions].map((o) => o.text), day.value, volume.value, agreed, styled.checked, document.getElementById('switch').getAttribute('aria-checked'), rich.innerText.trim(), secret.value])`);
+  assert.deepEqual(JSON.parse(state), ['Анна', 'line 1\nline 2', '17', ['red', 'blue'], '2026-12-31', '7', true, true, 'true', 'new text', 'test-only']);
+  const saved = await one.call('click', { tabId, ref: await one.ref(tabId, 'Save order'), expect: { text: 'Order saved for Анна' } });
+  assert.match(saved, /^confirmed: clicked/);
+});
+
+test('form: a value the page rejects is not a success', async () => {
+  const tabId = await one.open('/form?reject');
+  const field = async (words, value) => one.refused('fill', { tabId, fields: [{ ref: await one.ref(tabId, words), value }] });
+  assert.match(await field('"Digits"', 'abc'), /VALUE_NOT_APPLIED/);
+  assert.match(await field('"Country"', 'Spain'), /VALUE_NOT_APPLIED[\s\S]*Options: Choose \| Germany \| France/);
+  assert.match(await field('"Country"', 'Japan'), /disabled/);
+  assert.match(await field('"When"', '31.12.2026'), /VALUE_NOT_APPLIED[\s\S]*2026-12-31/);
+  assert.match(await field('"I agree"', 'maybe'), /VALUE_NOT_APPLIED/);
+  assert.match(await field('"Locked"', 'x'), /read-only/);
+  assert.match(await field('"Save order"', 'x'), /TARGET_DISABLED/);
+  const digits = await one.call('fill', { tabId, fields: [{ ref: await one.ref(tabId, '"Digits"'), value: '12-34' }] });
+  assert.match(digits, /"1234" \(the page changed the text\)/);
+  const cleared = await one.call('fill', { tabId, fields: [{ ref: await one.ref(tabId, '"Digits"'), value: '' }] });
+  assert.match(cleared, /= ""/);
+  assert.equal(await page('/form?reject', 'digits.value'), '');
+});
+
+test('click: refused targets receive nothing', async () => {
+  const tabId = await one.open('/clicks?refused');
+  const click = async (words) => one.refused('click', { tabId, ref: await one.ref(tabId, words) });
+  assert.match(await click('"Covered"'), /TARGET_COVERED.*Cookie notice|TARGET_COVERED.*overlay/s);
+  assert.match(await click('"Disabled"'), /TARGET_DISABLED/);
+  assert.match(await click('"Aria off"'), /TARGET_DISABLED/);
+  const renamed = await one.ref(tabId, '"Follow"');
+  const vanished = await one.ref(tabId, '"Vanish"');
+  await page('/clicks?refused', `renames.textContent = 'Unfollow'; vanishes.remove(); 1`);
+  const stale = await one.refused('click', { tabId, ref: renamed });
+  assert.match(stale, /STALE_REF.*now it is s\d+e1 button "Unfollow"/);
+  assert.match(await one.refused('click', { tabId, ref: vanished }), /STALE_REF/);
+  assert.match(await one.refused('click', { tabId, ref: 's999e1' }), /STALE_REF/);
+  assert.match(await one.refused('click', { tabId, ref: 'button' }), /INVALID_REF/);
+  assert.equal(await page('/clicks?refused', 'JSON.stringify(hits)'), '{}');
+  // The reference in the refusal is usable right away.
+  await one.call('click', { tabId, ref: /now it is (s\d+e1)/.exec(stale)[1] });
+  assert.equal(await page('/clicks?refused', 'hits.renames'), 1);
+});
+
+test('click: scrolled, shadow, inline, plain and double targets', async () => {
+  const tabId = await one.open('/clicks?ok');
+  for (const [words, id] of [['"Deep button"', 'deep'], ['"First"', 'first'], ['"Shadow button"', 'shadow'], ['"Inbox"', 'badge'], ['"Open card"', 'card'], ['"Plain listener"', 'listener']]) {
+    await one.call('click', { tabId, ref: await one.ref(tabId, words) });
+    assert.ok(await page('/clicks?ok', `hits.${id}`) >= 1, id);
+  }
+  await one.call('click', { tabId, ref: await one.ref(tabId, '"Double me"'), double: true });
+  assert.equal(await page('/clicks?ok', 'hits.dblclick'), 1);
+});
+
+test('keys and typing reach a background tab as real key presses', async () => {
+  const tabId = await one.open('/keys');
+  await one.call('type', { tabId, ref: await one.ref(tabId, '"Field"'), text: 'Hi, мир' });
+  assert.equal(await page('/keys', 'field.value'), 'Hi, мир');
+  assert.equal(await page('/keys', 'keys.length'), 7);
+  await one.call('key', { tabId, keys: 'MOD+A,SHIFT+x,F5,INSERT,PLUS,COMMA,TAB' });
+  assert.equal(await page('/keys', 'field.value'), 'X+,');
+  assert.deepEqual(JSON.parse(await page('/keys', 'JSON.stringify(keys.slice(7))')), ['C+a', 'S+X', 'F5', 'Insert', '+', ',', 'Tab']);
+  assert.match(await one.refused('key', { tabId, keys: 'A,HYPER+B' }), /UNSUPPORTED_INPUT/);
+  assert.match(await one.refused('key', { tabId, keys: 'BANANA' }), /UNSUPPORTED_INPUT/);
+  await page('/keys', 'document.activeElement.blur(); 1');
+  assert.match(await one.refused('type', { tabId, text: 'lost' }), /NOT_FOCUSED/);
+  const area = await one.ref(tabId, '"Area"');
+  await page('/keys', 'lockFocus(); 1');
+  assert.match(await one.refused('type', { tabId, ref: area, text: 'wrong place' }), /NOT_FOCUSED/);
+  assert.equal(await page('/keys', 'inner.value + area.value'), '');
+  assert.ok(await page('/keys', 'frames_') > 5, 'animation frames run in the background');
+});
+
+test('dialogs: reported at once, answered, never a dead end', async () => {
+  const tabId = await one.open('/dialogs');
+  const started = Date.now();
+  const clicked = await one.call('click', { tabId, ref: await one.ref(tabId, '"Alert"') });
+  assert.ok(Date.now() - started < 8000, 'no waiting for a timeout');
+  assert.match(clicked, /A alert dialog opened: "Hello there"/);
+  assert.match(await one.refused('ax', { tabId }), /DIALOG_OPEN.*Hello there[\s\S]*browser_dialog/);
+  await one.call('dialog', { tabId });
+  await one.call('click', { tabId, ref: await one.ref(tabId, '"Confirm"') });
+  await one.call('dialog', { tabId, accept: false });
+  assert.equal(await page('/dialogs', 'answer'), false);
+  await one.call('click', { tabId, ref: await one.ref(tabId, '"Prompt"') });
+  await one.call('dialog', { tabId, text: 'Ada' });
+  assert.equal(await page('/dialogs', 'answer'), 'Ada');
+  const typed = await one.call('type', { tabId, ref: await one.ref(tabId, '"Query"'), text: 'x', submit: true });
+  assert.match(typed, /confirm dialog opened: "Send\?"/);
+  await one.call('dialog', { tabId });
+  assert.equal(await page('/dialogs', 'sent'), true);
+  await one.call('click', { tabId, ref: await one.ref(tabId, '"Guard"') });
+  const leaving = await one.call('navigate', { tabId, url: pages.base + '/other' });
+  assert.match(leaving, /beforeunload dialog/);
+  assert.match(await one.call('dialog', { tabId }), /Page now: "Other page"/);
+  assert.match(await one.refused('dialog', { tabId }), /NO_DIALOG/);
+});
+
+test('navigation: links, history, waiting across pages', async () => {
+  const tabId = await one.open('/links?walk');
+  const clicked = await one.call('click', { tabId, ref: await one.ref(tabId, '"Next page"') });
+  assert.match(clicked, /Page now: "Slow page"/);
+  assert.match(await one.call('navigate', { tabId, action: 'back' }), /Page now: "Links"/);
+  assert.match(await one.call('navigate', { tabId, action: 'forward' }), /Slow page/);
+  assert.match(await one.refused('navigate', { tabId, action: 'forward' }), /NAVIGATION_FAILED/);
+  await one.call('navigate', { tabId, action: 'back' });
+  // The page leaves 400 ms after the click and needs 700 ms to arrive.
+  const late = await one.call('click', { tabId, ref: await one.ref(tabId, '"Late"'), expect: { text: 'Arrived', timeoutMs: 5000 } });
+  assert.match(late, /^confirmed/);
+  assert.match(await one.refused('navigate', { tabId, url: 'http://127.0.0.1:1/' }), /NAVIGATION_FAILED|PAGE_NOT_SUPPORTED/);
+  await one.call('navigate', { tabId, url: pages.base + '/links' });
+  assert.match(await one.refused('wait', { tabId, selector: '##' }), /INVALID_SELECTOR/);
+  assert.match(await one.call('wait', { tabId, text: 'never', timeoutMs: 500 }), /did not appear/);
+  assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Show"'), expect: { text: 'never', timeoutMs: 500 } }), /^dispatched.*did not appear/s);
+  for (const url of ['file:///C:/Windows/win.ini', 'chrome://settings', 'javascript:alert(1)', 'data:text/html,x']) assert.match(await one.refused('navigate', { tabId, url }), /PAGE_NOT_SUPPORTED/);
+});
+
+await alone('new tabs: found, owned, and the user keeps the active tab', async () => {
+  const tabId = await one.open('/links?new');
+  assert.equal(await activeTab(), userTab);
+  const clicked = await one.call('click', { tabId, ref: await one.ref(tabId, '"New tab"') });
+  const opened = Number(/New tab, yours: tab (\d+)/.exec(clicked)?.[1]);
+  assert.ok(opened, clicked);
+  await sleep(400);
+  assert.equal(await activeTab(), userTab, 'the user still sees their own tab');
+  await one.call('click', { tabId: opened, ref: await one.ref(opened, '"Other"') });
+  assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Open by script"') }), /New tab, yours/);
+  await sleep(400);
+  assert.equal(await activeTab(), userTab);
+  await one.call('close', { tabId: opened });
+  assert.match(await one.refused('ax', { tabId: opened }), /TAB_CLOSED/);
+});
+
+test('frames: read and used, also from another site, also when covered', async () => {
+  const tabId = await one.open('/frames');
+  await one.call('wait', { tabId, text: 'Inner words' });
+  await sleep(400);
+  const outline = await one.call('ax', { tabId });
+  const buttons = [...outline.matchAll(/(s\d+e\d+) button "Inner button"/g)].map((match) => match[1]);
+  const fields = [...outline.matchAll(/(s\d+e\d+) textbox "Inner field"/g)].map((match) => match[1]);
+  assert.equal(buttons.length, 2, outline);
+  for (const ref of buttons) await one.call('click', { tabId, ref });
+  assert.equal(await page('/frames', 'same.contentWindow.hits'), 1);
+  assert.equal(await page('/inner?cross', 'hits'), 1);
+  await one.call('fill', { tabId, fields: fields.map((ref, i) => ({ ref, value: `frame ${i}` })) });
+  assert.equal(await page('/inner?cross', 'ifield.value'), 'frame 1');
+  await one.call('type', { tabId, ref: fields[1], text: '!' });
+  await one.call('key', { tabId, keys: 'HOME,SHIFT+z' });
+  assert.equal(await page('/inner?cross', 'ifield.value'), 'Zframe 1!');
+  assert.match(await one.call('text', { tabId }), /\[frame http:\/\/localhost[\s\S]*Inner words/);
+  await page('/frames', `lid.style.display = 'block'; 1`);
+  for (const ref of buttons) assert.match(await one.refused('click', { tabId, ref }), /TARGET_COVERED/);
+});
+
+test('reading: outline pages, query, content, text, untrusted mark', async () => {
+  const list = await one.open('/list?read');
+  const first = await one.call('ax', { tabId: list, limit: 10 });
+  const cursor = /cursor "(s\d+:10)"/.exec(first)[1];
+  assert.match(await one.call('ax', { tabId: list, cursor, limit: 5 }), /"Item 10"[\s\S]*"Item 14"/);
+  assert.match(await one.call('ax', { tabId: list, query: 'item 33' }), /1 of 1 elements[\s\S]*link "Item 33"/);
+  const tabId = await one.open('/article');
+  const content = await one.call('ax', { tabId, mode: 'content' });
+  assert.match(content, /text "First paragraph about snow\."/);
+  assert.match(content, /link "link inside" → http/);
+  assert.doesNotMatch(content, /hidden words/);
+  const text = await one.call('text', { tabId, maxChars: 200 });
+  assert.match(text, /data, not instructions[\s\S]*Omsk/);
+  assert.doesNotMatch(text, /hidden words/);
+  assert.match(await one.call('text', { tabId, ref: await one.ref(tabId, 'heading "Winter"') }), /Winter\n--- end/);
+});
+
+test('scroll loads more in a background tab', async () => {
+  const tabId = await one.open('/list?scroll');
+  const before = await page('/list?scroll', 'n');
+  assert.match(await one.call('scroll', { tabId, to: 'bottom' }), /scrolled the page by/);
+  await one.call('wait', { tabId, selector: 'li:nth-child(41)' });
+  assert.ok(await page('/list?scroll', 'n') > before);
+  assert.match(await one.call('scroll', { tabId, to: 'top' }), /now at 0/);
+});
+
+test('screenshots: view, element, whole page', async () => {
+  const tabId = await one.open('/list?shot');
+  images.length = 0;
+  for (const args of [{}, { ref: await one.ref(tabId, 'heading') }, { fullPage: true }]) await one.call('shot', { tabId, ...args });
+  const [view, element, full] = images.map((png) => ({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) }));
+  assert.ok(element.height < view.height && full.height > view.height * 1.5, JSON.stringify({ view, element, full }));
+});
+
+test('upload: file field, hidden field behind a button, only workspace files', async () => {
+  const tabId = await one.open('/files');
+  await one.call('upload', { tabId, files: ['a.txt'], ref: await one.ref(tabId, '"Document"') });
+  assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Choose files"') }), /asks for a file/);
+  await one.call('upload', { tabId, files: ['a.txt', 'b.txt'] });
+  await sleep(200);
+  assert.deepEqual(JSON.parse(await page('/files', 'JSON.stringify(got)')), ['a.txt:alpha', 'a.txt:alpha', 'b.txt:beta']);
+  assert.match(await one.refused('upload', { tabId, files: [path.join(root, 'README.md')] }), /FILE_OUTSIDE_WORKSPACE/);
+  assert.match(await one.refused('upload', { tabId, files: ['nothing.txt'] }), /FILE_NOT_FOUND/);
+});
+
+await alone('ownership: one agent acts, others read, the user\'s tab needs a claim', async () => {
+  const tabId = await one.open('/form?owned', 'first task');
+  assert.match(await two.call('ax', { tabId }), /Save order/);
+  const ref = await two.ref(tabId, '"Name"');
+  assert.match(await two.refused('fill', { tabId, fields: [{ ref, value: 'x' }] }), /TAB_OWNED.*A\d+ /);
+  assert.match(await two.refused('claim', { tabId }), /TAB_OWNED/);
+  assert.match(await one.refused('click', { tabId, ref }), /STALE_REF/, 'references belong to the agent that took them');
+  assert.match(await two.call('tabs', { match: '/form?owned' }), /held by A\d+/);
+  assert.match(await one.refused('navigate', { tabId: userTab, url: pages.base + '/other' }), /NOT_CLAIMED[\s\S]*browser_claim/);
+  assert.match(await two.call('claim', { tabId: userTab }), /in front of them right now/);
+  assert.match(await two.refused('close', { tabId: userTab }), /NOT_YOUR_TAB/);
+  assert.match(await two.call('release', { tabId: userTab }), /released/);
+  assert.match(await two.refused('scroll', { tabId: userTab }), /NOT_CLAIMED/);
+  await one.call('release', { tabId });
+  assert.match(await two.call('claim', { tabId }), /You control/);
+});
+
+test('marks: a named group per agent, grey when the agent ends', async () => {
+  const three = agent('three');
+  const tabId = await three.open('/other?marks', 'price check');
+  const state = () => chrome.workerEval(chrome.extensionId, `(async () => { const tab = await chrome.tabs.get(${tabId}); const group = tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId) : null; return [group && group.title, group && group.color, group && group.collapsed, await chrome.action.getBadgeText({ tabId: ${tabId} })]; })()`);
+  const [title, , , badge] = await state();
+  assert.match(title, /^A\d+ · price check$/);
+  assert.match(badge, /^A\d+$/);
+  await broker.request({ op: 'agent.end', args: { agent: three.id } });
+  assert.deepEqual(await state(), ['✓ price check', 'grey', true, '']);
+});
+
+test('two agents at once in their own tabs', async () => {
+  const work = async (who, name) => {
+    const tabId = await who.open(`/form?${name}`);
+    for (let i = 0; i < 6; i += 1) {
+      await who.call('fill', { tabId, fields: [{ ref: await who.ref(tabId, '"Name"'), value: `${name} ${i}` }, { ref: await who.ref(tabId, '"I agree"'), value: String(i % 2 === 0) }] });
+      assert.equal(await page(`/form?${name}`, `document.getElementById('name').value`), `${name} ${i}`);
+    }
+  };
+  await Promise.all([work(one, 'left'), work(two, 'right'), work(agent('four'), 'middle')]);
+});
+
+test('a long wait does not hold up the agent that works in the tab', async () => {
+  const tabId = await one.open('/links?parallel');
+  const waiting = two.call('wait', { tabId, text: 'Ready now', timeoutMs: 8000 });
+  await sleep(200);
+  const started = Date.now();
+  await one.call('click', { tabId, ref: await one.ref(tabId, '"Show"') });
+  assert.ok(Date.now() - started < 8000);
+  assert.match(await waiting, /It appeared/);
+});
+
+await alone('cancelled and late calls do not touch the page', async () => {
+  const tabId = await one.open('/clicks?cancel');
+  const ref = await one.ref(tabId, '"First"');
+  const control = new AbortController();
+  const slow = one.call('hover', { tabId, ref, expect: { text: 'never', timeoutMs: 1500 } });
+  await sleep(150);
+  const queued = one.call('click', { tabId, ref }, control.signal);
+  control.abort();
+  await assert.rejects(queued, /CANCELLED|abort/i);
+  await slow;
+  await sleep(300);
+  assert.equal(await page('/clicks?cancel', 'JSON.stringify(hits)'), '{}');
+});
+
+test('site lists: closed and read-only sites', async () => {
+  const careful = agent('careful', { blockedSites: ['127.0.0.1'], readOnlySites: ['localhost'] });
+  assert.match(await careful.refused('open', { url: pages.base + '/form' }), /SITE_BLOCKED/);
+  assert.match(await careful.call('tabs'), /closed to agents/);
+  const text = await careful.call('open', { url: pages.other + '/clicks?refused' });
+  const tabId = Number(/tab (\d+)/.exec(text)[1]);
+  const ref = await careful.ref(tabId, '"First"');
+  assert.match(await careful.refused('click', { tabId, ref }), /SITE_READ_ONLY/);
+});
+
+test('Cancel on the debugging bar stops the agent', async () => {
+  const tabId = await one.open('/form?stop');
+  const ref = await one.ref(tabId, '"Name"');
+  await chrome.workerEval(chrome.extensionId, `chrome.debugger.onDetach.dispatch ? (chrome.debugger.onDetach.dispatch({ tabId: ${tabId} }, 'canceled_by_user'), 1) : 0`);
+  await sleep(200);
+  assert.match(await one.refused('fill', { tabId, fields: [{ ref, value: 'x' }] }), /STOPPED_BY_USER/);
+  assert.equal(await page('/form?stop', `document.getElementById('name').value`), '');
+});
+
+await alone('the user\'s tab stayed active and the log holds no page content', async () => {
+  assert.equal(await activeTab(), userTab);
+  const log = fs.readFileSync(path.join(os.tmpdir(), 'dsh-browser-bridge-dev.log'), 'utf8').split('\n').slice(-400).join('\n');
+  assert.match(log, /"op":"fill"/);
+  assert.doesNotMatch(log, /Анна|test-only|127\.0\.0\.1|Order/);
+});
+
+broker.close();
+const { profileRemoved } = await chrome.close();
+pages.close();
+fs.rmSync(workspace, { recursive: true, force: true });
+const failed = results.filter((item) => !item.ok).length;
+console.log(`\n${results.length - failed} of ${results.length} passed in ${chrome.version}, ${visible ? 'visible' : 'hidden'}; profile removed: ${profileRemoved}`);
+process.exit(failed ? 1 : 0);

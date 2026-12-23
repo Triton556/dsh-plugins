@@ -279,7 +279,7 @@ const CUA_PROMPT = [
   '1. Native apps -> `cua_run_code` (background accessibility tree, invoke/setValue,',
   '   PostMessage input, per-app consent).',
   '2. Web pages in the user\'s browser -> `browser_*` tools (dsh-browser-bridge). Never',
-  '   restart Chrome/Edge with --remote-debugging-port: it drops sessions and tabs.',
+  '   restart Chrome with --remote-debugging-port: it drops sessions and tabs.',
   '3. OCR, video/frame recording, clipboard read, parked (off-screen) launch, occlusion-proof',
   '   window screenshots, window move/park, waiting for a window -> computer_* tools',
   '   (computer_ocr, computer_video, computer_record, computer_clipboard, computer_launch,',
