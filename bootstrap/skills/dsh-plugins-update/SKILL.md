@@ -11,6 +11,11 @@ The clone on this computer is `__CLONE__`. One command does the whole update:
 node "__CLONE__/bootstrap/dsh-plugins.mjs" update
 ```
 
+Run it outside the sandbox: it starts git, writes to the clone and talks to Chrome. Add to the
+shell call `sandbox_permissions: "danger-full-access"` and a justification such as "The user asked
+to update the DSH plugins". DSH asks the user once. In a session with full access already, leave
+both out.
+
 It gets the newest version from GitHub, refreshes what Chrome needs, reloads the browser
 extension and checks everything. It ends with `Ready.` or with a numbered list `Left to do`.
 
@@ -24,6 +29,7 @@ extension and checks everything. It ends with `Ready.` or with a numbered list `
 | The answer says | What it means |
 | --- | --- |
 | files were changed on this computer | Nothing was overwritten. Show the user the list and ask what to do with it |
+| this shell runs in the DSH sandbox | Nothing was changed. Run it again with the permission above |
 | GitHub could not be reached | The installed version still works; try later |
 | commits that GitHub does not have | Someone worked in the clone; ask the user |
 

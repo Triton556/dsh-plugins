@@ -19,6 +19,9 @@ restarting DSH, because you run inside it.
 node bootstrap/dsh-plugins.mjs install
 ```
 
+Run it outside the sandbox of the shell: add `sandbox_permissions: "danger-full-access"` and a
+justification such as "The user asked to install the DSH plugins". DSH asks the user once.
+
 It writes the files for Chrome, registers the native host for this user, installs the skill
 `dsh-plugins-update`, and prints `Left to do`.
 
@@ -39,7 +42,7 @@ Ask for both in one message:
 
 ## 5. Check in the next session
 
-`node bootstrap/dsh-plugins.mjs check` ends with `Ready.` Then open a page with `browser_open`,
+`node bootstrap/dsh-plugins.mjs check`, again outside the sandbox, ends with `Ready.` Then open a page with `browser_open`,
 read it, and close it. Tell the user what works, and that "update the plugins from the
 repository" is all they need to say later.
 

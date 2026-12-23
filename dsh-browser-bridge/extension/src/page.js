@@ -185,10 +185,10 @@ async function scrollToEnd(tab, step, expect, job) {
     job.check();
     if (expect && (await conditionMet(tab, expect, 2000)) === !expect.gone) return { ...last, moved: last.top - start, rounds, stopped: 'found' };
     const { height } = last;
-    // The page notices the end of the list only when a frame is drawn, and only
-    // when the end comes into view, so leave it once and come back.
+    // The page notices the end of the list only when it comes into view, and only
+    // in a drawn frame. So leave the end and come back until something arrives.
     for (let i = 0; i < LIST_GROWS_MS / 150 && last.height === height; i += 1) {
-      if (i === 3) { await step('up'); await drawUntil(tab, sleep(100)); }
+      if (i % 2) { await step('up'); await drawUntil(tab, sleep(100)); }
       await drawUntil(tab, sleep(150));
       last = await step('bottom');
     }

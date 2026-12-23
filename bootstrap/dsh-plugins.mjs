@@ -40,8 +40,13 @@ const next = (text) => { if (!todo.includes(text)) todo.push(text); };
 
 class Stop extends Error {}
 
+// A sandboxed DSH shell may neither start git, nor write to the clone, nor talk to
+// Chrome. Working around that would leave a half-done update.
+const SANDBOXED = 'Nothing was changed: this shell runs in the DSH sandbox, which cannot update plugins.\nRun the same command again with sandbox_permissions "danger-full-access" and a justification such as "The user asked to update the DSH plugins". DSH then asks the user once.';
+
 function run(file, args, { quiet = false } = {}) {
   const result = spawnSync(file, args, { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+  if (result.error && ['EPERM', 'EACCES'].includes(result.error.code)) throw new Stop(SANDBOXED);
   if (result.error) throw new Stop(`${file} could not be started: ${result.error.message}`);
   if (result.status !== 0 && !quiet) throw new Stop(`${file} ${args.join(' ')} failed:\n${(result.stderr || result.stdout).trim()}`);
   return { ok: result.status === 0, text: result.stdout.trim() };
@@ -245,7 +250,7 @@ try {
     process.exitCode = 2;
   } else process.exitCode = (await COMMANDS[command]()) || 0;
 } catch (error) {
-  if (!(error instanceof Stop)) throw error;
-  console.error(error.message);
+  if (!(error instanceof Stop) && !['EPERM', 'EACCES'].includes(error.code)) throw error;
+  console.error(error instanceof Stop ? error.message : SANDBOXED);
   process.exitCode = 2;
 }
