@@ -49,7 +49,7 @@ double.addEventListener('dblclick', () => count('dblclick'));
 </script>`,
 
   '/keys': `<title>Keys</title><input id=field aria-label=Field><textarea id=area aria-label=Area></textarea><div id=trap hidden><input id=inner aria-label=Inner></div>
-<script>window.keys = []; addEventListener('keydown', (event) => { keys.push([event.ctrlKey && 'C', event.altKey && 'A', event.shiftKey && 'S', event.key].filter(Boolean).join('+')); if (event.key === 'F5') event.preventDefault(); });
+<script>window.keys = []; addEventListener('keydown', (event) => { keys.push([event.ctrlKey && 'C', event.metaKey && 'M', event.altKey && 'A', event.shiftKey && 'S', event.key].filter(Boolean).join('+')); if (event.key === 'F5') event.preventDefault(); });
 window.lockFocus = () => { trap.hidden = false; addEventListener('focusin', (event) => { if (event.target.id !== 'inner') inner.focus(); }); };
 let n = 0; window.frames_ = 0; (function tick() { frames_ += 1; requestAnimationFrame(tick); })();</script>`,
 

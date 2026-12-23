@@ -2,7 +2,7 @@
 
 import { BridgeError } from './errors.js';
 import { emulateFocus, send } from './debugger.js';
-import { callOnObject } from './frames.js';
+import { callInFrame, callOnObject, findInFrame, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
 import { clickTarget, insertText, pressOne } from './input.js';
 
@@ -78,4 +78,16 @@ export async function uploadFiles(tab, target, files, sending) {
     throw error;
   }
   return target.objectId ? callOnObject(tab, target.frame, target.objectId, inPage.fileNames).catch(() => null) : null;
+}
+
+// Most pages have one file field, often hidden behind a button. Then there is
+// nothing to ask the agent.
+export async function theOnlyFileField(tab) {
+  const { frames } = await listFrames(tab);
+  const found = [];
+  for (const frame of frames) for (const field of await callInFrame(tab, frame, inPage.fileFields)) found.push({ frame, ...field });
+  if (found.length === 1) return { frame: found[0].frame, ...(await findInFrame(tab, found[0].frame, inPage.onlyFileField)) };
+  throw new BridgeError('INVALID_REF', found.length ? `the page has ${found.length} file fields: ${found.map((field) => JSON.stringify(field.name || 'without a name')).join(', ')}` : 'the page has no file field yet', {
+    next: 'Click the upload button of the one you need, then call browser_upload again without ref.',
+  });
 }

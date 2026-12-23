@@ -183,6 +183,15 @@ export function fileNames() {
   return [...this.files].map((file) => file.name);
 }
 
+// The file fields of a page, also those hidden behind a button.
+export function fileFields() {
+  return [...document.querySelectorAll('input[type=file]:not(:disabled)')].map((field) => ({ multiple: field.multiple, name: field.getAttribute('aria-label') || (field.labels && field.labels[0] ? field.labels[0].innerText.trim() : '') || field.name || field.id }));
+}
+
+export function onlyFileField() {
+  return document.querySelector('input[type=file]:not(:disabled)');
+}
+
 // --- scrolling -----------------------------------------------------------
 
 export function scrollPage(to, pages) {

@@ -81,6 +81,16 @@ export function callInFrame(tab, frame, fn, ...args) {
   }, frame)));
 }
 
+// The same, but for a function that returns an element; gives its node id.
+export function findInFrame(tab, frame, fn) {
+  return inWorld(tab, frame, async (contextId) => {
+    const { result } = await send(tab, 'Runtime.callFunctionOn', { functionDeclaration: fn.toString(), executionContextId: contextId }, frame);
+    if (!result.objectId) return null;
+    const { node } = await send(tab, 'DOM.describeNode', { objectId: result.objectId }, frame);
+    return { objectId: result.objectId, backendNodeId: node.backendNodeId };
+  });
+}
+
 export function objectOf(tab, frame, backendNodeId) {
   return inWorld(tab, frame, async (contextId) => {
     try {

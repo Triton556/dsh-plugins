@@ -10,20 +10,23 @@ Your tabs open in the background and form a coloured group with your name.
 
 ## The usual route
 
-1. `browser_open` gives you a tab: `{"url": "https://…", "label": "price check"}`.
-2. `browser_ax` shows what is there and gives references such as `s3e14`.
-3. `browser_fill`, `browser_click`, `browser_type` act on references. Add `expect` to
-   wait for the result in the same call.
-4. `browser_text` or `browser_ax` confirms what the page says now.
+1. `browser_open` gives you a tab and its outline with references such as `s3e14`:
+   `{"url": "https://…", "label": "price check"}`.
+2. `browser_fill`, `browser_click`, `browser_type` act on references. The answer lists what
+   changed on the page, again with references, so the next step can follow at once.
+3. Add `expect` when the result takes a moment, such as a saved form or a search.
+4. `browser_ax` or `browser_text` reads more when the answer does not show enough.
 5. `browser_close` closes what the user will not need.
 
 ```
 browser_fill  {"tabId": 77, "fields": [{"ref": "s1e2", "value": "Anna"}, {"ref": "s1e5", "value": "Germany"}, {"ref": "s1e9", "value": "true"}]}
 browser_click {"tabId": 77, "ref": "s1e12", "expect": {"text": "Order saved"}}
 → confirmed: clicked s1e12 button "Save order"; the expected result appeared after 0.4 s.
+  Changed on the page:
+  s4e1 status "Order saved, number 4801" (new)
 ```
 
-One outline serves several actions: a reference works until its element changes.
+A reference works until its element changes, so older ones stay usable.
 
 ## Whose tab
 
@@ -46,9 +49,12 @@ stay open for the user, folded into a grey group.
 | Judge the layout, a chart, a map, a canvas | `browser_shot` |
 | Set fields, lists, checkboxes, dates | `browser_fill`, all fields in one call |
 | Get suggestions while typing, write in an editor | `browser_type` |
-| Choose in a menu made of ordinary elements | `browser_click` to open it, `browser_ax`, `browser_click` |
-| Load more of a list | `browser_scroll` with `to: "bottom"` |
-| Send a file | `browser_upload`; if there is only a button, click it first |
+| Choose in a menu made of ordinary elements | `browser_click` to open it, `browser_click` on what appeared; `browser_hover` if it opens on hover |
+| Use the keyboard: ENTER, ESC, shortcuts | `browser_key` |
+| Go to another address, back, or reload | `browser_navigate` |
+| Wait for something you did not start | `browser_wait` |
+| Load a whole list, or find an item in it | `browser_scroll` with `to: "end"`, and `expect: {"text": "…"}` to stop at the item |
+| Send a file | `browser_upload`; with several file fields click the right button first |
 
 ## What an answer means
 

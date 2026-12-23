@@ -1,0 +1,6 @@
+# Test overlay: this plugin on the dev bridge. Pass model access as a second patch.
+- insert:
+    - id: browser-bridge-tools
+      name: ../../plugin/index.js
+      config:
+        pipe: dsh-browser-bridge-dev

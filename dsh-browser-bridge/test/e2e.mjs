@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { createBroker } from '../plugin/broker.mjs';
 import { createRunner } from '../plugin/index.js';
 import { TOOLS } from '../plugin/tools.mjs';
+import { layout } from '../setup.mjs';
 import { startChrome, sleep } from './support/chrome.mjs';
 import { startPages } from './support/pages.mjs';
 
@@ -20,7 +21,7 @@ const visible = process.argv.includes('--visible');
 const only = process.argv.find((item) => item.startsWith('--only='))?.slice(7);
 
 const pages = await startPages();
-const chrome = await startChrome({ extensionDir: path.join(root, 'dev', 'extension'), visible });
+const chrome = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible });
 const broker = createBroker({ pipe: 'dsh-browser-bridge-dev' });
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-files-'));
 fs.writeFileSync(path.join(workspace, 'a.txt'), 'alpha');
@@ -96,6 +97,7 @@ test('form: several fields in one call, every value read back', async () => {
   assert.match(outline, /checkbox "I agree" checked=false/);
   assert.match(outline, /combobox "Country".*options=\[Choose \| Germany \| France \| Japan\]/);
   assert.match(outline, /button "Save order" disabled/);
+  assert.match(outline, /date "When"\n/, 'a date field is one field');
   const text = await one.call('fill', { tabId, fields: [
     { ref: ref('"Name"'), value: 'Анна' }, { ref: ref('"Notes"'), value: 'line 1\r\nline 2' }, { ref: ref('"Country"'), value: 'Germany' },
     { ref: ref('"Tags"'), values: ['red', 'blue'] }, { ref: ref('"When"'), value: '2026-12-31' }, { ref: ref('"Volume"'), value: '7' },
@@ -107,6 +109,21 @@ test('form: several fields in one call, every value read back', async () => {
   assert.deepEqual(JSON.parse(state), ['Анна', 'line 1\nline 2', '17', ['red', 'blue'], '2026-12-31', '7', true, true, 'true', 'new text', 'test-only']);
   const saved = await one.call('click', { tabId, ref: await one.ref(tabId, 'Save order'), expect: { text: 'Order saved for Анна' } });
   assert.match(saved, /^confirmed: clicked/);
+});
+
+test('answers show what changed, with references that work', async () => {
+  const opened = await one.call('open', { url: pages.base + '/links?news' });
+  const tabId = Number(/tab (\d+)/.exec(opened)[1]);
+  assert.match(opened, /link "Next page"/, 'opening shows the page');
+  const shown = await one.call('click', { tabId, ref: /(s\d+e\d+) button "Show"/.exec(opened)[1] });
+  assert.match(shown, /Changed on the page:\n[^\n]*\ns\d+e1 text "Ready now" \(new\)\n--- end/, 'plain text counts, a moved focus does not');
+  const moved = await one.call('click', { tabId, ref: /(s\d+e\d+) link "Next page"/.exec(opened)[1] });
+  assert.match(moved, /heading "Slow page"/);
+  const form = await one.call('navigate', { tabId, url: pages.base + '/form?news' });
+  const agreed = await one.call('fill', { tabId, fields: [{ ref: /(s\d+e\d+) checkbox "I agree"/.exec(form)[1], value: 'true' }] });
+  const save = /(s\d+e\d+) button "Save order"$/m.exec(agreed);
+  assert.ok(save, `the button is enabled now: ${agreed}`);
+  assert.match(await one.call('click', { tabId, ref: save[1], expect: { text: 'Order saved' } }), /status "Order saved for"/);
 });
 
 test('form: a value the page rejects is not a success', async () => {
@@ -163,7 +180,7 @@ test('keys and typing reach a background tab as real key presses', async () => {
   assert.equal(await page('/keys', 'keys.length'), 7);
   await one.call('key', { tabId, keys: 'MOD+A,SHIFT+x,F5,INSERT,PLUS,COMMA,TAB' });
   assert.equal(await page('/keys', 'field.value'), 'X+,');
-  assert.deepEqual(JSON.parse(await page('/keys', 'JSON.stringify(keys.slice(7))')), ['C+a', 'S+X', 'F5', 'Insert', '+', ',', 'Tab']);
+  assert.deepEqual(JSON.parse(await page('/keys', 'JSON.stringify(keys.slice(7))')), [process.platform === 'darwin' ? 'M+a' : 'C+a', 'S+X', 'F5', 'Insert', '+', ',', 'Tab']);
   assert.match(await one.refused('key', { tabId, keys: 'A,HYPER+B' }), /UNSUPPORTED_INPUT/);
   assert.match(await one.refused('key', { tabId, keys: 'BANANA' }), /UNSUPPORTED_INPUT/);
   await page('/keys', 'document.activeElement.blur(); 1');
@@ -196,7 +213,7 @@ test('dialogs: reported at once, answered, never a dead end', async () => {
   await one.call('click', { tabId, ref: await one.ref(tabId, '"Guard"') });
   const leaving = await one.call('navigate', { tabId, url: pages.base + '/other' });
   assert.match(leaving, /beforeunload dialog/);
-  assert.match(await one.call('dialog', { tabId }), /Page now: "Other page"/);
+  assert.match(await one.call('dialog', { tabId, expect: { url: '/other' } }), /^confirmed[\s\S]*Page now: "Other page"/);
   assert.match(await one.refused('dialog', { tabId }), /NO_DIALOG/);
 });
 
@@ -282,6 +299,17 @@ test('scroll loads more in a background tab', async () => {
   assert.match(await one.call('scroll', { tabId, to: 'top' }), /now at 0/);
 });
 
+test('scroll to the end loads a growing list, or stops at the item', async () => {
+  const tabId = await one.open('/list?end');
+  assert.match(await one.call('scroll', { tabId, to: 'end', expect: { text: 'Item 110' } }), /^confirmed: scrolled until it appeared/);
+  assert.ok(await page('/list?end', 'n') < 200, 'it did not load everything');
+  assert.match(await one.call('scroll', { tabId, to: 'end' }), /reached the end/);
+  assert.equal(await page('/list?end', 'n'), 200);
+  const started = Date.now();
+  assert.match(await one.call('scroll', { tabId, to: 'end', expect: { text: 'Item 999' } }), /the list is complete, but the expected result did not appear/);
+  assert.ok(Date.now() - started < 8000);
+});
+
 test('screenshots: view, element, whole page', async () => {
   const tabId = await one.open('/list?shot');
   images.length = 0;
@@ -292,11 +320,16 @@ test('screenshots: view, element, whole page', async () => {
 
 test('upload: file field, hidden field behind a button, only workspace files', async () => {
   const tabId = await one.open('/files');
+  assert.match(await one.refused('upload', { tabId, files: ['a.txt'] }), /2 file fields: "Document"/);
   await one.call('upload', { tabId, files: ['a.txt'], ref: await one.ref(tabId, '"Document"') });
   assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Choose files"') }), /asks for a file/);
   await one.call('upload', { tabId, files: ['a.txt', 'b.txt'] });
   await sleep(200);
   assert.deepEqual(JSON.parse(await page('/files', 'JSON.stringify(got)')), ['a.txt:alpha', 'a.txt:alpha', 'b.txt:beta']);
+  await page('/files', 'file.remove(); got.length = 0; 1');
+  await one.call('upload', { tabId, files: ['b.txt'] });
+  await sleep(200);
+  assert.equal(await page('/files', 'got.join()'), 'b.txt:beta', 'the only field is found by itself');
   assert.match(await one.refused('upload', { tabId, files: [path.join(root, 'README.md')] }), /FILE_OUTSIDE_WORKSPACE/);
   assert.match(await one.refused('upload', { tabId, files: ['nothing.txt'] }), /FILE_NOT_FOUND/);
 });

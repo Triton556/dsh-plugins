@@ -4,9 +4,9 @@
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
-import { forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
+import { changesSince, forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
 import { clickTarget, hoverTarget, pressKeys, typeText } from './input.js';
-import { fillField, uploadFiles } from './fields.js';
+import { fillField, theOnlyFileField, uploadFiles } from './fields.js';
 import { assertReachable, navigate, readPageText, screenshot, scroll, waitFor, waitLoaded } from './page.js';
 import { takeOpened } from './new-tabs.js';
 import { clip, quietly, sleep } from './util.js';
@@ -89,7 +89,7 @@ function readTab(request, run) {
 // Runs one action and reports what became of it. After `sending()` the honest
 // answers are "dispatched" and "uncertain", never "nothing happened".
 function actOnTab(request, run, { reachable = true } = {}) {
-  const { tabId, job, owner, policy, args } = request;
+  const { tabId, job, owner, policy } = request;
   return inOrder(tabId, job, async () => {
     const info = await tabInfo(tabId);
     if (reachable) assertAllowed(info.url, policy, true);
@@ -99,8 +99,10 @@ function actOnTab(request, run, { reachable = true } = {}) {
       takeOpened(tabId);
       let sent = false;
       let closed = false;
-      let result = {};
-      try { result = (await run(tab, () => { job.check(); sent = true; }, info)) || {}; }
+      // What a command already knows survives when a dialog or a closing tab cuts it short.
+      const result = {};
+      request.note = (facts) => Object.assign(result, facts);
+      try { Object.assign(result, await run(tab, () => { job.check(); sent = true; }, info)); }
       catch (error) {
         if (!sent || (error.data && error.data.settled)) throw error;
         if (error.code === 'TAB_CLOSED') closed = true;
@@ -111,17 +113,28 @@ function actOnTab(request, run, { reachable = true } = {}) {
       }
       const after = closed ? { closed: true } : await aftermath(tab, navigations, policy);
       const answer = { outcome: 'dispatched', tabId, ...result, after };
-      if (args.expect && !closed && !tab.dialog) {
-        const { met, elapsedMs } = await waitFor(tab, args.expect, job, args.expect.timeoutMs);
-        answer.expectation = met ? 'met' : 'not_met';
-        answer.waitedMs = elapsedMs;
-        if (met) answer.outcome = 'confirmed';
-        const now = await quietly(() => chrome.tabs.get(tabId));
-        if (now) Object.assign(after, { url: clip(now.url, 300), title: clip(now.title, 120) });
-      }
+      if (!closed) await lookFor(tab, request.args.expect, job, answer);
+      if (!closed) answer.changes = await whatChanged(tab, owner, after);
       return answer;
     });
   });
+}
+
+async function lookFor(tab, expect, job, answer) {
+  if (!expect || tab.dialog) return;
+  const { met, elapsedMs } = await waitFor(tab, expect, job, expect.timeoutMs);
+  answer.expectation = met ? 'met' : 'not_met';
+  answer.waitedMs = elapsedMs;
+  if (met) answer.outcome = 'confirmed';
+  const now = await quietly(() => chrome.tabs.get(tab.tabId));
+  if (now) Object.assign(answer.after, { url: clip(now.url, 300), title: clip(now.title, 120) });
+}
+
+// The page's news after an action. Reading them must never spoil the answer.
+async function whatChanged(tab, owner, after) {
+  if (tab.dialog || tab.gone || after.closed || after.warning || !/^https?:/i.test(after.url)) return undefined;
+  try { return await changesSince(tab, owner, { newPage: Boolean(after.navigated) }) || undefined; }
+  catch { return undefined; }
 }
 
 async function aftermath(tab, navigations, policy) {
@@ -194,7 +207,10 @@ export const commands = {
       await emulateFocus(session);
       const loaded = await waitLoaded(session, job);
       await assertReachable(session);
-      return { ...brief(await tabInfo(tab.id)), loaded };
+      // Many pages draw their content a moment after they are loaded.
+      let changes = await changesSince(session, owner, { newPage: true });
+      for (let i = 0; !changes.page.total && i < 8; i += 1) { await sleep(200); changes = await changesSince(session, owner, { newPage: true }); }
+      return { ...brief(await tabInfo(tab.id)), loaded, changes };
     }));
   },
 
@@ -245,12 +261,16 @@ export const commands = {
   scroll: (request) => actOnTab(request, async (tab) => {
     await emulateFocus(tab);
     const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref) : null;
-    return { scroll: await scroll(tab, target, request.args) };
+    const result = await scroll(tab, target, request.args, request.job);
+    // Looking for something and reaching the end without it is an answer already.
+    if (result.stopped === 'end') request.args = { ...request.args, expect: request.args.expect && { ...request.args.expect, timeoutMs: 300 } };
+    return { scroll: result };
   }),
 
   click: (request) => actOnTab(request, async (tab, sending) => {
     const { args, owner } = request;
     const target = await targetOf(tab, owner, args.ref);
+    request.note({ target: named(target) });
     tab.fileChooser = null;
     // A file button would open the system dialog on the user's screen.
     await send(tab, 'Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
@@ -290,6 +310,7 @@ export const commands = {
     const { args, owner } = request;
     if (typeof args.text !== 'string' || !args.text) throw new BridgeError('INVALID_ARGUMENT', 'text is empty', { next: 'To clear a field use browser_fill with an empty value.' });
     const target = args.ref ? await resolveRef(tab, owner, args.ref) : null;
+    request.note({ typed: args.text.length, ...(target ? { target: named(target) } : {}) });
     await typeText(tab, args.text, target, sending);
     if (args.submit) await pressKeys(tab, 'ENTER', () => {});
     return { typed: args.text.length, ...(target ? { target: named(target) } : {}) };
@@ -321,7 +342,11 @@ export const commands = {
         if (tab.dialog === dialog) tab.dialog = null;
         // Leaving the page starts only after the answer.
         if (dialog.type === 'beforeunload' && args.accept !== false) for (let i = 0; i < 40 && tab.navigations === navigations; i += 1) await sleep(50);
-        return { tabId, answered: { type: dialog.type, accept: args.accept !== false }, after: await aftermath(tab, navigations, request.policy) };
+        const after = await aftermath(tab, navigations, request.policy);
+        const answer = { outcome: 'dispatched', tabId, answered: { type: dialog.type, accept: args.accept !== false }, after };
+        await lookFor(tab, args.expect, job, answer);
+        answer.changes = await whatChanged(tab, owner, after);
+        return answer;
       });
     });
   },
@@ -331,7 +356,7 @@ export const commands = {
     let target;
     if (args.ref) target = await resolveRef(tab, owner, args.ref);
     else if (tab.fileChooser) target = { ...tab.fileChooser };
-    else throw new BridgeError('INVALID_REF', 'there is no file field to fill', { next: 'Click the upload button first, then call browser_upload without ref; or pass the ref of the file field.' });
+    else target = await theOnlyFileField(tab);
     const names = await uploadFiles(tab, target, args.files, sending);
     tab.fileChooser = null;
     return { files: names || args.files.map((file) => file.split(/[\\/]/).pop()) };

@@ -146,7 +146,7 @@ export async function check(channel = 'default', root = ROOT) {
   const same = points && path.resolve(points).toLowerCase() === path.resolve(place.launcher).toLowerCase();
   add(Boolean(same), points && !same ? `Chrome uses the host of another copy: ${points}` : 'Chrome knows the host', `the user runs: ${setup} register${flag}`);
 
-  const broker = createBroker({ pipe: place.pipe });
+  const broker = createBroker({ pipe: process.env.DSH_BRIDGE_PIPE || place.pipe });
   try {
     const { host, extension } = await broker.versions();
     const { version } = readJson(path.join(root, 'plugin', 'package.json'));

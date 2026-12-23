@@ -9,7 +9,9 @@ import { send } from './debugger.js';
 import { listFrames, objectOf } from './frames.js';
 import { clip } from './util.js';
 
-const KEEP = 4;            // snapshots remembered per agent and tab
+const KEEP = 12;           // snapshots remembered per agent and tab; each action adds one
+const CHANGES_SHOWN = 30;
+const NEW_PAGE_SHOWN = 40; // a page with no more than this is shown with its texts
 const DEFAULT_LIMIT = 250;
 const MAX_LIMIT = 1500;
 const OPTIONS_SHOWN = 12;
@@ -17,11 +19,13 @@ const OPTIONS_SHOWN = 12;
 const ACTIONABLE = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'Date', 'DateTime', 'InputTime', 'ColorWell', 'PopUpButton', 'DisclosureTriangle']);
 const LANDMARK = new Set(['heading', 'dialog', 'alertdialog', 'alert', 'status', 'Iframe', 'IframePresentational']);
 const SPOKEN = new Set(['alert', 'status']);
+const WHOLE = new Set(['Date', 'DateTime', 'InputTime', 'ColorWell']); // Chrome splits these into parts nobody needs
 const NOISE = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 'ListMarker', 'GenericContainer', 'Ignored', 'LayoutTable', 'LayoutTableRow', 'LayoutTableCell']);
 const ROLE_NAMES = { Date: 'date', DateTime: 'datetime', InputTime: 'time', ColorWell: 'color', PopUpButton: 'combobox', DisclosureTriangle: 'summary', Iframe: 'frame', IframePresentational: 'frame', StaticText: 'text', RootWebArea: 'page', image: 'img' };
 const STATES = ['disabled', 'checked', 'pressed', 'expanded', 'selected', 'required', 'readonly', 'focused', 'invalid', 'modal'];
 
-const store = new Map(); // `${owner}|${tabId}` -> [{ n, mode, entries, url }]
+const store = new Map(); // `${owner}|${tabId}` -> [{ n, entries }]
+const views = new Map(); // the same key -> what the page said when the agent last heard of it
 let counter = 0;
 
 const roleOf = (node) => (node.role && node.role.value) || '';
@@ -30,7 +34,7 @@ const nameOf = (node) => clip(node.name && node.name.value, 200);
 export function forgetSnapshots(tabId, ownerId) {
   for (const key of [...store.keys()]) {
     const [owner, tab] = key.split('|');
-    if ((tabId === undefined || tab === String(tabId)) && (ownerId === undefined || owner === ownerId)) store.delete(key);
+    if ((tabId === undefined || tab === String(tabId)) && (ownerId === undefined || owner === ownerId)) { store.delete(key); views.delete(key); }
   }
 }
 
@@ -39,18 +43,60 @@ export async function takeSnapshot(tab, owner, { mode = 'interactive', limit, cu
   const size = Math.min(Math.max(Number(limit) || DEFAULT_LIMIT, 1), MAX_LIMIT);
   if (cursor) return nextPage(key, cursor, size);
   const root = ref ? await resolveRef(tab, owner, ref) : null;
+  const { entries, skipped } = await readTab(tab, mode, root);
+  if (!root) views.set(key, known(mode === 'content' ? entries : (await readTab(tab, 'content', null)).entries));
+  const snapshot = keepSnapshot(key, query ? search(entries, query) : entries);
+  return { ...page(snapshot, 0, size), ...(skipped.length ? { unreadFrames: skipped } : {}) };
+}
+
+async function readTab(tab, mode, root) {
   const { frames, skipped } = await listFrames(tab);
   const inside = root ? frames.filter((frame) => frame.frameId === root.frame.frameId) : frames.filter((frame) => !frame.parent);
   const entries = [];
   for (const frame of inside) await readFrame(tab, frame, { frames, mode, entries, depth: 0, from: root && root.backendNodeId, skipped });
+  return { entries: mode === 'content' ? withoutRepeats(entries) : entries, skipped };
+}
 
-  const found = query ? search(entries, query) : entries;
-  const snapshot = { n: ++counter, entries: found, url: frames[0].url };
-  found.forEach((entry, i) => { entry.ref = `s${snapshot.n}e${i + 1}`; });
-  const kept = store.get(key) || [];
-  kept.push(snapshot);
-  store.set(key, kept.slice(-KEEP));
-  return { ...page(snapshot, 0, size), ...(skipped.length ? { unreadFrames: skipped } : {}) };
+function keepSnapshot(key, entries) {
+  const snapshot = { n: ++counter, entries };
+  entries.forEach((entry, i) => { entry.ref = `s${snapshot.n}e${i + 1}`; });
+  store.set(key, [...(store.get(key) || []), snapshot].slice(-KEEP));
+  return snapshot;
+}
+
+const identity = (entry) => `${entry.frame.frameId}:${entry.frame.loaderId}:${entry.backendNodeId}`;
+// Focus moves with every action; that is not news.
+const words = (entry) => line({ ...entry, ref: '', depth: 0, states: { ...entry.states, focused: undefined } });
+const known = (entries) => new Map(entries.map((entry) => [identity(entry), words(entry)]));
+
+// What an action changed, compared with what the agent saw last. It spares the
+// agent from reading the whole page again after every step.
+export async function changesSince(tab, owner, { newPage = false } = {}) {
+  const key = `${owner.id}|${tab.tabId}`;
+  const seen = views.get(key);
+  if (!seen && !newPage) return null;
+  const { entries } = await readTab(tab, 'content', null);
+  const now = known(entries);
+  views.set(key, now);
+  if (newPage || !entries.some((entry) => seen.has(identity(entry)))) {
+    const small = entries.length <= NEW_PAGE_SHOWN;
+    const snapshot = keepSnapshot(key, small ? entries : (await readTab(tab, 'interactive', null)).entries);
+    return { page: { ...page(snapshot, 0, NEW_PAGE_SHOWN), ...(small ? {} : { textsLeftOut: true }) } };
+  }
+  const changed = entries.filter((entry) => seen.get(identity(entry)) !== words(entry));
+  const gone = [...seen].filter(([id]) => !now.has(id)).map(([, text]) => text.trim());
+  if (!changed.length && !gone.length) return { none: true };
+  const snapshot = keepSnapshot(key, changed.map((entry) => ({ ...entry, depth: 0 })));
+  return {
+    changed: snapshot.entries.slice(0, CHANGES_SHOWN).map((entry) => `${line(entry)}${seen.has(identity(entry)) ? '' : ' (new)'}`),
+    ...(changed.length > CHANGES_SHOWN ? { more: changed.length - CHANGES_SHOWN } : {}),
+    ...(gone.length ? { gone: gone.slice(0, 8).map((text) => clip(text, 80)), goneTotal: gone.length } : {}),
+  };
+}
+
+// A caption right before its field says the same twice.
+function withoutRepeats(entries) {
+  return entries.filter((entry, i) => !(entry.axRole === 'StaticText' && entries[i + 1] && entries[i + 1].axRole !== 'StaticText' && entries[i + 1].name === entry.name));
 }
 
 function nextPage(key, cursor, size) {
@@ -81,7 +127,7 @@ export function line(entry) {
   const parts = [entry.ref, entry.role];
   if (entry.name) parts.push(JSON.stringify(entry.name));
   if (entry.value !== undefined && entry.value !== null && entry.value !== '') parts.push(`value=${JSON.stringify(clip(entry.value, 120))}`);
-  for (const [state, value] of Object.entries(entry.states || {})) parts.push(value === true ? state : `${state}=${value}`);
+  for (const [state, value] of Object.entries(entry.states || {})) if (value !== undefined) parts.push(value === true ? state : `${state}=${value}`);
   if (entry.options) parts.push(`options=[${entry.options.join(' | ')}]`);
   if (entry.href) parts.push(`→ ${entry.href}`);
   return '  '.repeat(Math.min(entry.depth, 8)) + parts.join(' ');
@@ -103,8 +149,10 @@ async function readFrame(tab, frame, context) {
       if (role === 'combobox' || role === 'PopUpButton') entry.options = optionNames(node, byId);
       if (SPOKEN.has(role) && !entry.name) entry.name = clip(textBelow(node, byId), 200);
       entries.push(entry);
-      if (entry.options) { if (!entry.options.length) delete entry.options; else return; }
+      if (entry.options && entry.options.length) { delete entry.states.expanded; return; }
+      delete entry.options;
     }
+    if (WHOLE.has(role)) return;
     const child = children.get(node.backendDOMNodeId);
     if (child) await readFrame(tab, child, { ...context, depth: level + 1, from: null });
     const below = kept && role !== 'RootWebArea' ? level + 1 : level;
@@ -117,7 +165,7 @@ async function readFrame(tab, frame, context) {
 }
 
 // The name of these roles already contains the text inside them.
-const namesItsText = (role) => ['button', 'link', 'heading', 'tab', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'alert', 'status', 'treeitem'].includes(role);
+const namesItsText = (role) => ['button', 'link', 'heading', 'tab', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'alert', 'status', 'treeitem', 'textbox', 'searchbox', 'spinbutton', 'combobox'].includes(role);
 
 function keep(node, role, mode, spoken) {
   if (role === 'RootWebArea' || NOISE.has(role)) return mode !== 'full' ? false : role === 'generic' && Boolean(nameOf(node));
@@ -294,7 +342,7 @@ export async function resolveRef(tab, owner, ref) {
       const kept = store.get(`${owner.id}|${tab.tabId}`);
       const snapshot = { n: ++counter, entries: [fresh], url: frame.url };
       fresh.ref = `s${snapshot.n}e1`;
-      kept.push(snapshot);
+      store.set(`${owner.id}|${tab.tabId}`, [...kept, snapshot].slice(-KEEP));
       throw new BridgeError('STALE_REF', `${ref} changed: it was ${entry.role} ${JSON.stringify(entry.name)}, now it is ${line(fresh)}`, {
         next: `If this is still the element you want, use ${fresh.ref}; otherwise read the tab again.`,
       });

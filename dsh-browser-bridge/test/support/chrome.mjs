@@ -28,10 +28,16 @@ export function findChrome() {
   ].filter(Boolean).find((file) => fs.existsSync(file)) || null;
 }
 
-export async function startChrome({ extensionDir, visible = false, args = [], profile } = {}) {
+export async function startChrome({ extensionDir, nativeHost, visible = false, args = [], profile } = {}) {
   const exe = findChrome();
   if (!exe) throw new Error('Chrome not found; set CHROME_PATH');
   const userDataDir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-test-'));
+  // Outside Windows a private profile has its own list of native hosts.
+  if (nativeHost && process.platform !== 'win32') {
+    const folder = path.join(userDataDir, 'NativeMessagingHosts');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.copyFileSync(nativeHost, path.join(folder, path.basename(nativeHost)));
+  }
   const child = spawn(exe, [
     ...(visible ? ['--window-size=1100,800'] : ['--headless=new', '--disable-gpu']),
     '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',

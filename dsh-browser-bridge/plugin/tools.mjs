@@ -21,7 +21,7 @@ const expect = {
 export const TOOLS = [
   {
     name: 'browser_open', op: 'open', kind: 'tab',
-    description: 'Open a page in a new background tab of the user\'s Chrome, with the user\'s sign-ins. The tab is yours: nobody else acts in it, and the user keeps their own active tab. Returns tabId once the page can be read.',
+    description: 'Open a page in a new background tab of the user\'s Chrome, with the user\'s sign-ins. The tab is yours: nobody else acts in it, and the user keeps their own active tab. Returns tabId and the outline of the page with references.',
     parameters: {
       url: { type: 'string', required: true, description: 'http or https address' },
       label: { type: 'string', description: 'Two or three words about your task; the user sees them on your tab group' },
@@ -49,7 +49,7 @@ export const TOOLS = [
   },
   {
     name: 'browser_navigate', op: 'navigate', kind: 'act',
-    description: 'Open another address in your tab, or go back, forward or reload. Returns when the page can be read.',
+    description: 'Open another address in your tab, or go back, forward or reload. Returns the outline of the new page.',
     parameters: {
       tabId,
       url: { type: 'string', description: 'http or https address' },
@@ -59,7 +59,7 @@ export const TOOLS = [
   },
   {
     name: 'browser_ax', op: 'ax', kind: 'read',
-    description: 'Outline of the page with references (s3e14) for acting on elements: buttons, links, fields with values and states, headings, messages. The usual first look at a page. References stay valid until their element changes, so one outline serves several actions.',
+    description: 'Outline of the page with references (s3e14) for acting on elements: buttons, links, fields with values and states, headings, messages. Opening a page and every action already show the outline or its changes, so call this for the user\'s tab, for more of a long page, or for another mode. References stay valid until their element changes.',
     parameters: {
       tabId,
       query: { type: 'string', description: 'Only elements whose role, name or value contains these words; the fast way on a large page' },
@@ -91,7 +91,7 @@ export const TOOLS = [
   },
   {
     name: 'browser_click', op: 'click', kind: 'act',
-    description: 'Click an element. It is scrolled into view and checked first: a disabled, covered or changed element is refused and the page receives nothing. Reports navigation, new tabs, dialogs and a requested file.',
+    description: 'Click an element. It is scrolled into view and checked first: a disabled, covered or changed element is refused and the page receives nothing. Reports what changed on the page, navigation, new tabs, dialogs and a requested file.',
     parameters: {
       tabId, ref,
       button: { type: 'string', enum: ['left', 'right', 'middle'] },
@@ -142,10 +142,10 @@ export const TOOLS = [
   },
   {
     name: 'browser_scroll', op: 'scroll', kind: 'act',
-    description: 'Scroll the page or a list inside it, for example to load more items. Acting on an element scrolls to it by itself.',
+    description: 'Scroll the page or a list inside it. With to "end" one call loads a whole growing list or finds an item in it. Acting on an element scrolls to it by itself.',
     parameters: {
       tabId,
-      to: { type: 'string', enum: ['down', 'up', 'top', 'bottom'], description: 'Default down' },
+      to: { type: 'string', enum: ['down', 'up', 'top', 'bottom', 'end'], description: 'Default down. end: go on until a list that loads while scrolling is complete, or until the text in expect appears' },
       pages: { type: 'number', description: 'How many screens, default 1' },
       ref: { type: 'string', description: 'Scroll the area this element is in' },
       expect,
@@ -162,11 +162,11 @@ export const TOOLS = [
   {
     name: 'browser_dialog', op: 'dialog', kind: 'act',
     description: 'Answer a dialog of the page (alert, confirm, prompt, or leaving the page). Until then the page does nothing.',
-    parameters: { tabId, accept: { type: 'boolean', description: 'true presses OK (default), false presses Cancel' }, text: { type: 'string', description: 'Answer to a prompt' } },
+    parameters: { tabId, accept: { type: 'boolean', description: 'true presses OK (default), false presses Cancel' }, text: { type: 'string', description: 'Answer to a prompt' }, expect },
   },
   {
     name: 'browser_upload', op: 'upload', kind: 'act',
-    description: 'Put files from your working folder into a file field. If the page has only an upload button, click it first and then call this without ref.',
+    description: 'Put files from your working folder into the file field of the page, also when it is hidden behind a button. If there are several, click the right upload button first or pass ref.',
     parameters: {
       tabId,
       files: { type: 'array', items: { type: 'string' }, required: true, description: 'Paths inside the working folder' },
@@ -181,7 +181,7 @@ export const TOOLS = [
   },
 ];
 
-const DEADLINES = { open: 45000, navigate: 60000, upload: 40000, type: 60000, shot: 40000, ax: 40000 };
+const DEADLINES = { scroll: 60000, open: 45000, navigate: 60000, upload: 40000, type: 60000, shot: 40000, ax: 40000 };
 
 export function deadlineFor(op, args) {
   const wait = op === 'wait' ? Number(args.timeoutMs) || 10000 : args.expect ? Number(args.expect.timeoutMs) || 10000 : 0;
@@ -207,18 +207,34 @@ function afterwards(after = {}) {
   return lines;
 }
 
+// New and changed elements come with references, so the next step needs no reading.
+function news(changes, title) {
+  if (!changes) return [];
+  if (changes.none) return ['Nothing on the page changed yet.'];
+  if (changes.page) {
+    const { lines, total, nextCursor } = changes.page;
+    if (!total) return ['The page shows nothing usable yet; browser_wait can wait for its content.'];
+    return [quoted(lines.join('\n')), ...(changes.page.textsLeftOut ? ['Only what can be used and headings are shown; browser_text reads the texts.'] : []), ...(nextCursor ? [`These are ${lines.length} of ${total} elements. More: browser_ax with cursor ${JSON.stringify(nextCursor)} or query.`] : [])];
+  }
+  return [
+    ...(changes.changed.length ? [title, quoted(changes.changed.join('\n'))] : []),
+    ...(changes.more ? [`${changes.more} more changes; read them with browser_ax.`] : []),
+    ...(changes.gone ? [`No longer there: ${changes.gone.join('; ')}${changes.goneTotal > changes.gone.length ? `; and ${changes.goneTotal - changes.gone.length} more` : ''}`] : []),
+  ];
+}
+
 function outcome(data, done) {
   const lines = [];
   if (data.expectation === 'met') lines.push(`confirmed: ${done}; the expected result appeared after ${seconds(data.waitedMs)}.`);
   else if (data.expectation === 'not_met') lines.push(`dispatched: ${done}, but the expected result did not appear in ${seconds(data.waitedMs)}. Read the tab to see what happened.`);
   else lines.push(`dispatched: ${done}.`);
-  return [...lines, ...afterwards(data.after)].join('\n');
+  return [...lines, ...afterwards(data.after), ...news(data.changes, 'Changed on the page:')].join('\n');
 }
 
 const thing = (target) => (target ? `${target.ref} ${target.role} ${JSON.stringify(target.name)}` : 'the page');
 
 const RENDER = {
-  open: (d) => `Opened ${place(d)}${d.loaded ? '' : '\nThe page is still loading; browser_wait can wait for its content.'}`,
+  open: (d) => [`Opened ${place(d)}${d.loaded ? '' : ' (still loading)'}`, ...news(d.changes)].join('\n'),
   tabs: (d) => [
     ...d.tabs.map((tab) => `${tab.tabId} ${JSON.stringify(tab.title)} ${tab.url}${tab.active ? ' [active]' : ''}${tab.control ? ` [${tab.control === 'you' ? 'yours' : `held by ${tab.control}`}]` : ''}${tab.unloaded ? ' [unloaded]' : ''}`),
     ...(d.tabs.length ? [] : ['No matching tabs.']),
@@ -227,7 +243,7 @@ const RENDER = {
   claim: (d) => `You control ${place(d)}${d.active ? '\nThe user has this tab in front of them right now.' : ''}`,
   release: (d) => (d.released ? `Tab ${d.tabId} is released and stays open.` : `Tab ${d.tabId} was not under your control.`),
   close: (d) => `Tab ${d.tabId} is closed.`,
-  navigate: (d) => outcome(d, 'the page opened') + (d.loaded ? '' : '\nIt is still loading; browser_wait can wait for its content.'),
+  navigate: (d) => outcome(d, 'the page opened') + (d.loaded ? '' : '\nThe page is still loading.'),
   ax: (d, args) => {
     const head = `${place(d)}\n${d.returned} of ${d.total} elements${args.query ? ` matching ${JSON.stringify(args.query)}` : ''}`;
     const tail = [];
@@ -246,10 +262,13 @@ const RENDER = {
   scroll: (d) => {
     const s = d.scroll || {};
     const end = s.top + s.view >= s.height - 4;
+    if (s.stopped === 'found') return outcome(d, `scrolled until it appeared, ${s.rounds} parts of the list were loaded`);
+    if (s.stopped === 'end') return outcome(d, `reached the end after ${s.rounds} parts; the list is complete`);
+    if (s.stopped === 'time') return outcome(d, `scrolled for 40 s, ${s.rounds} parts; the list still grows`);
     return outcome(d, s.moved ? `scrolled ${s.inner ? 'the inner area' : 'the page'} by ${s.moved} px; now at ${s.top} of ${Math.max(s.height - s.view, 0)}${end ? ', the end' : ''}` : `nothing moved: this is ${end ? 'the end' : 'the start'}`);
   },
   wait: (d) => (d.met ? `It appeared after ${seconds(d.elapsedMs)}: ${place(d)}` : `It did not appear in ${seconds(d.elapsedMs)}: ${place(d)}. Read the tab to see what is there.`),
-  dialog: (d) => [`The ${d.answered.type} dialog is answered with ${d.answered.accept ? 'OK' : 'Cancel'}.`, ...afterwards(d.after)].join('\n'),
+  dialog: (d) => outcome(d, `the ${d.answered.type} dialog is answered with ${d.answered.accept ? 'OK' : 'Cancel'}`),
   upload: (d) => outcome(d, `put ${(d.files || []).join(', ')} into the page`),
 };
 

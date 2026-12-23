@@ -118,14 +118,18 @@ export async function navigate(tab, { url, action }, job, sending) {
   return { loaded: await waitLoaded(tab, job) };
 }
 
-export async function scroll(tab, target, { to = 'down', pages = 1 } = {}) {
+const SCROLL_MS = 40000;
+const LIST_GROWS_MS = 1500;
+
+export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {}, job) {
   const amount = Math.min(Math.max(Number(pages) || 1, 0.1), 50);
-  let result;
-  if (target) result = await callOnObject(tab, target.frame, target.objectId, inPage.scrollPage, to, amount);
-  else {
+  const step = async (way) => {
+    if (target) return callOnObject(tab, target.frame, target.objectId, inPage.scrollPage, way, amount);
     const { frames } = await listFrames(tab);
-    result = await callInFrame(tab, frames[0], inPage.scrollPage, to, amount);
-  }
+    return callInFrame(tab, frames[0], inPage.scrollPage, way, amount);
+  };
+  if (to === 'end') return scrollToEnd(tab, step, expect, job);
+  const result = await step(to);
   // Give lazy lists one moment to add what comes next.
   await sleep(250);
   return result;
@@ -151,6 +155,39 @@ export async function screenshot(tab, target, { format = 'png', fullPage = false
       params.captureBeyondViewport = y < 0 || y + params.clip.height > now.clientHeight || x + params.clip.width > now.clientWidth;
     }
   }
-  const { data } = await drawUntil(tab, send(tab, 'Page.captureScreenshot', params, { timeoutMs: 15000 }));
+  const { data } = await drawUntil(tab, capture(tab, params));
   return { data, format, clipped: Boolean(fullPage && params.clip.height === FULL_PAGE_HEIGHT) };
+}
+
+// Now and then Chrome never answers a capture, and a second request gets both
+// answered. The first answer wins.
+async function capture(tab, params) {
+  const failures = [];
+  let picture = null;
+  const requests = [];
+  for (let i = 0; i < 10 && !picture && failures.length <= i; i += 1) {
+    requests.push(send(tab, 'Page.captureScreenshot', params, { timeoutMs: 20000 }).then((result) => { picture = picture || result; }, (error) => { failures.push(error); }));
+    await Promise.race([...requests, sleep(900)]);
+  }
+  for (const request of requests) { if (picture) break; await request; }
+  if (!picture) throw failures[0];
+  return picture;
+}
+
+// Lists that load while scrolling: goes on until nothing more arrives, or until
+// what the agent looks for is there.
+async function scrollToEnd(tab, step, expect, job) {
+  const until = Date.now() + SCROLL_MS;
+  let last = await step('bottom');
+  const start = last.top - last.moved;
+  let rounds = 1;
+  while (Date.now() < until) {
+    job.check();
+    if (expect && (await conditionMet(tab, expect, 2000)) === !expect.gone) return { ...last, moved: last.top - start, rounds, stopped: 'found' };
+    const { height } = last;
+    for (const patience = Date.now() + LIST_GROWS_MS; Date.now() < patience && last.height === height;) { await sleep(100); last = await step('bottom'); }
+    if (last.height === height) return { ...last, moved: last.top - start, rounds, stopped: 'end' };
+    rounds += 1;
+  }
+  return { ...last, moved: last.top - start, rounds, stopped: 'time' };
 }

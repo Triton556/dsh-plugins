@@ -7,6 +7,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBroker, BridgeFailure } from './broker.mjs';
+import { registerSkill } from './skill.mjs';
 import { createStatusReader } from './status.mjs';
 import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from './tools.mjs';
 
@@ -15,7 +16,6 @@ export const STATUS_PATH = '/dsh-browser-bridge/status';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(await readFile(path.join(HERE, 'package.json'), 'utf8')).version;
-const BUNDLED_SKILL_RANK = 600; // the rank DSH gives to skills that ship with a package
 const TOOL_GRACE_MS = 5000; // the bridge answers first, with a better explanation
 
 function agentOf(ctx, exec) {
@@ -96,36 +96,6 @@ async function loadToolsModule(ctx) {
   return import('@deepseek-ai/dsh-tools');
 }
 
-export async function readSkill() {
-  const raw = await readFile(path.join(HERE, 'SKILL.md'), 'utf8');
-  const [, head, content] = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(raw) || [];
-  const field = (name) => { const [, value] = new RegExp(`^${name}: (.+)$`, 'm').exec(head || '') || []; return value ? value.trim().replace(/^"(.*)"$/, '$1') : ''; };
-  return { name: field('name'), description: field('description'), content: (content || '').trim() };
-}
-
-function registerSkill(ctx) {
-  ctx.inject(['skills'], (skillCtx) => {
-    const provider = 'dsh-browser-bridge';
-    skillCtx.skills.registerProvider(() => ({
-      name: provider,
-      async list() {
-        const { name, description } = await readSkill();
-        return {
-          candidates: [{
-            name, description, invocation: { modelInvocable: true, userInvocable: true }, provider, source: 'bundled', rank: BUNDLED_SKILL_RANK,
-            resourceBase: { kind: 'directory', path: HERE.split(path.sep).join('/') }, locator: path.join(HERE, 'SKILL.md'),
-          }],
-          complete: true,
-        };
-      },
-      async get(candidate) {
-        const { rank, locator, ...summary } = candidate;
-        return { ...summary, content: (await readSkill()).content };
-      },
-    }));
-  });
-}
-
 export function apply(ctx, config = {}) {
   const broker = createBroker({ pipe: config.pipe });
   ctx.effect(() => () => broker.close(), 'dsh-browser-bridge: connection');
@@ -136,7 +106,7 @@ export function apply(ctx, config = {}) {
     if (id) broker.request({ op: 'agent.end', args: { agent: id } }).catch(() => {});
   });
 
-  registerSkill(ctx);
+  registerSkill(ctx, 'dsh-browser-bridge');
 
   ctx.inject(['webServer'], (webCtx) => {
     const readStatus = createStatusReader(broker);
