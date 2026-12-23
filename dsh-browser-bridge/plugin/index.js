@@ -3,7 +3,7 @@
 // One broker serves every agent of this DSH process. It passes on who is asking,
 // so an agent never has to name itself or prove what it owns.
 
-import { access, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBroker, BridgeFailure } from './broker.mjs';
@@ -66,7 +66,7 @@ export function createRunner(ctx, broker, config = {}) {
     try {
       const owner = agentOf(ctx, exec);
       if (tool.op === 'status') {
-        const [status, versions, host] = [await broker.request({ op: 'status', owner }), await broker.versions(), await broker.hostInfo()];
+        const [status, versions, host] = [await broker.request({ op: 'status', owner, policy }), await broker.versions(), await broker.hostInfo()];
         return { text: renderStatus(status, { plugin: VERSION, extension: versions.extension }, host) };
       }
       if (tool.op === 'upload') rest.files = await workspaceFiles(rest.files, exec.agent.session.header?.cwd);
@@ -102,18 +102,8 @@ async function loadToolsModule(ctx) {
   return import('@deepseek-ai/dsh-tools');
 }
 
-// Tells bootstrap/dsh-plugins.mjs that DSH runs the files that are on disk now, so
-// it can stop asking for a restart. Only in a clone; a packed plugin has no such file.
-async function noteLoaded() {
-  const clone = path.join(HERE, '..', '..');
-  try {
-    await access(path.join(clone, 'bootstrap', 'dsh-plugins.mjs'));
-    await writeFile(path.join(clone, '.dsh-plugins-loaded.json'), JSON.stringify({ at: Date.now(), version: VERSION }) + '\n');
-  } catch { /* installed another way, or read-only */ }
-}
-
 export function apply(ctx, config = {}) {
-  noteLoaded();
+  import('../../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ });
   const broker = createBroker({ pipe: config.pipe });
   ctx.effect(() => () => broker.close(), 'dsh-browser-bridge: connection');
 

@@ -5,7 +5,7 @@
 // a page together.
 
 import net from 'node:net';
-import { bridgeAddress } from './pipe.mjs';
+import { bridgeAddress, versionOneListens } from './pipe.mjs';
 
 export const PROTOCOL_VERSION = 2;
 const CONNECT_MS = 5000;
@@ -35,7 +35,10 @@ const UNKNOWN_OUTCOME = (message) => ({ code: 'UNCERTAIN', message, next: 'Read 
 export function createBroker({ pipe, connect = net.connect } = {}) {
   let link = null;   // promise of { socket, waiting, versions }
   let nextId = 0;
-  let profile = null; // the Chrome profile the agents of this process work in
+  // The Chrome profile each agent works in. A new agent starts in the one that was
+  // agreed on last, so one agent's consent never moves another that is at work.
+  const profiles = new Map(); // agent -> { profile, told }
+  let agreed = null;
 
   function open() {
     const address = bridgeAddress(pipe);
@@ -50,7 +53,7 @@ export function createBroker({ pipe, connect = net.connect } = {}) {
         if (link === own) link = null;
         for (const entry of waiting.values()) entry.fail(entry.acting ? UNKNOWN_OUTCOME('the connection to Chrome was lost during the action') : NOT_RUNNING);
         waiting.clear();
-        reject(new BridgeFailure(NOT_RUNNING));
+        reject(versionOneListens(pipe) ? mismatch('the native host') : new BridgeFailure(NOT_RUNNING));
       };
       socket.setEncoding('utf8');
       socket.on('error', (error) => {
@@ -80,12 +83,29 @@ export function createBroker({ pipe, connect = net.connect } = {}) {
           const host = await ask(connection, { op: 'host.info' }, HELLO_MS).catch((error) => { throw error.code === 'UNKNOWN' ? mismatch('the native host') : error; });
           const extension = await ask(connection, { op: 'hello' }, HELLO_MS).catch((error) => { throw error.code === 'UNKNOWN' ? mismatch('the Chrome extension') : error; });
           if (extension.protocol !== PROTOCOL_VERSION) throw mismatch('the Chrome extension');
-          profile = profile || extension.profile;
+          agreed ??= extension.profile;
           connection.versions = { host, extension };
           resolve(connection);
         } catch (error) { reject(error); socket.destroy(); }
       });
     });
+  }
+
+  // The notice comes first; only an agent that has read it can move to the other
+  // profile, by asking for the status after it.
+  function checkProfile({ op, owner }, answering) {
+    if (!owner?.id) return null; // the line in DSH and the end of an agent concern no profile
+    if (!profiles.has(owner.id)) profiles.set(owner.id, { profile: agreed, told: null });
+    const own = profiles.get(owner.id);
+    if (own.profile === answering) { own.told = null; return null; }
+    if (own.told === answering && op === 'status') {
+      Object.assign(own, { profile: answering, told: null });
+      agreed = answering;
+      return 'accepted';
+    }
+    own.told = answering;
+    if (op === 'status') return 'changed';
+    throw otherProfile();
   }
 
   const otherProfile = () => new BridgeFailure({
@@ -141,13 +161,12 @@ export function createBroker({ pipe, connect = net.connect } = {}) {
 
   async function request(message, { signal, acting, deadlineMs = DEFAULT_DEADLINE_MS } = {}) {
     signal?.throwIfAborted();
+    if (message.op === 'agent.end') profiles.delete(message.args?.agent);
     if (Buffer.byteLength(JSON.stringify(message)) > MAX_REQUEST) throw new BridgeFailure({ code: 'REQUEST_TOO_LARGE', message: 'this call is larger than 900 KB; nothing was sent', next: 'Send the text in parts.' });
     const live = await connection();
-    if (live.versions.extension.profile !== profile) {
-      if (message.op !== 'status') throw otherProfile();
-      profile = live.versions.extension.profile; // asked for by name: the caller knows
-    }
-    return ask(live, { ...message, deadlineMs }, deadlineMs + GRACE_MS, { signal, acting });
+    const otherOne = checkProfile(message, live.versions.extension.profile);
+    const data = await ask(live, { ...message, deadlineMs }, deadlineMs + GRACE_MS, { signal, acting });
+    return otherOne ? { ...data, otherProfile: otherOne } : data;
   }
 
   return {
@@ -158,22 +177,24 @@ export function createBroker({ pipe, connect = net.connect } = {}) {
   };
 }
 
-// Asks the extension to read its files again. It works across protocol versions:
-// this is what brings an old extension to the version that belongs to the rest.
-export function reloadExtension(pipe) {
+// One question for the installer: "overview" or "extension.reload". The extension
+// answers these two across protocol versions, which is what lets a new release find
+// out whether agents are at work and bring an old extension up to date. Resolves to
+// the reply, or to null when nobody answers.
+export function askAcrossVersions(op, pipe) {
   return new Promise((resolve) => {
     const socket = net.connect(bridgeAddress(pipe));
     let text = '';
-    const done = (ok) => { clearTimeout(timer); socket.destroy(); resolve(ok); };
-    const timer = setTimeout(() => done(false), HELLO_MS);
+    const done = (reply) => { clearTimeout(timer); socket.destroy(); resolve(reply); };
+    const timer = setTimeout(() => done(null), HELLO_MS);
     socket.setEncoding('utf8');
-    socket.on('connect', () => socket.write(JSON.stringify({ v: PROTOCOL_VERSION, id: 'reload', op: 'extension.reload' }) + '\n'));
+    socket.on('connect', () => socket.write(JSON.stringify({ v: PROTOCOL_VERSION, id: 'ask', op }) + '\n'));
     socket.on('data', (chunk) => {
       text += chunk;
       if (!text.includes('\n')) return;
-      try { done(JSON.parse(text.slice(0, text.indexOf('\n'))).ok === true); } catch { done(false); }
+      try { done(JSON.parse(text.slice(0, text.indexOf('\n')))); } catch { done(null); }
     });
-    socket.on('error', () => done(false));
-    socket.on('close', () => done(false));
+    socket.on('error', () => done(null));
+    socket.on('close', () => done(null));
   });
 }

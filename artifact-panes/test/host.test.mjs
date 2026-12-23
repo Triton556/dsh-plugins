@@ -130,6 +130,22 @@ function response() {
   const state = (id) => send('/artifact-panes/state', 'GET', '/artifact-panes/state?requestId=whose&sessionId=' + id);
   assert.deepEqual((await state('sess-1')).answers, { q: 'mine' });
   assert.equal((await state('sess-newer')).answers ?? null, null, 'another chat does not see it');
+  // A chat that is not open now is known from the index of DSH; an unknown one is
+  // refused. Neither may land in the folder of the newest chat.
+  const closed = await mkdtemp(path.join(tmpdir(), 'artifact-panes-closed-'));
+  const index = path.join(process.env.DSH_HOME, 'storages', 'session_projcache', 'sessions');
+  await mkdir(index, { recursive: true });
+  await writeFile(path.join(index, 'sess-closed.json'), JSON.stringify({ record: { identity: { cwd: closed } } }));
+  for (const route of ['/artifact-panes/answer', '/artifact-panes/draft']) {
+    const { path: file } = await send(route, 'POST', route, { ...mine, sessionId: 'sess-closed' });
+    assert.ok(path.resolve(file).startsWith(path.resolve(closed)), file);
+    assert.equal((await send(route, 'POST', route, { ...mine, sessionId: 'sess-unknown' })).ok, false);
+  }
+  assert.deepEqual((await state('sess-closed')).answers, { q: 'mine' });
+  assert.equal((await state('sess-unknown')).ok, false);
+  assert.deepEqual(await readdir(other), []);
+  await rm(path.join(index, 'sess-closed.json'));
+  await rm(closed, { recursive: true, force: true });
   for (const folder of ['answers', 'drafts']) for (const name of await readdir(path.join(root, '.dsh', 'artifact-panes', folder))) if (name.includes('whose')) await rm(path.join(root, '.dsh', 'artifact-panes', folder, name));
   sessionsList.pop();
   await rm(other, { recursive: true, force: true });

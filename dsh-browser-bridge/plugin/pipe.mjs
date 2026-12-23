@@ -6,6 +6,7 @@
 // can open. macOS limits a socket path to 104 bytes, hence the short fallback.
 
 import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 
@@ -19,6 +20,13 @@ export function bridgeAddress(name = process.env.DSH_BRIDGE_PIPE, { platform = p
   const socket = path.posix.join(home, '.dsh-browser-bridge', `${wanted}.sock`);
   if (Buffer.byteLength(socket) < MAX_SOCKET_PATH) return socket;
   return path.posix.join(temp.length < 60 ? temp : '/tmp', `dsh-bb-${markOf(home)}`, `${wanted.replace('dsh-browser-bridge', 'b')}.sock`);
+}
+
+// Version 1 listened on Windows under the bare name. The list of pipes shows it
+// without connecting, so its own clients are not disturbed.
+export function versionOneListens(name = process.env.DSH_BRIDGE_PIPE) {
+  if (process.platform !== 'win32') return false;
+  try { return readdirSync('\\\\.\\pipe\\').includes(String(name || '').trim() || 'dsh-browser-bridge'); } catch { return false; }
 }
 
 const markOf = (home) => createHash('sha256').update(home.toLowerCase() + userName()).digest('hex').slice(0, 8);

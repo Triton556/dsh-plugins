@@ -27,7 +27,11 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 });
 
 chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+chrome.runtime.onInstalled.addListener(async () => {
+  // A pressed Reload arrives here too; the installer waits for it after an update.
+  await chrome.storage.local.set({ loadedAt: Date.now() });
+  connect();
+});
 chrome.alarms.create(ALARM, { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM) return;

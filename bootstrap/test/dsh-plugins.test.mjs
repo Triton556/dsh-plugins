@@ -3,12 +3,15 @@
 // registered, so the real Chrome and the real DSH stay out of it.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { bridgeAddress } from '../../dsh-browser-bridge/plugin/pipe.mjs';
+import { loadedMarks, noteLoaded } from '../loaded-mark.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plugins-test-')));
@@ -53,11 +56,22 @@ function computer() {
   git(base, 'clone', '-q', origin, clone);
   const profile = (dependencies, bundles = []) => fs.writeFileSync(path.join(home, 'profiles', 'desktop', 'package.json'), JSON.stringify({ dependencies, dsh: { profile: { bundles } } }));
   profile({});
+  const words = (command, options) => [path.join(clone, 'bootstrap', 'dsh-plugins.mjs'), command, '--no-register', `--home=${home}`, ...options];
   const run = (command, ...options) => {
-    const result = spawnSync(process.execPath, [path.join(clone, 'bootstrap', 'dsh-plugins.mjs'), command, '--no-register', `--home=${home}`, ...options], { cwd: place, env, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, words(command, options), { cwd: place, env: { ...env, ...pc.env }, encoding: 'utf8' });
     return { code: result.status, text: result.stdout + result.stderr };
   };
-  return { clone, home, profile, run, head: () => git(clone, 'rev-parse', 'HEAD'), skill: (name) => path.join(home, 'skills', name, 'SKILL.md') };
+  // For tests that play Chrome themselves while the command runs.
+  const runBeside = (command, ...options) => new Promise((resolve) => {
+    const child = spawn(process.execPath, words(command, options), { cwd: place, env: { ...env, ...pc.env } });
+    let text = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (part) => { text += part; });
+    child.on('close', () => resolve(text));
+  });
+  const link = (folder) => `link:${path.join(clone, folder)}`;
+  const all = { 'dsh-artifact-panes': link('artifact-panes'), 'dsh-browser-bridge': link('dsh-browser-bridge/plugin'), 'dsh-computer-use': link('dsh-computer-use'), 'dsh-claude-style': '0.23.2' };
+  const pc = { env: {}, clone, home, profile, all, run, runBeside, head: () => git(clone, 'rev-parse', 'HEAD'), skill: (name, folder = 'skills') => path.join(home, folder, name, 'SKILL.md') };
+  return pc;
 }
 
 function release(message, change) {
@@ -93,6 +107,7 @@ test('check: linked plugins are recognised, another copy is reported', () => {
 test('update: brings the new version, keeps the way back, says what to restart', () => {
   const pc = computer();
   const before = pc.head();
+  pc.profile(pc.all);
   assert.match(pc.run('update').text, /Already the newest version/);
   release('artifact-panes: a visible change', (at) => fs.appendFileSync(path.join(at, 'artifact-panes', 'SKILL.md'), '\nnew line\n'));
   const look = pc.run('update', '--dry-run');
@@ -111,20 +126,25 @@ test('update: brings the new version, keeps the way back, says what to restart',
 
 test('restart: asked for until DSH has loaded the plugins again', () => {
   const pc = computer();
+  pc.profile(pc.all);
   release('dsh-browser-bridge: something small', (at) => fs.appendFileSync(path.join(at, 'dsh-browser-bridge', 'plugin', 'SKILL.md'), '\nmore\n'));
   assert.match(pc.run('update').text, /Restart DeepSeek Harness/);
   assert.match(pc.run('check').text, /Restart DeepSeek Harness/, 'also in a later look');
   assert.match(pc.run('update').text, /Already the newest[\s\S]*Restart DeepSeek Harness/);
-  fs.writeFileSync(path.join(pc.clone, '.dsh-plugins-loaded.json'), JSON.stringify({ at: Date.now() + 1000 }));
+  const marks = path.join(pc.clone, '.dsh-plugins-loaded');
+  const mark = (pid, startedAt) => { fs.mkdirSync(marks, { recursive: true }); fs.writeFileSync(path.join(marks, `${pid}.json`), JSON.stringify({ startedAt })); };
+  mark(process.pid, 1);
+  mark(999999, Date.now() + 1000);
+  assert.match(pc.run('check').text, /Restart DeepSeek Harness/, 'another DSH that came and went changes nothing for the one that runs');
+  mark(process.pid, Date.now() + 1000);
   assert.doesNotMatch(pc.run('check').text, /Restart DeepSeek Harness/);
   assert.equal(git(pc.clone, 'status', '--porcelain'), '');
 });
 
 test('plugins: what the user removed, declined or brought themselves stays so', () => {
   const pc = computer();
-  const link = (folder) => `link:${path.join(pc.clone, folder)}`;
-  const all = { 'dsh-artifact-panes': link('artifact-panes'), 'dsh-browser-bridge': link('dsh-browser-bridge/plugin'), 'dsh-computer-use': link('dsh-computer-use') };
-  pc.profile({ ...all, 'dsh-claude-style': '0.23.2' });
+  const { 'dsh-claude-style': skin, ...all } = pc.all;
+  pc.profile({ ...all, 'dsh-claude-style': skin });
   assert.doesNotMatch(pc.run('check').text, /Install |Update /);
   pc.profile(all);
   assert.match(pc.run('check').text, /left out by the user: dsh-claude-style/);
@@ -134,7 +154,18 @@ test('plugins: what the user removed, declined or brought themselves stays so', 
   }
   const fresh = computer();
   assert.doesNotMatch(fresh.run('install', '--without=dsh-claude-style').text, /Install dsh-claude-style/);
-  assert.doesNotMatch(fresh.run('check').text, /Install dsh-claude-style/, 'and it is remembered');
+  const later = fresh.run('check').text;
+  assert.doesNotMatch(later, /Install dsh-claude-style/, 'and it is remembered');
+  assert.match(later, /--with=dsh-claude-style offers it again/);
+  assert.match(fresh.run('install', '--with=dsh-claude-style').text, /Install dsh-claude-style/);
+  assert.match(fresh.run('check').text, /Install dsh-claude-style/);
+
+  // Another profile, or the same one after a reset, starts from nothing.
+  fs.mkdirSync(path.join(pc.home, 'profiles', 'second'), { recursive: true });
+  fs.writeFileSync(path.join(pc.home, 'profiles', 'second', 'package.json'), '{}');
+  assert.match(pc.run('install', '--profile=second').text, /Install dsh-artifact-panes[\s\S]*Install dsh-claude-style/);
+  pc.profile({});
+  assert.match(pc.run('check').text, /Install dsh-artifact-panes/);
 });
 
 test('rollback: never drops commits, and reaches a version without an installer', () => {
@@ -145,7 +176,9 @@ test('rollback: never drops commits, and reaches a version without an installer'
   assert.match(pc.run('rollback').text, /nothing was overwritten/);
   git(pc.clone, 'commit', '-qam', 'my own work');
   const mine = pc.head();
-  assert.match(pc.run('rollback').text, /would drop these commits:\n {2}\w+ my own work/);
+  assert.match(pc.run('rollback').text, /would drop these commits[^\n]*\n {2}\w+ my own work/);
+  pc.run('install');
+  assert.match(pc.run('rollback').text, /would drop these commits/, 'also after another command has run');
   assert.equal(pc.head(), mine);
 
   const old = computer();
@@ -160,6 +193,16 @@ test('rollback: never drops commits, and reaches a version without an installer'
   assert.match(old.run('rollback').text, /earlier version are back[\s\S]*Reload[\s\S]*Restart/);
   assert.equal(old.head(), versionOne);
   assert.equal(fs.readFileSync(manifest, 'utf8'), '{"path":"NativeHost.exe"}');
+  // Forward again: everything has to be started anew.
+  old.profile(old.all);
+  git(old.clone, 'merge', '-q', '--ff-only', now);
+  assert.match(old.run('update').text, /Already the newest[\s\S]*The new version is in place[\s\S]*Restart DeepSeek Harness/);
+  // The next version comes by hand as well: back means one step, not two.
+  release('yet another', (at) => fs.appendFileSync(path.join(at, 'README.md'), '\nmore\n'));
+  git(old.clone, 'pull', '-q', '--ff-only');
+  old.run('update');
+  old.run('rollback');
+  assert.equal(old.head(), now);
 });
 
 test('update: the new version finishes the job, not the old one', () => {
@@ -192,16 +235,98 @@ test('update: stops at local changes, foreign commits, another branch and no net
   git(offline.clone, 'remote', 'set-url', 'origin', path.join(base, 'missing.git'));
   const head = offline.head();
   assert.match(offline.run('update').text, /could not be fetched[\s\S]*missing\.git/);
+  git(offline.clone, 'remote', 'set-url', 'origin', 'git@example.com:some/where.git');
+  offline.env.GIT_SSH_COMMAND = 'echo "git@example.com: Permission denied (publickey)." >&2; exit 255 #';
+  const { text } = offline.run('update');
+  assert.match(text, /could not be fetched[\s\S]*publickey/);
+  assert.doesNotMatch(text, /sandbox/, 'a missing key is not the sandbox');
   assert.equal(offline.head(), head);
 });
 
 test('old skill copy: an untouched one goes, an edited one stays', () => {
   const pc = computer();
-  for (const [content, stays] of [['the skill as it was shipped\n', false], ['the skill as it was shipped\nmy addition\n', true]]) {
-    fs.mkdirSync(path.dirname(pc.skill('computer-use')), { recursive: true });
-    fs.writeFileSync(pc.skill('computer-use'), content);
-    const { text } = pc.run('install');
-    assert.equal(fs.existsSync(pc.skill('computer-use')), stays, text);
-    assert.equal(/was edited by hand/.test(text), stays);
+  for (const folder of ['.dsh/skills', 'skills']) {
+    const file = pc.skill('computer-use', folder);
+    for (const [content, stays] of [['the skill as it was shipped\n', false], ['the skill as it was shipped\nmy addition\n', true]]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+      const { text } = pc.run('install');
+      assert.equal(fs.existsSync(file), stays, text);
+      assert.equal(/was edited by hand/.test(text), stays);
+    }
+    fs.rmSync(file);
   }
+});
+
+// Chrome with the extension, as far as the installer can tell.
+async function playChrome({ agents = [], protocol = 2 } = {}) {
+  const chrome = { name: `dsh-bb-play-${process.pid}-${++serial}`, agents, protocol, loadedAt: 1, asked: [] };
+  const answers = {
+    'host.info': () => ({ version: '2.0.0' }),
+    hello: () => ({ protocol: chrome.protocol, version: '2.0.0', profile: 'p', loadedAt: chrome.loadedAt }),
+    overview: () => ({ tabs: chrome.agents }),
+    'extension.reload': () => { chrome.loadedAt = Date.now() + 1000; return {}; },
+  };
+  const address = bridgeAddress(chrome.name);
+  if (process.platform !== 'win32') fs.mkdirSync(path.dirname(address), { recursive: true });
+  const server = net.createServer((socket) => {
+    let rest = '';
+    socket.on('error', () => {});
+    socket.on('data', (part) => {
+      rest += part;
+      for (let end; (end = rest.indexOf('\n')) >= 0; rest = rest.slice(end + 1)) {
+        const { id, op } = JSON.parse(rest.slice(0, end));
+        chrome.asked.push(op);
+        socket.write(JSON.stringify(answers[op] ? { id, ok: true, data: answers[op]() } : { id, ok: false, error: { code: 'UNKNOWN_COMMAND', message: op } }) + '\n');
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(address, resolve));
+  after(() => server.close());
+  return chrome;
+}
+
+test('reload: waits for agents at work, is not forgotten, and happens by itself later', async () => {
+  // The second one is a release with another protocol: the handshake fails there.
+  for (const protocol of [2, 1]) {
+    const chrome = await playChrome({ agents: [{ tabId: 5, agent: 'A1' }], protocol });
+    const pc = computer();
+    pc.profile(pc.all);
+    pc.env.DSH_BRIDGE_PIPE = chrome.name;
+    release('dsh-browser-bridge: extension only', (at) => fs.appendFileSync(path.join(at, 'dsh-browser-bridge', 'extension', 'src', 'util.js'), '\n'));
+    assert.match(await pc.runBeside('update'), /[Pp]ress Reload/);
+    assert.match(await pc.runBeside('check'), /[Pp]ress Reload/, 'a later look still says it');
+    assert.match(await pc.runBeside('update'), /Already the newest[\s\S]*[Pp]ress Reload/);
+    assert.ok(!chrome.asked.includes('extension.reload'), 'nobody was interrupted');
+    if (protocol === 1) continue;
+    chrome.agents = [];
+    const text = await pc.runBeside('update');
+    assert.match(text, /Chrome reloads the extension/);
+    assert.doesNotMatch(text, /press Reload/i);
+    assert.doesNotMatch(await pc.runBeside('check'), /press Reload/i);
+    assert.equal(chrome.asked.filter((op) => op === 'extension.reload').length, 1);
+  }
+});
+
+test('install: another clone that Chrome uses is not replaced without asking', { skip: process.platform === 'win32' && 'the registry of this user stays out of the tests' }, () => {
+  const pc = computer();
+  pc.env.HOME = path.join(path.dirname(pc.home), 'user');
+  const chrome = path.join(pc.env.HOME, ...(process.platform === 'darwin' ? ['Library', 'Application Support', 'Google', 'Chrome'] : ['.config', 'google-chrome']), 'NativeMessagingHosts');
+  const launcher = path.join(pc.env.HOME, 'other clone', 'dsh-browser-bridge', 'host', 'launch.sh');
+  for (const [file, text] of [[launcher, '#!/bin/sh\n'], [path.join(chrome, 'com.dsh.browser.json'), JSON.stringify({ path: launcher })]]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  }
+  assert.match(pc.run('install').text, /already uses the bridge of another copy: .*other clone/);
+});
+
+test('mark: one per process, the dead ones go', () => {
+  const folder = path.join(base, 'marks');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, '999999.json'), '{"startedAt":1}');
+  assert.equal(loadedMarks(folder)[0].alive, false);
+  noteLoaded(folder);
+  const [mark, ...more] = loadedMarks(folder);
+  assert.deepEqual([mark.pid, mark.alive, more.length], [process.pid, true, 0]);
+  assert.ok(Math.abs(mark.startedAt - (Date.now() - process.uptime() * 1000)) < 2000);
 });

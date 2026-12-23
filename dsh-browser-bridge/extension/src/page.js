@@ -6,6 +6,7 @@ import { drawUntil } from './draw.js';
 import { callInFrame, callOnObject, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
 import { assertAllowed } from './policy.js';
+import { methodOf } from './requests.js';
 import { sleep } from './util.js';
 
 export const DEFAULT_WAIT_MS = 10000;
@@ -142,10 +143,21 @@ export const LIST_GROWS_MS = 2500;
 
 // Chrome asks a person before it sends a form a second time, but not a program.
 async function assertSafeReload(tab) {
-  const { currentIndex, entries } = await send(tab, 'Page.getNavigationHistory');
-  const unknown = !tab.navigations && entries[currentIndex].transitionType === 'form_submit';
-  if (!tab.fromPost && !unknown) return;
-  throw new BridgeError('RELOAD_WOULD_RESEND', 'this page came from a sent form, and reloading would send the form again', { next: `To see the current state open the address itself: browser_navigate with url ${JSON.stringify(entries[currentIndex].url.slice(0, 300))}.` });
+  const [{ frameTree }, { currentIndex, entries }] = await Promise.all([send(tab, 'Page.getFrameTree'), send(tab, 'Page.getNavigationHistory')]);
+  const method = await methodOf(tab.tabId, frameTree.frame.loaderId);
+  // The page came while nobody was attached. The history knows that a form led here,
+  // but not which kind; a link to a place in the page is an entry of its own.
+  const address = (entry) => entry.url.split('#')[0];
+  const here = entries.slice(0, currentIndex + 1).reverse();
+  const others = here.findIndex((entry) => address(entry) !== address(here[0]));
+  const perhaps = !method && here.slice(0, others < 0 ? undefined : others).some((entry) => entry.transitionType === 'form_submit');
+  if (method === 'POST' || perhaps) throw wouldResend(entries[currentIndex].url, perhaps);
+}
+
+export function wouldResend(url, perhaps = false) {
+  return new BridgeError('RELOAD_WOULD_RESEND', perhaps ? 'this page came from a form, and reloading may send that form again' : 'this page came from a sent form, and reloading would send the form again', {
+    next: `To see the current state open the address itself: browser_navigate with url ${url ? JSON.stringify(url.slice(0, 300)) : 'of the page'}.`,
+  });
 }
 
 export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {}, job) {
@@ -165,9 +177,8 @@ export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {
 
 export async function screenshot(tab, target, { format = 'png', fullPage = false } = {}, controlled) {
   if (controlled) await emulateFocus(tab);
-  const { skipped } = await listFrames(tab);
-  const closed = skipped.find((text) => text.startsWith('the user closed'));
-  if (closed) throw new BridgeError('SITE_BLOCKED', `the picture would show a part of a closed site (${closed})`, { next: 'Read the page with browser_ax, which leaves that part out.' });
+  const { closed } = await listFrames(tab);
+  for (const frame of closed) if (await frameShows(tab, frame, fullPage || Boolean(target))) throw new BridgeError('SITE_BLOCKED', `the picture would show a part of a closed site (${frame.message})`, { next: 'Read the page with browser_ax, which leaves that part out.' });
   const params = { format, ...(format === 'jpeg' ? { quality: 80 } : {}) };
   if (target || fullPage) {
     const { cssContentSize: size, cssVisualViewport: view } = await send(tab, 'Page.getLayoutMetrics');
@@ -188,6 +199,24 @@ export async function screenshot(tab, target, { format = 'png', fullPage = false
   }
   const { data } = await drawUntil(tab, capture(tab, params));
   return { data, format, clipped: Boolean(fullPage && params.clip.height === FULL_PAGE_HEIGHT) };
+}
+
+// Many pages carry a frame that nobody sees, for counting visits or against robots.
+async function frameShows(tab, { frameId, sessionId }, everywhere) {
+  try {
+    const { backendNodeId } = await send(tab, 'DOM.getFrameOwner', { frameId }, { sessionId });
+    const { quads } = await send(tab, 'DOM.getContentQuads', { backendNodeId }, { sessionId });
+    const { cssLayoutViewport: view, cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, { sessionId });
+    return quads.some((quad) => {
+      const xs = [quad[0], quad[2], quad[4], quad[6]], ys = [quad[1], quad[3], quad[5], quad[7]];
+      const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      if (right - left < 3 || bottom - top < 3) return false;
+      return everywhere ? right + visual.pageX > 0 && bottom + visual.pageY > 0 : right > 0 && bottom > 0 && left < view.clientWidth && top < view.clientHeight;
+    });
+  } catch (error) {
+    if (error.code !== 'CHROME_ERROR') throw error;
+    return !/box model|compute content quads/i.test(error.message); // no box: display none
+  }
 }
 
 // Now and then Chrome never answers a capture, and a second request gets both

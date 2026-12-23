@@ -256,7 +256,9 @@ export const logFile = (channel) => path.join(os.tmpdir(), channel === 'dev' ? '
 // Version 1 wrote addresses and typed text into its log. Nobody should send that
 // file along because it lies next to the new one.
 function forgetOldLog() {
-  for (const name of ['dsh-browser-bridge.log', 'dsh-browser-bridge.log.old']) fs.rmSync(path.join(os.tmpdir(), name), { force: true });
+  for (const name of ['dsh-browser-bridge.log', 'dsh-browser-bridge.log.old']) {
+    try { fs.rmSync(path.join(os.tmpdir(), name), { force: true }); } catch { /* somebody has it open; the next start tries again */ }
+  }
 }
 
 export async function main(argv = process.argv.slice(2)) {

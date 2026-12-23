@@ -7,6 +7,7 @@
 //   node bootstrap/dsh-plugins.mjs rollback   back to the version before the last update
 //
 // Options: --dry-run, --home=<DSH_HOME>, --profile=<name>, --without=<plugin,plugin>,
+//          --with=<plugin> (offer one again that was left out),
 //          --take-over (let Chrome use this clone instead of another), --no-register
 //
 // The clone is the installation: DSH links the plugin folders and Chrome loads the
@@ -20,11 +21,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadedMarks } from './loaded-mark.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SCRIPT), '..');
 const STATE = path.join(ROOT, '.dsh-plugins-state.json');
-const LOADED = path.join(ROOT, '.dsh-plugins-loaded.json'); // written by the bridge plugin when DSH loads it
 const BRANCH = 'main';
 const PLUGIN_FOLDERS = ['artifact-panes/', 'dsh-computer-use/', 'dsh-browser-bridge/plugin/'];
 const CHROME_PARTS = /^dsh-browser-bridge\/(extension\/|host\/|plugin\/(pipe\.mjs|package\.json))/;
@@ -37,6 +38,7 @@ const value = (name) => words.find((word) => word.startsWith(`--${name}=`))?.sli
 const dry = flag('dry-run');
 const home = value('home') || process.env.DSH_HOME;
 const profile = value('profile') || process.env.DSH_PROFILE || 'desktop';
+const listed = (name) => (value(name) || '').split(',').filter(Boolean);
 
 const todo = { agent: [], user: [] }; // what is left, and for whom
 const say = (text) => console.log(text);
@@ -50,17 +52,25 @@ class Stop extends Error {}
 const SANDBOXED = 'This shell runs in the DSH sandbox, which cannot do this.\nRun the same command again with sandbox_permissions "danger-full-access" and a justification such as "The user asked to update the DSH plugins". DSH then asks the user once.';
 const DENIED = /EPERM|EACCES|permission denied|operation not permitted|access is denied|read-only file system|0xC0000022/i;
 
+// Git also says "permission denied" about a missing SSH key or a file in use. It is
+// the sandbox only when this process may not write into the clone either.
+function mayWriteToClone() {
+  const inside = path.join(ROOT, '.git');
+  const probe = path.join(fs.statSync(inside).isDirectory() ? inside : ROOT, `dsh-plugins-probe-${process.pid}`);
+  try { fs.writeFileSync(probe, ''); fs.rmSync(probe); return true; } catch { return false; }
+}
+
 function run(file, args, { quiet = false } = {}) {
   const result = spawnSync(file, args, { cwd: ROOT, encoding: 'utf8', windowsHide: true, env: { ...process.env, LC_ALL: 'C' } });
   if (result.error && DENIED.test(result.error.code)) throw new Stop(SANDBOXED);
   if (result.error) throw new Stop(`${file} could not be started: ${result.error.message}`);
   const errors = result.stderr.trim();
-  if (result.status !== 0 && DENIED.test(errors)) throw new Stop(`${SANDBOXED}\n(${errors.split('\n')[0]})`);
+  if (result.status !== 0 && DENIED.test(errors) && !mayWriteToClone()) throw new Stop(`${SANDBOXED}\n(${errors.split('\n')[0]})`);
   if (result.status !== 0 && !quiet) throw new Stop(`${file} ${args.join(' ')} failed:\n${errors || result.stdout.trim()}`);
   return { ok: result.status === 0, text: result.stdout.trim(), errors };
 }
 const git = (...args) => run('git', args).text;
-const commits = (range, format = '%h %s') => git('log', `--format=${format}`, range).split('\n').map((line) => `  ${line}`).join('\n');
+const commits = (range, format = '%h %s', ...more) => git('log', `--format=${format}`, range, ...more).split('\n').map((line) => `  ${line}`).join('\n');
 
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const state = readJson(STATE) || {};
@@ -103,26 +113,25 @@ function update() {
   say(commits(`${before}..${target}`, '%s'));
   if (dry) { say('Dry run: nothing was changed.'); return 0; }
   git('merge', '--ff-only', '--quiet', target);
-  remember({ previous: before, current: target, applied: state.applied || before });
+  remember({ previous: before, applied: state.applied || before });
   return handOver(before);
 }
 
 async function rollback() {
   assertClean('The rollback');
   assertBranch('The rollback');
-  const { previous, current } = state;
+  const { previous } = state;
   if (!previous) throw new Stop('There is no earlier version to go back to: no update has run on this computer.');
   const before = git('rev-parse', 'HEAD');
   if (previous === before) throw new Stop(`This already is the version before the last update (${short(before)}).`);
-  if (before !== current) {
-    throw new Stop(`The rollback stopped: the clone is not at the version the last update brought. A rollback would drop these commits:\n${commits(`${current || previous}..${before}`)}\nAsk the user what to do with them.`);
-  }
+  const own = commits(`${previous}..${before}`, '%h %s', '--not', `origin/${BRANCH}`).trim();
+  if (own) throw new Stop(`The rollback stopped: it would drop these commits, which exist only on this computer:\n  ${own}\nAsk the user what to do with them.`);
   say(`Back: ${short(before)} → ${short(previous)}`);
   if (dry) { say('Dry run: nothing was changed.'); return 0; }
   const knowsThisScript = run('git', ['cat-file', '-e', `${previous}:bootstrap/dsh-plugins.mjs`], { quiet: true }).ok;
   git('reset', '--keep', previous);
-  remember({ current: previous });
   if (knowsThisScript) return handOver(before);
+  remember({ applied: previous, restartSince: undefined, reloadDue: undefined });
   return backToVersionOne();
 }
 
@@ -162,12 +171,14 @@ async function apply(from, { register = false } = {}) {
     installUpdateSkill();
     removeOldSkillCopies();
     remember({
-      applied: head, current: head,
-      ...(moved && !state.previous ? { previous: from } : {}),
-      // Kept until DSH has loaded the plugins again, however often this runs.
+      applied: head,
+      // A rollback moves to an older version and keeps the way back as it is.
+      ...(moved && isAncestor(from, head) ? { previous: from } : {}),
+      // Both are kept until DSH and Chrome really run the new files, however often this runs.
       ...(files.some((file) => PLUGIN_FOLDERS.some((folder) => file.startsWith(folder))) ? { restartSince: Date.now() } : {}),
+      ...(files.some((file) => CHROME_PARTS.test(file)) ? { reloadDue: Date.now() } : {}),
     });
-    if (files.some((file) => CHROME_PARTS.test(file))) await reloadExtension(setup);
+    if (state.reloadDue) await reloadExtension(setup);
   }
   return report();
 }
@@ -181,35 +192,47 @@ function keepOldManifest({ manifest }) {
 function registerHost(setup) {
   const place = setup.layout();
   const now = setup.registeredManifest(place);
-  const foreign = now && !sameFile(now, place.manifest) && process.platform === 'win32' && fs.existsSync(now);
+  // On a Mac Chrome has a copy of the manifest, so what counts is the host it names.
+  const host = now && !sameFile(now, place.manifest) && readJson(now)?.path;
+  const foreign = host && !sameFile(host, place.launcher) && fs.existsSync(host);
   if (foreign && !flag('take-over')) {
     setup.prepare();
-    forUser(`Chrome already uses the bridge of another copy: ${path.dirname(path.dirname(now))}. Decide which copy to keep; to switch to this one, run install with --take-over.`);
+    forUser(`Chrome already uses the bridge of another copy: ${path.dirname(path.dirname(host))}. Decide which copy to keep; to switch to this one, run install with --take-over.`);
     return;
   }
   if (flag('no-register')) setup.prepare(); else setup.register();
 }
 
-// Tab ownership ends with a reload, so agents at work are not interrupted.
-async function reloadExtension({ createBroker, reloadExtension: askForReload }) {
+// Does Chrome run the extension files that are on disk? The version alone does not
+// say it: a change without a new version number is a change too.
+async function extensionIsReloaded({ createBroker }) {
   const broker = createBroker();
-  try {
-    const busy = await broker.request({ op: 'overview' }).then(({ tabs }) => tabs.length, () => 0);
-    if (busy) { forUser('Agents work in Chrome right now. When they are done, press Reload on DSH Browser Bridge in chrome://extensions.'); return; }
-    if (!(await askForReload())) return; // the check below names the next step
-    say('Chrome reloads the extension.');
-    for (let i = 0; i < 40; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      try { if ((await broker.versions()).extension.version === bridgeVersion()) return; } catch { /* Chrome is starting the new host */ }
-    }
-  } finally { broker.close(); }
+  try { return (await broker.versions()).extension.loadedAt > state.reloadDue; } catch { return false; } finally { broker.close(); }
+}
+
+// Tab ownership ends with a reload, so agents at work are not interrupted. When it
+// is not known whether somebody works, the reload is left to the user as well.
+async function reloadExtension(bridge) {
+  if (await extensionIsReloaded(bridge)) return;
+  const held = await bridge.askAcrossVersions('overview');
+  if (!held?.ok || held.data.tabs.length) return;
+  if (!(await bridge.askAcrossVersions('extension.reload'))?.ok) return;
+  say('Chrome reloads the extension.');
+  for (let i = 0; i < 40 && !(await extensionIsReloaded(bridge)); i += 1) await new Promise((resolve) => setTimeout(resolve, 500));
+}
+
+async function checkReload(bridge) {
+  if (!state.reloadDue) return;
+  if (await extensionIsReloaded(bridge)) { remember({ reloadDue: undefined }); return; }
+  if (!todo.user.some((text) => /press Reload/i.test(text))) forUser('When no agent works in Chrome, press Reload on DSH Browser Bridge in chrome://extensions: Chrome still runs its files from before the update.');
 }
 
 const bridgeVersion = () => readJson(path.join(ROOT, 'dsh-browser-bridge/plugin/package.json')).version;
 
 // --- skills --------------------------------------------------------------------
 
-// DSH reads the user's skills from <DSH_HOME>/skills.
+// DSH reads the user's skills from <DSH_HOME>/skills. The installer of version 1 put
+// its copies into <DSH_HOME>/.dsh/skills.
 function installUpdateSkill() {
   if (!home) { forAgent('Run this again with --home=<DSH_HOME>: without it the update skill could not be installed.'); return; }
   const text = fs.readFileSync(path.join(ROOT, 'bootstrap/skills', UPDATE_SKILL, 'SKILL.md'), 'utf8').replaceAll('__CLONE__', ROOT.split(path.sep).join('/'));
@@ -227,8 +250,8 @@ const OLD_COPIES = { 'computer-use': 'bootstrap/skills/computer-use/SKILL.md' };
 
 function removeOldSkillCopies() {
   if (!home) return;
-  for (const [name, source] of Object.entries(OLD_COPIES)) {
-    const file = path.join(home, 'skills', name, 'SKILL.md');
+  for (const [name, source, folder] of Object.entries(OLD_COPIES).flatMap((copy) => [[...copy, 'skills'], [...copy, '.dsh/skills']])) {
+    const file = path.join(home, folder, name, 'SKILL.md');
     if (!fs.existsSync(file)) continue;
     const mine = hash(fs.readFileSync(file, 'utf8'));
     const ours = run('git', ['log', '--format=%H', '--diff-filter=AM', '--', source], { quiet: true }).text.split('\n').filter(Boolean)
@@ -266,21 +289,30 @@ const isOlder = (have, want) => {
   return false;
 };
 
+let present = 0; // plugins of this repository in the profile
+
 function checkPlugins() {
   if (!home) { forAgent('Run this again with --home=<DSH_HOME> to check the plugins.'); return; }
   const file = path.join(home, 'profiles', profile, 'package.json');
   const manifest = readJson(file);
   if (!manifest) { forAgent(`There is no DSH profile "${profile}" in ${home}. Pass --profile=<name> of the profile the user works in, usually desktop.`); return; }
   const installed = manifest.dependencies || {};
-  const without = new Set([...(state.without || []), ...(value('without') || '').split(',').filter(Boolean)]);
-  const seen = new Set(state.seen || []);
-  for (const { kind, name, folder, version, target } of wantedPlugins()) {
+  // What the user left out is remembered for this profile only. A profile without
+  // any of the plugins is a new one, or it was reset.
+  const key = `${path.resolve(home)} | ${profile}`.toLowerCase();
+  const known = state.profiles?.[key] || {};
+  const wanted = wantedPlugins();
+  const again = listed('with');
+  const without = new Set([...(known.without || []), ...listed('without')].filter((name) => !again.includes(name)));
+  const seen = new Set(wanted.some(({ name }) => installed[name]) ? (known.seen || []).filter((name) => !again.includes(name)) : []);
+  for (const { kind, name, folder, version, target } of wanted) {
     const have = String(installed[name] || '');
     if (have) { seen.add(name); without.delete(name); }
     // Something the user removed or declined does not come back with an update.
-    else if (without.has(name) || seen.has(name)) { say(`left out by the user: ${name}`); continue; }
+    else if (without.has(name) || seen.has(name)) { say(`left out by the user: ${name} (--with=${name} offers it again)`); continue; }
     if (!have) forAgent(`Install ${name}: plugin_manager {"action": "install_bundle", "target": ${JSON.stringify(folder || target)}}\n   If the user does not want it, run this again with --without=${name}`);
     else if (kind === 'local') {
+      present += 1;
       const link = /^(link|file):/.test(have) ? path.resolve(path.dirname(file), have.replace(/^(link|file):/, '')) : null;
       if (link && sameFile(link, folder)) say(`ok   ${name}`);
       else forUser(`${name} comes from another place (${have}). Decide which copy DSH should use.`);
@@ -290,21 +322,25 @@ function checkPlugins() {
       else say(`ok   ${name} ${have}`); // newer, or the user's own source
     }
   }
-  remember({ without: [...without], seen: [...seen] });
+  remember({ profiles: { ...state.profiles, [key]: { without: [...without], seen: [...seen] } } });
 }
 
 function checkRestart() {
-  if (!state.restartSince) return;
-  const loaded = readJson(LOADED);
-  if (loaded && loaded.at > state.restartSince) { remember({ restartSince: undefined }); return; }
+  if (!state.restartSince || !present) return;
+  // Another DSH that started later, such as a run without a window, says nothing
+  // about one that is still running the old files.
+  const marks = loadedMarks();
+  const isNew = ({ startedAt }) => startedAt > state.restartSince;
+  if (marks.some(isNew) && !marks.some((mark) => mark.alive && !isNew(mark))) { remember({ restartSince: undefined }); return; }
   forUser('Restart DeepSeek Harness when it suits you: it still runs the plugins from before the update.');
 }
 
 async function report() {
   say(`\nVersion ${short(git('rev-parse', 'HEAD'))}, browser bridge ${bridgeVersion()}`);
   checkPlugins();
-  const { check } = await bridgeParts();
-  for (const { ok, text, next, who } of await check()) { if (ok) say(`ok   ${text}`); else (who === 'agent' ? forAgent : forUser)(`${text}: ${next}`); }
+  const bridge = await bridgeParts();
+  for (const { ok, text, next, who } of await bridge.check()) { if (ok) say(`ok   ${text}`); else (who === 'agent' ? forAgent : forUser)(`${text}: ${next}`); }
+  await checkReload(bridge);
   checkRestart();
   return finish();
 }
@@ -332,7 +368,7 @@ const COMMANDS = {
 
 try {
   if (!Object.hasOwn(COMMANDS, command || '')) {
-    console.error('usage: node bootstrap/dsh-plugins.mjs install|update|check|rollback [--dry-run] [--home=<DSH_HOME>] [--profile=<name>] [--without=<plugin>]');
+    console.error('usage: node bootstrap/dsh-plugins.mjs install|update|check|rollback [--dry-run] [--home=<DSH_HOME>] [--profile=<name>] [--without=<plugin>] [--with=<plugin>]');
     process.exitCode = 2;
   } else process.exitCode = (await COMMANDS[command]()) || 0;
 } catch (error) {

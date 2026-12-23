@@ -1,13 +1,15 @@
 // The page as a short outline with references the agent can act on.
 //
 // A reference such as s3e14 belongs to snapshot 3 of this tab for this agent. It
-// stays valid while the document, the element, its role and its name are the
-// same, so a whole form can be filled from one snapshot.
+// stays valid while the document, the element, its role and its name are the same,
+// and while it stands in the same row (same.js), so a whole form can be filled from
+// one snapshot.
 
 import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
 import { callOnObject, listFrames, objectOf } from './frames.js';
 import * as inPage from './in-page.js';
+import { sameThing } from './same.js';
 import { clip, quietly } from './util.js';
 
 const KEEP = 12;           // snapshots remembered per agent and tab; each action adds one
@@ -34,17 +36,22 @@ let counter = 0;
 let reserved = 0;
 let reserving = null;
 
-function reserve() {
-  reserving = reserving || (async () => {
-    const { snapshotBlock = 0 } = (await quietly(() => chrome.storage.local.get('snapshotBlock'))) || {};
-    await quietly(() => chrome.storage.local.set({ snapshotBlock: snapshotBlock + BLOCK }));
-    counter = snapshotBlock;
-    reserved = snapshotBlock + BLOCK;
-    reserving = null;
-  })();
-  return reserving;
+async function reserve() {
+  const { snapshotBlock = 0 } = (await quietly(() => chrome.storage.local.get('snapshotBlock'))) || {};
+  const start = Math.max(counter, snapshotBlock);
+  await quietly(() => chrome.storage.local.set({ snapshotBlock: start + BLOCK }));
+  counter = start;
+  reserved = start + BLOCK;
+  reserving = null;
 }
 
+// The only place that hands out numbers. The check and the step happen without a
+// pause between them, so two readers never get the same one.
+async function nextNumber() {
+  while (counter >= reserved) await (reserving = reserving || reserve());
+  counter += 1;
+  return counter;
+}
 
 const roleOf = (node) => (node.role && node.role.value) || '';
 const nameOf = (node) => clip(node.name && node.name.value, 200);
@@ -63,12 +70,11 @@ export async function takeSnapshot(tab, owner, { mode = 'interactive', limit, cu
   const root = ref ? await resolveRef(tab, owner, ref) : null;
   const { entries, skipped } = await readTab(tab, mode, root);
   if (!root) views.set(key, known(mode === 'content' ? entries : (await readTab(tab, 'content', null)).entries));
-  const snapshot = keepSnapshot(key, query ? search(entries, query) : entries);
+  const snapshot = await keepSnapshot(key, query ? search(entries, query) : entries);
   return { ...page(snapshot, 0, size), ...(skipped.length ? { unreadFrames: skipped } : {}) };
 }
 
 async function readTab(tab, mode, root) {
-  if (counter + 5 >= reserved) await reserve();
   const { frames, skipped } = await listFrames(tab);
   const inside = root ? frames.filter((frame) => frame.frameId === root.frame.frameId) : frames.filter((frame) => !frame.parent);
   const entries = [];
@@ -76,8 +82,8 @@ async function readTab(tab, mode, root) {
   return { entries: mode === 'content' ? withoutRepeats(entries) : entries, skipped };
 }
 
-function keepSnapshot(key, entries) {
-  const snapshot = { n: ++counter, entries };
+async function keepSnapshot(key, entries) {
+  const snapshot = { n: await nextNumber(), entries };
   entries.forEach((entry, i) => { entry.ref = `s${snapshot.n}e${i + 1}`; });
   store.set(key, [...(store.get(key) || []), snapshot].slice(-KEEP));
   return snapshot;
@@ -100,13 +106,13 @@ export async function changesSince(tab, owner, { newPage = false } = {}) {
   views.set(key, now);
   if (newPage || !entries.some((entry) => seen.has(identity(entry)))) {
     const small = entries.length <= NEW_PAGE_SHOWN;
-    const snapshot = keepSnapshot(key, small ? entries : (await readTab(tab, 'interactive', null)).entries);
+    const snapshot = await keepSnapshot(key, small ? entries : (await readTab(tab, 'interactive', null)).entries);
     return { page: { ...page(snapshot, 0, NEW_PAGE_SHOWN), ...(small ? {} : { textsLeftOut: true }) } };
   }
   const changed = entries.filter((entry) => seen.get(identity(entry)) !== words(entry));
   const gone = [...seen].filter(([id]) => !now.has(id)).map(([, text]) => text.trim());
   if (!changed.length && !gone.length) return { none: true };
-  const snapshot = keepSnapshot(key, changed.map((entry) => ({ ...entry, depth: 0 })));
+  const snapshot = await keepSnapshot(key, changed.map((entry) => ({ ...entry, depth: 0 })));
   return {
     changed: snapshot.entries.slice(0, CHANGES_SHOWN).map((entry) => `${line(entry)}${seen.has(identity(entry)) ? '' : ' (new)'}`),
     ...(changed.length > CHANGES_SHOWN ? { more: changed.length - CHANGES_SHOWN } : {}),
@@ -192,7 +198,11 @@ async function readFrame(tab, frame, context) {
   if (!layout) return;
   if (mode !== 'full' && !from) mergeClickable(entries, start, layout, frame, mode);
   const own = entries.slice(start).filter((entry) => entry.frame === frame);
-  for (const entry of own) if (ACTIONABLE.has(entry.axRole) || entry.axRole === 'clickable') entry.row = layout.rowOf(entry.backendNodeId);
+  for (const entry of own) {
+    if (!ACTIONABLE.has(entry.axRole) && entry.axRole !== 'clickable') continue;
+    const { row } = layout.around(entry.backendNodeId) || {};
+    if (row) Object.assign(entry, { row: row.text, inRow: row.words });
+  }
   // Ten buttons "Delete" are told apart by the row they stand in.
   const names = new Map();
   for (const entry of own) if (entry.row) names.set(entry.role + entry.name, (names.get(entry.role + entry.name) || 0) + 1);
@@ -299,6 +309,31 @@ async function pageLayout(tab, frame) {
     }
     return clip(words.filter(Boolean).join(' '), max);
   };
+  // The same as a list, one item per piece of text: what same.js compares. One
+  // object per element, shared by everything that stands in it.
+  const words = new Map();
+  const wordsOf = (root) => {
+    if (words.has(root)) return words.get(root);
+    const found = { parts: [], cut: false };
+    let length = 0;
+    for (let i = root + 1; i < parentOf.length && parentOf[i] >= root; i += 1) {
+      if (nodes.nodeType[i] !== 3 || !cursor.has(i)) continue;
+      const text = clip(strings[nodes.nodeValue[i]] || '', 200);
+      if (!text) continue;
+      if (length > 600) { found.cut = true; break; }
+      found.parts.push(text);
+      length += text.length;
+    }
+    words.set(root, found);
+    return found;
+  };
+  const beside = (index) => () => {
+    const list = [];
+    for (let i = parentOf[index] + 1; i < parentOf.length && parentOf[i] >= parentOf[index]; i += 1) {
+      if (i !== index && parentOf[i] === parentOf[index] && nodes.nodeName[i] === nodes.nodeName[index]) list.push(wordsOf(i).parts);
+    }
+    return list;
+  };
   const isLabel = (index) => strings[nodes.nodeName[index]] === 'LABEL';
   // The row, list item or card around an element, as text.
   const rowTags = new Set(['LI', 'TR', 'ARTICLE']);
@@ -308,18 +343,21 @@ async function pageLayout(tab, frame) {
     for (let i = 0; i < pairs.length; i += 2) if (strings[pairs[i]] === 'role') return strings[pairs[i + 1]];
     return '';
   };
-  const rowOf = (backendNodeId) => {
+  // An element and its row: { text, words, others() } each. Null when it is not drawn.
+  const about = (index) => ({ text: textOf(index, 200), words: wordsOf(index), others: beside(index) });
+  const around = (backendNodeId) => {
     const at = order.get(backendNodeId);
-    for (let i = at === undefined ? -1 : parentOf[at]; i >= 0; i = parentOf[i]) {
-      if (rowTags.has(strings[nodes.nodeName[i]]) || rowRoles.has(roleAt(i))) return textOf(i, 200) || undefined;
+    if (at === undefined || !cursor.has(at)) return null;
+    for (let i = parentOf[at]; i >= 0; i = parentOf[i]) {
+      if ((rowTags.has(strings[nodes.nodeName[i]]) || rowRoles.has(roleAt(i))) && wordsOf(i).parts.length) return { own: about(at), row: about(i) };
     }
-    return undefined;
+    return { own: about(at), row: null };
   };
-  return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, isLabel, rowOf };
+  return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, wordsOf, isLabel, around };
 }
 
 function mergeClickable(entries, start, found, frame, mode) {
-  const { order, parentOf, candidates, backend, textOf, isLabel } = found;
+  const { order, parentOf, candidates, backend, textOf, wordsOf, isLabel } = found;
   const own = entries.slice(start).filter((entry) => entry.frame === frame && order.has(entry.backendNodeId));
   const actionable = new Set(own.filter((entry) => ACTIONABLE.has(entry.axRole)).map((entry) => order.get(entry.backendNodeId)));
   const inside = (index, set) => { for (let i = index; i >= 0; i = parentOf[i]) if (set.has(i)) return true; return false; };
@@ -335,7 +373,7 @@ function mergeClickable(entries, start, found, frame, mode) {
     const name = textOf(index);
     if (!name) continue;
     chosen.add(index);
-    added.push({ index, entry: { role: 'clickable', axRole: 'clickable', name, states: {}, frame, backendNodeId: backend[index] } });
+    added.push({ index, entry: { role: 'clickable', axRole: 'clickable', name, states: {}, frame, backendNodeId: backend[index], itself: wordsOf(index) } });
   }
   if (!added.length) return;
 
@@ -364,7 +402,7 @@ function mergeClickable(entries, start, found, frame, mode) {
 function find(owner, tabId, ref) {
   const [, n, e] = /^s(\d+)e(\d+)$/.exec(String(ref || '').trim()) || [];
   if (!n) throw new BridgeError('INVALID_REF', `${JSON.stringify(ref)} is not a reference`, { next: 'Use a reference such as s3e14 from browser_ax.' });
-  const snapshot = (store.get(`${owner.id}|${tabId}`) || []).find((item) => item.n === Number(n));
+  const snapshot = (store.get(`${owner.id}|${tabId}`) || []).findLast((item) => item.n === Number(n));
   const entry = snapshot && snapshot.entries[Number(e) - 1];
   if (!entry) throw new BridgeError('STALE_REF', `${ref} does not belong to a snapshot you took of this tab`, { next: 'Read the tab with browser_ax and use a reference from that answer.' });
   return entry;
@@ -372,7 +410,7 @@ function find(owner, tabId, ref) {
 
 // Checks that the reference still means what the agent saw, and returns the
 // element ready for use. A changed element comes back with a new reference.
-export async function resolveRef(tab, owner, ref) {
+export async function resolveRef(tab, owner, ref, { told = false } = {}) {
   const entry = find(owner, tab.tabId, ref);
   if (!entry.backendNodeId) throw new BridgeError('INVALID_REF', `${ref} has no element behind it`, { next: 'Use the element next to it.' });
   const { frames } = await listFrames(tab);
@@ -381,33 +419,42 @@ export async function resolveRef(tab, owner, ref) {
   if (!frame) throw gone();
   const objectId = await objectOf(tab, frame, entry.backendNodeId);
   if (!objectId) throw gone();
-  const changed = (now) => {
-    const kept = store.get(`${owner.id}|${tab.tabId}`);
-    const snapshot = { n: ++counter, entries: [now] };
-    now.ref = `s${snapshot.n}e1`;
-    store.set(`${owner.id}|${tab.tabId}`, [...kept, snapshot].slice(-KEEP));
-    return new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(now)}`, {
-      next: `If this is still the element you want, use ${now.ref}; otherwise read the tab again.`,
+  // `told`: the agent sees the present text now, so a number that goes on running
+  // does not make the new reference stale again.
+  const changed = async (now) => {
+    const snapshot = await keepSnapshot(`${owner.id}|${tab.tabId}`, [{ ...now, near: now.row && clip(now.row, 80), told: true }]);
+    const [shown] = snapshot.entries;
+    return new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}`, {
+      next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.`,
     });
   };
-  if (entry.axRole === 'clickable') {
-    // The name was made from the visible words; compare the letters only.
-    const letters = (text) => text.replace(/[\s…]+/g, '').toLowerCase();
-    const now = await callOnObject(tab, frame, objectId, inPage.lettersOf);
-    if (!now.startsWith(letters(entry.name))) throw gone();
-  } else {
+  if (entry.axRole !== 'clickable') {
     const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId: entry.backendNodeId, fetchRelatives: false }, frame);
     const now = nodes.find((node) => node.backendDOMNodeId === entry.backendNodeId) || nodes[0];
     const role = now ? roleOf(now) : '';
     const name = now ? nameOf(now) : '';
-    if (role !== entry.axRole || (!SPOKEN.has(entry.axRole) && name !== entry.name)) throw changed(describe(now || {}, role, frame, 0, 'interactive'));
+    if (role !== entry.axRole || (!SPOKEN.has(entry.axRole) && name !== entry.name)) throw await changed({ ...describe(now || {}, role, frame, 0, 'interactive'), row: entry.row, inRow: entry.inRow });
   }
-  // Lists reuse their rows: the button "Delete" is the same one, the letter beside
-  // it is another.
-  if (entry.row) {
-    const layout = await pageLayout(tab, frame);
-    const row = layout ? layout.rowOf(entry.backendNodeId) : entry.row;
-    if (row !== entry.row) throw changed({ ...entry, row, near: clip(row, 80) });
+  if (entry.itself || entry.inRow) {
+    const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround);
+    const letters = (text) => text.replace(/\s+/g, '').toLowerCase();
+    const asBefore = ({ parts, cut }, text) => (cut ? text.startsWith(letters(parts.join(''))) : text === letters(parts.join('')));
+    // The quick look failed. Hidden words, slots and lists make it fail on a page that
+    // did not change, so now compare what Chrome draws with what it drew before.
+    if ((entry.itself && !asBefore(entry.itself, seen.own)) || (entry.inRow && !asBefore(entry.inRow, seen.row))) {
+      const layout = await pageLayout(tab, frame);
+      const now = layout && layout.around(entry.backendNodeId);
+      const same = (before, after) => after && sameThing(before.parts, after.words.parts, after.others(), { cut: before.cut || after.words.cut, told: told || entry.told });
+      if (now && ((entry.itself && !same(entry.itself, now.own)) || (entry.inRow && !same(entry.inRow, now.row)))) {
+        throw await changed({
+          ...entry, ...(entry.itself ? { name: clip(now.own.text, 80), itself: now.own.words } : {}),
+          row: now.row ? now.row.text : undefined, inRow: now.row ? now.row.words : undefined,
+        });
+      }
+      // The other references into this row start from its present text.
+      if (now && entry.itself) Object.assign(entry.itself, now.own.words);
+      if (now && entry.inRow && now.row) Object.assign(entry.inRow, now.row.words);
+    }
   }
   return { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
 }

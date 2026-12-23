@@ -72,10 +72,12 @@ async function press(tab, item, sessionId) {
 export async function pressKeys(tab, keys, sending, progress = () => {}) {
   const items = parseKeys(keys);
   await emulateFocus(tab);
-  const sessionId = await focusedSession(tab);
+  let { sessionId } = await focusedFrame(tab);
   sending();
   const pressed = [];
-  for (const item of items) {
+  for (const [i, item] of items.entries()) {
+    // TAB may lead into another frame, which has rules and a session of its own.
+    if (i && items[i - 1].key === 'Tab') ({ sessionId } = await focusedFrame(tab));
     pressed.push(item.combo);
     progress(pressed);
     await press(tab, item, sessionId);
@@ -84,19 +86,15 @@ export async function pressKeys(tab, keys, sending, progress = () => {}) {
 }
 
 // Keys go to the frame that holds the focus; a cross-site frame has its own
-// session, and the top session does not pass keys on to it.
-async function focusedSession(tab) {
-  if (!tab.children.size) return '';
+// session, and the top session does not pass keys on to it. The rules of the user
+// hold for every frame, also for those that share the session of the page.
+async function focusedFrame(tab) {
   const { frames } = await listFrames(tab);
-  let deepest = '';
-  let holder = null;
-  for (const frame of frames) {
-    if (!frame.sessionId) continue;
-    const state = await callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none');
-    if (state !== 'none' && state !== 'frame') { deepest = frame.sessionId; holder = frame; }
-  }
-  if (holder) assertFrameAllowed(tab, holder);
-  return deepest;
+  const states = await Promise.all(frames.map((frame) => callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none')));
+  const at = states.findLastIndex((state) => state !== 'none' && state !== 'frame');
+  if (at < 0) return { sessionId: '', kind: 'none' };
+  assertFrameAllowed(tab, frames[at]);
+  return { sessionId: frames[at].sessionId, kind: states[at] };
 }
 
 // Types like a person: every character is a key press, so suggestions, masks and
@@ -113,15 +111,14 @@ export async function typeText(tab, text, target, sending, progress = () => {}) 
     await callOnObject(tab, target.frame, target.objectId, inPage.hasFocus);
     sessionId = target.frame.sessionId;
   } else {
-    sessionId = await focusedSession(tab);
-    const { frames } = await listFrames(tab);
-    const states = await Promise.all(frames.filter((frame) => frame.sessionId === sessionId).map((frame) => callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none')));
-    kind = states.find((state) => state === 'line' || state === 'text');
-    if (!kind) throw new BridgeError('NOT_FOCUSED', 'no text field has the focus, so the text would be lost', { next: 'Pass the ref of the field.' });
+    ({ sessionId, kind } = await focusedFrame(tab));
+    if (!['line', 'text', 'rich'].includes(kind)) throw new BridgeError('NOT_FOCUSED', 'no text field has the focus, so the text would be lost', { next: 'Pass the ref of the field.' });
   }
   if (kind === 'line' && clean.includes('\n')) throw new BridgeError('UNSUPPORTED_INPUT', 'this field has one line, and the text has several', { next: 'Take the line breaks out. To press Enter after the text pass submit: true.' });
   sending();
-  if (clean.length > 800) { await send(tab, 'Input.insertText', { text: clean }, { sessionId }); return; }
+  // A line break alone makes an editor forget its place in the text; inside a longer
+  // text it becomes a paragraph.
+  if (clean.length > 800 || (kind === 'rich' && clean.includes('\n'))) { await send(tab, 'Input.insertText', { text: clean }, { sessionId }); return; }
   let typed = 0;
   for (const char of clean) {
     if (char === '\n' || char === '\t') await send(tab, 'Input.insertText', { text: char }, { sessionId });
@@ -149,19 +146,28 @@ export async function clickTarget(tab, target, { button = 'left', count = 1, mod
   }, 0);
   await emulateFocus(tab);
   await callOnObject(tab, target.frame, target.objectId, inPage.checkTarget);
-  const { x, y } = await pointOn(tab, target);
   const { sessionId } = target.frame;
+  let { x, y } = await pointOn(tab, target);
   sending();
-  // Chrome confirms a move only with the next frame. The press that follows makes
-  // it deliver the move first, so there is no need to wait here.
-  const moved = send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mask }, { sessionId });
-  moved.catch(() => {});
+  // The arriving mouse can move things: a menu it leaves closes, and the page below
+  // slides up. So look again before pressing.
+  for (let i = 0; i < 3; i += 1) {
+    await drawUntil(tab, send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mask }, { sessionId }));
+    const again = await pointOn(tab, target).catch((error) => { throw notPressed(error); });
+    if (again.x === x && again.y === y) break;
+    ({ x, y } = again);
+  }
   for (let n = 1; n <= count; n += 1) {
     const press = { x, y, button, modifiers: mask, clickCount: n };
     await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mousePressed', buttons: { left: 1, right: 2, middle: 4 }[button] }, { sessionId });
     await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mouseReleased', buttons: 0 }, { sessionId });
   }
-  await moved;
+}
+
+// Only the mouse has moved so far, so this is still a refusal, not an unknown outcome.
+function notPressed(error) {
+  if (error instanceof BridgeError && ['TARGET_COVERED', 'TARGET_HIDDEN', 'STALE_REF'].includes(error.code)) error.data = { ...error.data, applied: false };
+  return error;
 }
 
 export async function hoverTarget(tab, target, sending) {
@@ -194,6 +200,7 @@ async function tryPoints(tab, target) {
   const { cssLayoutViewport: view, cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, target.frame);
   let cover = 'another element';
   let seen = false;
+  const inner = []; // points where a part of the element takes the click
   for (const quad of quads) {
     const xs = [quad[0], quad[2], quad[4], quad[6]];
     const ys = [quad[1], quad[3], quad[5], quad[7]];
@@ -210,11 +217,15 @@ async function tryPoints(tab, target) {
         const above = await coveredFrame(tab, target.frame, point);
         if (!above) return { point, seen };
         cover = above;
+        inner.length = 0;
         break;
       }
+      if (hit.inner) inner.push({ point, by: hit.inner });
       if (fx === 0.5 && fy === 0.5) cover = hit.cover;
     }
   }
+  // One single part fills the whole element: then using it is using the element.
+  if (inner.length && inner.every(({ by }) => by === inner[0].by) && !(await coveredFrame(tab, target.frame, inner[0].point))) return { point: inner[0].point, seen };
   return { point: null, seen, cover };
 }
 
@@ -236,15 +247,15 @@ async function hitAt(tab, target, x, y) {
   let node;
   try { node = await send(tab, 'DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false }, target.frame); }
   catch (error) { if (error.code !== 'CHROME_ERROR') throw error; return { ok: false, cover: 'something outside the page' }; }
-  let ok = false;
+  let answer = 'no';
   try {
     // Both nodes must come from the same JavaScript world to be compared. A node of
     // another frame cannot be resolved there, and it is not our target either.
     const executionContextId = tab.worlds.get(`${target.frame.sessionId}:${target.frame.frameId}:${target.frame.loaderId}`);
     const { object } = await send(tab, 'DOM.resolveNode', { backendNodeId: node.backendNodeId, executionContextId }, target.frame);
-    ok = await callOnObject(tab, target.frame, target.objectId, inPage.reaches, { objectId: object.objectId });
+    answer = await callOnObject(tab, target.frame, target.objectId, inPage.reaches, { objectId: object.objectId });
   } catch (error) { if (error.code !== 'CHROME_ERROR') throw error; }
-  return ok ? { ok: true } : { ok: false, cover: await nameOfNode(tab, target.frame, node.backendNodeId) };
+  return answer === 'yes' ? { ok: true } : { ok: false, ...(answer === 'no' ? {} : { inner: answer }), cover: await nameOfNode(tab, target.frame, node.backendNodeId) };
 }
 
 async function nameOfNode(tab, frame, backendNodeId) {

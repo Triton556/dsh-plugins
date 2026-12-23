@@ -2,7 +2,7 @@
 // what is packed. Behaviour in Chrome is covered by test/e2e.mjs.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -12,12 +12,13 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLog, frameReader, startHost } from '../host/native-host.mjs';
 import { createBroker } from '../plugin/broker.mjs';
-import { siteList, workspaceFiles } from '../plugin/index.js';
+import { createRunner, siteList, workspaceFiles } from '../plugin/index.js';
 import { readSkill } from '../plugin/skill.mjs';
 import { bridgeAddress } from '../plugin/pipe.mjs';
 import { createStatusReader } from '../plugin/status.mjs';
-import { deadlineFor, renderError, renderResult, TOOLS } from '../plugin/tools.mjs';
+import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from '../plugin/tools.mjs';
 import { findNode, launcherText, layout } from '../setup.mjs';
+import { sameThing } from '../extension/src/same.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -203,20 +204,35 @@ test('host: an answer meant for the host before it reaches nobody', async () => 
   await second.end();
 });
 
-test('broker: another Chrome profile is not used without asking', async () => {
+test('broker: another Chrome profile is not used without asking, agent by agent', async () => {
   const name = freshName();
-  const profileHost = (profile) => hostWith((message, reply) => reply({ ok: true, data: message.op === 'hello' ? { protocol: 2, version: '2.0.0', profile } : profile }), name);
+  const profileHost = (profile) => hostWith((message, reply) => reply({ ok: true, data: message.op === 'hello' ? { protocol: 2, version: '2.0.0', profile } : { at: profile } }), name);
   const work = profileHost('work');
   await ready(work);
   const broker = createBroker({ pipe: name });
-  assert.equal(await broker.request({ op: 'open' }), 'work');
+  const as = (id) => (op) => broker.request({ op, owner: { id } });
+  const [a, b, c, late] = ['a', 'b', 'c', 'late'].map(as);
+  for (const ask of [a, b, c]) assert.equal((await ask('open')).at, 'work');
   await work.end();
   const personal = profileHost('personal');
   await ready(personal);
-  await assert.rejects(broker.request({ op: 'open' }), { code: 'BROWSER_CHANGED' });
-  await assert.rejects(broker.request({ op: 'overview' }), { code: 'BROWSER_CHANGED' });
-  assert.equal(await broker.request({ op: 'status' }), 'personal');
-  assert.equal(await broker.request({ op: 'open' }), 'personal');
+  assert.equal((await broker.request({ op: 'overview' })).at, 'personal', 'the line in DSH goes on');
+  // "a" looks at the status first: that is the notice, not the consent.
+  assert.equal((await a('status')).otherProfile, 'changed');
+  await assert.rejects(a('open'), { code: 'BROWSER_CHANGED' });
+  assert.equal((await a('status')).otherProfile, 'accepted');
+  assert.equal((await a('open')).at, 'personal');
+  assert.equal((await a('status')).otherProfile, undefined);
+  // The others were not asked.
+  await assert.rejects(b('open'), { code: 'BROWSER_CHANGED' });
+  await assert.rejects(b('open'), { code: 'BROWSER_CHANGED' });
+  assert.equal((await b('status')).otherProfile, 'accepted');
+  assert.equal((await b('open')).at, 'personal');
+  await assert.rejects(c('ax'), { code: 'BROWSER_CHANGED' });
+  assert.equal((await late('open')).at, 'personal', 'an agent that starts now works where the user wants it');
+  const text = (otherProfile) => renderStatus({ tabs: [], otherProfile }, { plugin: '2', extension: { version: '2' } }, { version: '2' });
+  assert.match(text('changed'), /ANOTHER CHROME PROFILE[\s\S]*Ask the user/);
+  assert.match(text('accepted'), /From now on/);
   broker.close();
   await personal.end();
 });
@@ -230,6 +246,40 @@ test('broker: one oversized call does not disturb the others', async () => {
   assert.equal(await fine, 1);
   broker.close();
   await host.end();
+});
+
+test('settings: every request carries the closed sites, the status too', async () => {
+  const sent = [];
+  const broker = { request: async (message) => { sent.push(message); return { tabs: [] }; }, versions: async () => ({ extension: { version: '2' } }), hostInfo: async () => ({ version: '2' }) };
+  const run = createRunner({ get: () => undefined }, broker, { blockedSites: ['mybank.example'] });
+  for (const op of ['status', 'tabs']) await run(TOOLS.find((tool) => tool.op === op), {}, { agent: { session: { id: 's' } } });
+  for (const { op, policy } of sent) assert.deepEqual(policy?.blockedSites, ['mybank.example'], op);
+});
+
+test('version 1 of the host is recognised without connecting to it', { skip: process.platform !== 'win32' && 'it was for Windows only' }, async () => {
+  const name = freshName();
+  let visitors = 0;
+  const old = net.createServer(() => { visitors += 1; });
+  await new Promise((resolve) => old.listen(`\\\\.\\pipe\\${name}`, resolve));
+  const broker = createBroker({ pipe: name });
+  await assert.rejects(broker.request({ op: 'tabs' }), (error) => error.code === 'PROTOCOL_MISMATCH' && /press Reload/.test(error.next));
+  assert.equal(visitors, 0);
+  await new Promise((resolve) => old.close(resolve));
+  await assert.rejects(broker.request({ op: 'tabs' }), { code: 'BROWSER_NOT_RUNNING' });
+});
+
+test('host: an old log that cannot be removed does not stop it', async () => {
+  const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bb-log-')));
+  fs.mkdirSync(path.join(temp, 'dsh-browser-bridge.log', 'in the way'), { recursive: true });
+  const child = spawn(process.execPath, [path.join(root, 'host', 'run.mjs'), `--pipe=${freshName()}`], { env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp }, stdio: ['pipe', 'ignore', 'pipe'] });
+  let errors = '';
+  child.stderr.on('data', (part) => { errors += part; });
+  const log = path.join(temp, 'dsh-bridge.log');
+  for (let i = 0; i < 100 && child.exitCode === null && !/listen/.test(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''); i += 1) await sleep(100);
+  assert.equal(child.exitCode, null, errors);
+  child.stdin.end();
+  await new Promise((resolve) => child.on('exit', resolve));
+  fs.rmSync(temp, { recursive: true, maxRetries: 5 });
 });
 
 test('settings: site lists take text or a list and never fail open', () => {
@@ -357,4 +407,22 @@ test('line in DSH: one entry per agent, plain words for every state', async () =
   assert.match(await shown({ state: 'connected', tabs: [] }), /^Браузер: готов/);
   assert.match(await shown({ state: 'missing', tabs: [] }), /^Браузер: не подключён \| Chrome закрыт/);
   assert.match(await shown({ state: 'outdated', tabs: [] }, 'en'), /^Browser: needs a restart/);
+});
+
+test('same row: life in a row is fine, another row is not', () => {
+  const same = (before, now, others = [], options) => sameThing(before, now, others, options);
+  const chair = ['Chair, ends in', '7', 's', 'Bid'];
+  assert.ok(same(['Lamp, ends in', '9', 's', 'Bid'], ['Lamp, ends in', '8', 's', 'Bid'], [chair]), 'a countdown');
+  assert.ok(!same(['Lamp, 9 s left', 'Bid'], ['Lamp, 8 s left', 'Bid'], [['Chair, 7 s left', 'Bid']]), 'the number is part of the name: ask once');
+  assert.ok(same(['Lamp, 9 s left', 'Bid'], ['Lamp, 8 s left', 'Bid'], [['Chair, 7 s left', 'Bid']], { told: true }), 'and then go on');
+  assert.ok(same(['Item 1', 'Total', '1', 'Delete'], ['Item 1', 'Total', '21', 'Delete'], [['Item 2', 'Total', '1', 'Delete']]), 'a sum');
+  assert.ok(same(['Anna', '10:05', 'Delete'], ['Anna', '10:05', 'Saved', 'Delete'], [['Boris', '10:05', 'Delete']]), 'a note was added');
+  assert.ok(same(['File'], ['File', 'New', 'Open'], [['Edit'], ['View']]), 'a menu opened');
+  assert.ok(!same(['Anna', 'Berlin', 'Edit'], ['Boris', 'Berlin', 'Edit'], [['Anna', 'Berlin', 'Edit']]), 'the row moved');
+  assert.ok(!same(['Active', 'Anna', 'Edit'], ['Active', 'Boris', 'Edit']), 'a word in the middle');
+  assert.ok(!same(['Order 1001', 'Cancel'], ['Order 1002', 'Cancel'], [['Order 1003', 'Cancel']], { told: true }), 'numbers tell the rows apart');
+  assert.ok(!same(['Invoice', '1001', 'Pay'], ['Invoice', '1002', 'Pay']), 'one row: the number may be its name');
+  assert.ok(same(['Invoice', '1001', 'Pay'], ['Invoice', '1002', 'Pay'], [], { told: true }), 'unless the agent knows');
+  assert.ok(!same(['Delete', 'Order 1001'], ['Delete', 'Order 1002'], [['Delete', 'Receipt 7']]), 'a button is no name');
+  assert.ok(!same(['Letter from Anna'], ['Letter from Zed'], [['Letter from Anna']]));
 });

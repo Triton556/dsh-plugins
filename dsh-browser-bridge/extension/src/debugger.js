@@ -6,6 +6,7 @@
 // attached between the calls of one agent and detaches after IDLE_DETACH_MS.
 
 import { BridgeError } from './errors.js';
+import { forgetRequests, noteRequest } from './requests.js';
 
 const PROTOCOL = '1.3';
 export const IDLE_DETACH_MS = 60000;
@@ -33,8 +34,7 @@ class TabSession {
     this.fileChooser = null;     // a file field whose system dialog was held back
     this.intercepting = false;   // system file dialogs are held back
     this.policy = {};            // the site rules of the request that runs now
-    this.postPending = false;
-    this.fromPost = false;       // reloading this page would send a form again
+    this.requests = new Map();   // loaderId -> method of the page requests under way
     this.mainFrameId = null;
     this.navigations = 0;        // main-frame loads and same-document navigations seen
     this.loading = false;
@@ -89,8 +89,12 @@ export async function send(tab, method, params = {}, { sessionId = '', timeoutMs
   const command = Promise.resolve().then(() => chrome.debugger.sendCommand(target, method, params));
   command.catch(() => {});
   try { return await Promise.race([command, stopped]); }
-  catch (error) { throw fromChrome(error, method); }
-  finally { clearTimeout(timer); if (interrupt) tab.interrupts.delete(interrupt); }
+  catch (error) {
+    const known = fromChrome(error, method);
+    // Whatever ended the session, the next call has to open a new one.
+    if (known.code === 'SESSION_LOST' && !sessionId && !tab.gone) end(tab, known);
+    throw known;
+  } finally { clearTimeout(timer); if (interrupt) tab.interrupts.delete(interrupt); }
 }
 
 export function current(tabId) {
@@ -152,6 +156,8 @@ async function start(tab) {
   try {
     await send(tab, 'Page.enable');
     await send(tab, 'Inspector.enable');
+    // Only for the requests that bring a page; the answers themselves are not kept.
+    await send(tab, 'Network.enable', { maxTotalBufferSize: 100000, maxResourceBufferSize: 10000 });
     const { frameTree } = await send(tab, 'Page.getFrameTree');
     tab.mainFrameId = frameTree.frame.id;
     await autoAttach(tab, '');
@@ -216,25 +222,32 @@ export function listenToChrome() {
         tab.dialog = null;
         break;
       case 'Page.fileChooserOpened':
-        tab.fileChooser = { frame: { sessionId }, backendNodeId: params.backendNodeId, multiple: params.mode === 'selectMultiple' };
+        tab.fileChooser = { frame: { sessionId, frameId: params.frameId }, backendNodeId: params.backendNodeId, multiple: params.mode === 'selectMultiple' };
+        break;
+      case 'Page.frameDetached':
+        if (tab.fileChooser && tab.fileChooser.frame.frameId === params.frameId) tab.fileChooser = null;
+        break;
+      // Comes once more for every redirect, so the last one counts.
+      case 'Network.requestWillBeSent':
+        if (params.type !== 'Document' || params.frameId !== tab.mainFrameId) break;
+        if (tab.requests.size > 20) tab.requests.clear();
+        tab.requests.set(params.loaderId, params.request.method);
         break;
       // A slow server: Chrome knows about the navigation long before it loads.
       case 'Page.frameRequestedNavigation':
-        if (params.frameId === tab.mainFrameId && (params.disposition || 'currentTab') === 'currentTab') {
-          tab.loading = true;
-          tab.postPending = params.reason === 'formSubmissionPost';
-        }
+        if (params.frameId === tab.mainFrameId && (params.disposition || 'currentTab') === 'currentTab') tab.loading = true;
         break;
       case 'Page.frameStartedNavigating':
       case 'Page.frameStartedLoading':
         if (params.frameId === tab.mainFrameId) tab.loading = true;
         break;
       case 'Page.frameNavigated':
-        if (tab.fileChooser && tab.fileChooser.frame.sessionId === sessionId) tab.fileChooser = null; // its field went with the page
+        // The field went with its page.
+        if (tab.fileChooser && [tab.mainFrameId, tab.fileChooser.frame.frameId].includes(params.frame.id)) tab.fileChooser = null;
         if (params.frame.id === tab.mainFrameId) {
           tab.navigations += 1;
-          tab.fromPost = tab.postPending;
-          tab.postPending = false;
+          const { loaderId } = params.frame;
+          if (tab.requests.has(loaderId)) noteRequest(tab.tabId, loaderId, tab.requests.get(loaderId));
         }
         break;
       case 'Inspector.targetCrashed':
@@ -269,11 +282,12 @@ export function listenToChrome() {
   chrome.tabs.onRemoved.addListener((tabId) => {
     const tab = tabs.get(tabId);
     if (tab) end(tab, closedError());
+    forgetRequests(tabId);
   });
 }
 
 export function stoppedError() {
   return new BridgeError('STOPPED_BY_USER', 'the user stopped browser control in Chrome', {
-    next: 'Tell the user and ask before continuing. browser_claim takes the tab again once they agree.',
+    next: 'Tell the user and ask before continuing. Once they agree, browser_claim on your tab, or on any tab from browser_tabs, lifts the stop.',
   });
 }

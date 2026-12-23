@@ -7,6 +7,9 @@ const MAX_REPLY_BYTES = 24 * 1024 * 1024;
 // The dev build has its own name, so both builds can live in one Chrome.
 const HOST_NAME = / Dev$/.test(chrome.runtime.getManifest().name) ? 'com.dsh.browser.dev' : 'com.dsh.browser';
 
+// What the installer of a newer release asks an older extension; it has to work always.
+const ACROSS_VERSIONS = new Set(['overview', 'extension.reload']);
+
 let port = null;
 let retry = null;
 let retryMs = 1000;
@@ -47,8 +50,7 @@ async function answer(message, asked) {
   if (!message || message.type) return;
   if (message.op === 'cancel') { cancel(message.id); return; }
   let reply;
-  // A newer release asks an older extension to reload; that has to work always.
-  if (message.v !== PROTOCOL_VERSION && message.op !== 'extension.reload') reply = outdatedPlugin(message);
+  if (message.v !== PROTOCOL_VERSION && !ACROSS_VERSIONS.has(message.op)) reply = outdatedPlugin(message);
   else {
     try { reply = { id: message.id, ok: true, data: await execute(message) }; }
     catch (error) { reply = { id: message.id, ok: false, error: toWire(error) }; }

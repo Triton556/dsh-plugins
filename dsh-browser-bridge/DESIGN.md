@@ -25,6 +25,8 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `extension/src/new-tabs.js` | Tabs and windows a page opens; gives the user their place back |
 | `extension/src/debugger.js` | Debugger sessions, dialogs, frames, focus emulation |
 | `extension/src/snapshot.js` | The outline with references |
+| `extension/src/same.js` | Whether a row or card is still the one the agent saw |
+| `extension/src/requests.js` | Whether a sent form brought the page; survives a new session |
 | `extension/src/input.js`, `fields.js`, `page.js` | Mouse and keys, form fields, reading and navigation |
 | `extension/src/in-page.js` | Functions that run inside the page |
 | `setup.mjs` | Generated files, registration in Chrome, checks |
@@ -46,18 +48,27 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 6. **Both sides check the protocol version first.** After an update DSH, the host and the
    extension restart at different times; old and new parts must not act on a page together.
    Raise `PROTOCOL_VERSION` in `broker.mjs` and `commands.js` when a message changes meaning.
-7. **An element is recognised, not assumed.** Before input the bridge compares role, name and
-   the text of the row or card around the element with what the agent saw. Lists reuse their
-   nodes, so the same button "Delete" can stand beside another letter a second later.
-8. **Numbers never repeat across restarts.** Snapshots, requests to the extension and Chrome
-   profiles have ids that survive or differ after a restart of any part. Otherwise an old
-   reference or a late answer meets something new.
+7. **An element is recognised, not assumed, and not frozen either.** Before input the bridge
+   compares role, name and the row or card around the element with what the agent saw. Lists
+   reuse their nodes, so the same button "Delete" can stand beside another letter a second
+   later. But a countdown, a sum or an opened submenu in the row is still the same row.
+   `same.js` holds the rule: the words stay, and what stayed tells this row from the ones
+   beside it. Compare only texts from the same source: `innerText` and the drawn text differ on
+   a page that did not change.
+8. **Numbers never repeat.** Snapshots, requests to the extension and Chrome profiles have ids
+   that survive or differ after a restart of any part, and only `nextNumber()` hands out
+   snapshot numbers. Otherwise an old reference or a late answer meets something new.
 9. **Site rules hold for everything the user sees as that site**: every frame, the address a
    redirect or the history ends at, other spellings of the name, and titles in lists.
+   Keys follow the focus, so the frame that holds it is checked before every key after TAB.
    A setting that protects fails loudly when it cannot be read.
 10. **Page text is quoted or framed.** The frame around it has a new number every time, so a
     page cannot continue in the voice of the tool.
 11. **The log never holds page content.** People send logs to others.
+12. **Another Chrome profile is agreed on agent by agent.** Each profile has its own sign-ins.
+    One agent that asked the user must not move the others, which know nothing of it.
+13. **A refusal must have a way on.** A check that never passes is as bad as none: the agent
+    can neither act nor leave. Each one names the next step, and the tests take that step.
 
 ## Facts about Chrome behind the code
 
@@ -73,7 +84,11 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | A frame from another site has its own session and coordinates; the top session cannot click into it from a background tab | `frames.js` |
 | `openerTabId` is wrong for a link in a background tab; `webNavigation.onCreatedNavigationTarget` is right | `new-tabs.js` |
 | A click on a file button opens the system dialog on the user's screen, up to five seconds later | It is held back in the agent's tabs always, in a lent tab around each action |
-| `Page.reload` sends a form again without asking | `RELOAD_WOULD_RESEND` |
+| `Page.reload` sends a form again without asking. The history says that a form led to a page, not whether it was sent by POST; only `Network.requestWillBeSent` knows, redirects included | `requests.js` |
+| The arriving mouse closes a menu it leaves, and the page below moves before the press | `clickTarget` looks again after the move |
+| `checkVisibility()` is false for elements with `display: contents`, slots among them; `innerText` of something that is not drawn is its whole source text | `readText`, `matches` |
+| A line break inserted alone into an editor made of `<p>` moves the caret back; inside a longer text it makes a paragraph | `typeText` |
+| Chrome turns an unpacked extension off when it reloads and developer mode is off | `developerMode` in the tests |
 | Lists that load while scrolling notice their end only when it comes into view in a drawn frame | `scrollToEnd` |
 | `chrome.tabs.remove` waits for the answer to "Leave site?" | `close` |
 | Chrome gives an unloaded tab a new number | `tabMoved` |

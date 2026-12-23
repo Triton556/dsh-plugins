@@ -29,7 +29,7 @@ It writes the files for Chrome, registers the native host for this user, install
 
 "Left for you, the agent" has one `plugin_manager` call for every missing plugin. Make them.
 Ask first whether the user wants the Claude-style skin; what they do not want goes into
-`--without=<plugin>` and is not offered again. Existing settings, skills and `AGENTS.md` of this computer stay untouched.
+`--without=<plugin>` and is not offered again until somebody passes `--with=<plugin>`. Existing settings, skills and `AGENTS.md` of this computer stay untouched.
 
 If a company registry serves npm packages, use its address for the npm line.
 
@@ -52,6 +52,7 @@ repository" is all they need to say later.
 | What you see | What to do |
 | --- | --- |
 | `BROWSER_NOT_RUNNING` | Chrome is closed, or the extension is off or not loaded |
+| `left out by the user: <plugin>` | It was declined or removed here before. If the user wants it now: `install --with=<plugin>` |
 | `Chrome already uses the bridge of another copy` | The user decides which clone to keep. To switch to this one: `install --take-over` |
 | `PROTOCOL_MISMATCH` | An old part is still running: Reload in `chrome://extensions`, then restart DSH |
 | macOS asks whether Chrome may start "node" or "sh" | It starts the host of this bridge; the user allows it |

@@ -3,32 +3,49 @@
 
 // --- reading -------------------------------------------------------------
 
-// Text inside web components is not part of innerText, so pages that use them are
-// walked node by node in the order they are drawn.
+// innerText knows tables, code and hidden parts, but nothing of what stands inside a
+// web component. So the page is walked only down to its components; everything else
+// is read as a whole.
 export function readText(limit, offset) {
   const start = this instanceof Element ? this : document.body || document.documentElement;
-  const components = (root) => [...root.querySelectorAll('*')].some((element) => element.shadowRoot);
+  const mixed = new Set(); // elements that hold a component or a slot
+  const look = (root) => {
+    for (const element of root.querySelectorAll('*')) {
+      if (!element.shadowRoot && element.tagName !== 'SLOT') continue;
+      for (let node = element; node && !mixed.has(node); node = node.parentElement) mixed.add(node);
+      if (element.shadowRoot) look(element.shadowRoot);
+    }
+  };
+  if (start) { look(start); if (start.shadowRoot || start.tagName === 'SLOT') { mixed.add(start); if (start.shadowRoot) look(start.shadowRoot); } }
   let raw = '';
-  if (start && !(start.shadowRoot || components(start))) raw = start.innerText || start.textContent || '';
-  else if (start) {
-    const parts = [];
-    const visit = (node) => {
-      if (node.nodeType === 3) { parts.push(node.data.replace(/\s+/g, ' ')); return; }
-      if (node.nodeType !== 1 && node.nodeType !== 11) return;
-      if (node.nodeType === 1) {
-        if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(node.tagName) || !node.checkVisibility({ visibilityProperty: true })) return;
-        if (node.tagName === 'BR') { parts.push('\n'); return; }
-      }
-      const block = node.nodeType === 1 && !/^(inline|contents)/.test(getComputedStyle(node).display);
-      if (block) parts.push('\n');
-      const inside = node.shadowRoot ? node.shadowRoot.childNodes : node.tagName === 'SLOT' && node.assignedNodes().length ? node.assignedNodes() : node.childNodes;
-      for (const child of inside) visit(child);
-      if (block) parts.push('\n');
-    };
-    visit(start);
-    raw = parts.join('');
-  }
-  const text = raw.replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const add = (text) => { raw += text; };
+  const visit = (node) => {
+    if (node.nodeType === 3) {
+      const { visibility, whiteSpace } = getComputedStyle(node.parentElement || node.getRootNode().host);
+      if (visibility !== 'visible') return;
+      if (/^(pre|break)/.test(whiteSpace)) { add(node.data); return; }
+      const text = node.data.replace(/\s+/g, ' ');
+      add(!raw || raw.endsWith('\n') ? text.replace(/^ /, '') : text);
+      return;
+    }
+    if (node.nodeType !== 1 || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(node.tagName)) return;
+    if (node.tagName === 'BR') { add('\n'); return; }
+    const { display } = getComputedStyle(node);
+    // An element without a box of its own (a slot, for one) still shows its content.
+    if (display !== 'contents' && !node.checkVisibility()) return;
+    const inline = /^(inline|contents)/.test(display);
+    const cell = display === 'table-cell';
+    if (!inline && !cell && raw && !raw.endsWith('\n')) add('\n');
+    if (!mixed.has(node) && !inline) add(node.innerText);
+    else {
+      const slotted = node.tagName === 'SLOT' ? node.assignedNodes() : [];
+      for (const child of node.shadowRoot ? node.shadowRoot.childNodes : slotted.length ? slotted : node.childNodes) visit(child);
+    }
+    if (cell) add('\t'); else if (!inline) add('\n');
+  };
+  if (start) { if (mixed.size) visit(start); else raw = start.innerText || start.textContent || ''; }
+  // The indentation at the start of a line belongs to code; other runs of spaces do not count.
+  const text = raw.replace(/\u00a0/g, ' ').replace(/(\S)[ \t]+/g, '$1 ').replace(/[ \t]+(?=\n|$)/g, '').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\s+$/g, '');
   return { text: text.slice(offset, offset + limit), total: text.length };
 }
 
@@ -48,7 +65,15 @@ export function matches(want) {
   }
   const wanted = plain(want.text);
   if (plain(document.body && document.body.innerText).includes(wanted)) return true;
-  return roots.slice(1).some((root) => [...root.children].some((element) => plain(element.innerText).includes(wanted)));
+  // innerText of something that is not drawn is its whole source text, styles included.
+  const drawn = (element) => {
+    if (element.checkVisibility()) return true;
+    const around = element.assignedSlot || element.parentElement || element.getRootNode().host;
+    return getComputedStyle(element).display === 'contents' && (!around || drawn(around));
+  };
+  return roots.slice(1).some((root) => drawn(root.host) && [...root.childNodes].some((node) => (
+    node.nodeType === 3 ? plain(node.data).includes(wanted)
+      : node.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(node.tagName) && drawn(node) && plain(node.innerText).includes(wanted))));
 }
 
 // --- checks before input -------------------------------------------------
@@ -67,28 +92,39 @@ export function centerTarget() {
   element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 }
 
-// Would a click that lands on `hit` reach this element, and nothing else first?
+// Would a click that lands on `hit` reach this element? 'yes', 'no', or, when
+// something inside the element takes the click first, a mark of that something. A card
+// has a button of its own that must not be pressed by accident; a tab or a menu entry
+// is often filled by its own link, and then that link is the way to use it.
 export function reaches(hit) {
   const target = this instanceof Element ? this : this.parentElement;
   const up = (node) => node.assignedSlot || node.parentNode || node.host || null;
-  const acts = (node) => node instanceof Element && node.matches('a[href], button, input, select, textarea, summary, label, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [onclick]');
+  const acts = (node) => node instanceof Element && (node.tagName === 'LABEL' ? Boolean(node.control)
+    : node.matches('a[href], button, input, select, textarea, summary, [onclick], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"], [role="treeitem"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'));
+  let part = null; // the outermost one: a label and its checkbox are one thing
   for (let node = hit; node; node = up(node)) {
-    if (node === target) return true;
-    // A card can hold a button of its own, which would take the click.
-    if (acts(node) && !(node.tagName === 'LABEL' && node.control === target)) return false;
+    if (node === target) {
+      if (!part) return 'yes';
+      const box = part.getBoundingClientRect();
+      return [part.tagName, box.x, box.y, box.width, box.height].join(' ');
+    }
+    if (acts(node) && !(node.tagName === 'LABEL' && node.control === target)) part = node;
   }
   const label = hit instanceof Element ? hit.closest('label') : hit.parentElement && hit.parentElement.closest('label');
-  if (label && label.control === target) return true;
+  if (label && label.control === target) return 'yes';
   // A picture or a caption inside a button lets the button take the click.
   const button = target.closest('a, button, label, summary, [role="button"], [role="link"], [role="tab"], [role="option"], [onclick]');
-  for (let node = target; node; node = up(node)) if (node === hit) return Boolean(button && button.contains(hit) || button === hit);
-  return false;
+  for (let node = target; node; node = up(node)) if (node === hit) return Boolean(button && button.contains(hit) || button === hit) ? 'yes' : 'no';
+  return 'no';
 }
 
-// The words of an element without spaces, to recognise it again.
-export function lettersOf() {
+// The words of an element and of the row it stands in, without spaces.
+export function lettersAround() {
   const element = this instanceof Element ? this : this.parentElement;
-  return (element.innerText || element.textContent || '').replace(/\s+/g, '').toLowerCase().slice(0, 400);
+  const letters = (node) => (node ? (node.innerText || node.textContent || '').replace(/\s+/g, '').toLowerCase().slice(0, 2000) : '');
+  let row = element;
+  do row = row.parentElement || row.getRootNode().host; while (row && !row.matches('li, tr, article, [role="row"], [role="listitem"], [role="option"], [role="article"]'));
+  return { own: letters(element), row: letters(row) };
 }
 
 // --- typing --------------------------------------------------------------
@@ -110,7 +146,7 @@ export function focusForTyping() {
       selection.collapseToEnd();
     } else { try { element.setSelectionRange(element.value.length, element.value.length); } catch { /* number and e-mail fields have no caret to set */ } }
   }
-  return element.tagName === 'INPUT' ? 'line' : 'text';
+  return element.tagName === 'INPUT' ? 'line' : element.isContentEditable ? 'rich' : 'text';
 }
 
 export function hasFocus() {
@@ -132,7 +168,7 @@ export function focusedEditable() {
   if (active.tagName === 'IFRAME') return 'frame';
   const typed = active.isContentEditable || active.tagName === 'TEXTAREA'
     || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color'].includes(active.type));
-  return !typed || active.readOnly || active.disabled ? 'other' : active.tagName === 'INPUT' ? 'line' : 'text';
+  return !typed || active.readOnly || active.disabled ? 'other' : active.tagName === 'INPUT' ? 'line' : active.isContentEditable ? 'rich' : 'text';
 }
 
 export function selectAllText() {

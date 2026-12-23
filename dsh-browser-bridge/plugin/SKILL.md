@@ -26,7 +26,8 @@ browser_click {"tabId": 77, "ref": "s1e12", "expect": {"text": "Order saved"}}
   s4e1 status "Order saved, number 4801" (new)
 ```
 
-A reference works until its element changes, so older ones stay usable.
+A reference works until its element becomes something else, so older ones stay usable, also
+when numbers in its row go on changing.
 
 ## Whose tab
 
@@ -68,7 +69,8 @@ stay open for the user, folded into a grey group.
 
 `STALE_REF` with "now it is …" already contains the new reference. `DIALOG_OPEN` waits for
 `browser_dialog`; an action that a dialog interrupted says how far it got.
-`STOPPED_BY_USER` means the user pressed Cancel in Chrome: ask them.
+`STOPPED_BY_USER` means the user pressed Cancel in Chrome, `BROWSER_CHANGED` that another Chrome
+profile with other sign-ins answers now: ask the user, `Next:` says how to go on.
 
 ## Good to know
 

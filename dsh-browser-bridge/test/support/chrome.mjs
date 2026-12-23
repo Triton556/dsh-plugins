@@ -115,6 +115,16 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
     return id;
   }
 
+  // The switch on chrome://extensions. A user has it on; without it Chrome turns an
+  // unpacked extension off as soon as it reloads.
+  async function developerMode() {
+    const { targetId } = await cdp('Target.createTarget', { url: 'chrome://extensions' });
+    const page = await session(targetId);
+    for (let i = 0; i < 50 && !(await evaluate(page, 'Boolean(globalThis.chrome && chrome.developerPrivate)')); i += 1) await sleep(100);
+    await evaluate(page, 'new Promise((done) => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }, () => done(true)))');
+    await cdp('Target.closeTarget', { targetId });
+  }
+
   async function workerEval(extensionId, expression, timeoutMs) {
     const target = await waitTarget((info) => info.type === 'service_worker' && info.url.includes(extensionId), 'extension service worker');
     return evaluate(await session(target.targetId), expression, timeoutMs);
@@ -133,7 +143,7 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
   }
 
   const version = (await cdp('Browser.getVersion')).product;
-  const chrome = { version, cdp, evaluate, targets, waitTarget, session, pageEval, workerEval, loadExtension, close, profile: userDataDir, onEvent: (fn) => listeners.add(fn) };
+  const chrome = { version, cdp, evaluate, targets, waitTarget, session, pageEval, workerEval, developerMode, loadExtension, close, profile: userDataDir, onEvent: (fn) => listeners.add(fn) };
   if (extensionDir) chrome.extensionId = await loadExtension(extensionDir);
   return chrome;
 }

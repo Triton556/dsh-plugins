@@ -97,6 +97,7 @@ const nodeIo = {
 }
 
 export function apply(ctx) {
+  import('../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ })
   registerSkill(ctx, 'dsh-artifact-panes')
   const has = (name) => { try { return !!ctx.get(name) } catch { return false } }
   boot('apply', { webServer: has('webServer'), tools: has('tools'), attachments: has('attachments') })
@@ -653,6 +654,10 @@ export function apply(ctx) {
     return cleaned || fallback
   }
 
+  // The agent looks for the answer in its own working folder. A page outside any
+  // chat has no session; only then the newest workspace stands in.
+  const answerRoot = (fs, sessionId) => (sessionId ? annotationShotRoot(String(sessionId), true) : resolveLibraryRoot(ctx, fs, ''))
+
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/artifact-panes/answer',
@@ -662,10 +667,8 @@ export function apply(ctx) {
       if (payload === undefined) return
       if (!payload || typeof payload !== 'object') { sendJson(res, 400, { ok: false, error: 'invalid payload' }); return }
       const fs = ctx.get('fs')
-      // The answer belongs to the chat that shows the page: its agent looks for it
-      // in its own working folder, not in that of the newest chat.
-      const root = await resolveLibraryRoot(ctx, fs, String(payload.sessionId || ''))
-      if (!root) { sendJson(res, 500, { ok: false, error: 'workspace not resolved' }); return }
+      const root = await answerRoot(fs, payload.sessionId)
+      if (!root) { sendJson(res, 404, { ok: false, error: 'the folder of this chat is not known' }); return }
       const requestId = safeId(payload.requestId, 'answer')
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
       const dir = abs(root, '.dsh/artifact-panes/answers')
@@ -697,8 +700,8 @@ export function apply(ctx) {
       if (payload === undefined) return
       if (!payload || typeof payload !== 'object') { sendJson(res, 400, { ok: false, error: 'invalid payload' }); return }
       const fs = ctx.get('fs')
-      const root = await resolveLibraryRoot(ctx, fs, String(payload.sessionId || ''))
-      if (!root) { sendJson(res, 500, { ok: false, error: 'workspace not resolved' }); return }
+      const root = await answerRoot(fs, payload.sessionId)
+      if (!root) { sendJson(res, 404, { ok: false, error: 'the folder of this chat is not known' }); return }
       const requestId = safeId(payload.requestId, 'draft')
       const dir = abs(root, '.dsh/artifact-panes/drafts')
       const file = dir + '/' + requestId + '.json'
@@ -730,8 +733,8 @@ export function apply(ctx) {
       const requestId = safeId(url.searchParams.get('requestId'), '')
       if (!requestId) { sendJson(res, 400, { ok: false, error: 'requestId is required' }); return }
       const fs = ctx.get('fs')
-      const root = await resolveLibraryRoot(ctx, fs, url.searchParams.get('sessionId') || '')
-      if (!root) { sendJson(res, 500, { ok: false, error: 'workspace not resolved' }); return }
+      const root = await answerRoot(fs, url.searchParams.get('sessionId'))
+      if (!root) { sendJson(res, 404, { ok: false, error: 'the folder of this chat is not known' }); return }
       const dir = abs(root, '.dsh/artifact-panes')
       const candidates = []
       try {
@@ -755,8 +758,8 @@ export function apply(ctx) {
     },
   }), 'artifact-panes: state route')
 
-  // Annotation images belong to the chat that created them. Never fall back
-  // to the newest session or the server cwd for a permanent image.
+  // Images and answers belong to the chat they were made in. Never fall back to
+  // the newest session or the server cwd: another chat would get them.
   const shotSessionId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(id)
   async function annotationShotRoot(id, allowClosed) {
     try {

@@ -176,9 +176,10 @@ export async function releaseIdle(now = Date.now()) {
   return freed;
 }
 
+// A stop outlives the tabs: closing them is part of how a user stops an agent.
 function forgetIdleAgents() {
   const used = new Set(Object.values(state.tabs).flatMap((tab) => [tab.owner, tab.last]));
-  for (const id of Object.keys(state.agents)) if (!used.has(id)) delete state.agents[id];
+  for (const id of Object.keys(state.agents)) if (!used.has(id) && !state.agents[id].stopped) delete state.agents[id];
 }
 
 export function overview() {

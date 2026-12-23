@@ -284,7 +284,7 @@ const RENDER = {
   },
   wait: (d) => (d.met ? `It appeared after ${seconds(d.elapsedMs)}: ${place(d)}` : `It did not appear in ${seconds(d.elapsedMs)}: ${place(d)}. Read the tab to see what is there.`),
   dialog: (d) => outcome(d, `the ${d.answered.type} dialog is answered with ${d.answered.accept ? 'OK' : 'Cancel'}`),
-  upload: (d) => outcome(d, `put ${(d.files || []).join(', ')} into the page`),
+  upload: (d) => outcome(d, `put ${(d.files || []).join(', ')} into the page`) + (d.note ? `\nNote: ${d.note}.` : ''),
 };
 
 export function renderResult(op, data, args = {}) {
@@ -296,6 +296,8 @@ export function renderStatus(status, versions, host) {
   const lines = [`Chrome is connected. Plugin ${versions.plugin}, extension ${versions.extension.version}, host ${host.version}.`];
   if (versions.extension.version !== versions.plugin || host.version !== versions.plugin) lines.push('The versions differ: the user should press Reload on DSH Browser Bridge in chrome://extensions and restart DSH.');
   if (host.waitingHosts) lines.push('A second Chrome profile also has the extension; agents work in the first one that connected.');
+  if (status.otherProfile === 'changed') lines.push('ANOTHER CHROME PROFILE answers now, with other sign-ins and tabs than the one you worked in. Ask the user which profile to use. To go on in this one call browser_status again; for the earlier one the user opens that profile and closes the other.');
+  if (status.otherProfile === 'accepted') lines.push('From now on you work in this other Chrome profile. Your earlier tabs are not here.');
   for (const tab of status.tabs) lines.push(`${tab.agent}: ${place(tab)}`);
   if (!status.tabs.length) lines.push('No agent holds a tab.');
   return lines.join('\n');

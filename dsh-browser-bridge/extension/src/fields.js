@@ -27,9 +27,8 @@ export async function fillField(tab, target, field, sending) {
     if (want === null) throw new BridgeError('VALUE_NOT_APPLIED', `${target.ref} is a ${target.role}: it takes "true" or "false", not ${JSON.stringify(value)}`, { next: 'Pass "true" to switch it on.' });
     if (about.checked === want) return { value: want, unchanged: true };
     if (about.radio && !want) throw new BridgeError('VALUE_NOT_APPLIED', 'a radio button is switched off by choosing another one', { next: 'Set the other radio button to "true".' });
-    sending();
-    // The visible part of a styled checkbox is often a label over a hidden input.
-    if (about.aria) await clickTarget(tab, target, {}, () => {}); else await on(inPage.clickElement);
+    if (about.aria) await clickTarget(tab, target, {}, sending);
+    else { sending(); await on(inPage.clickElement); }
     let now = await on(inPage.toggleState);
     for (const until = Date.now() + SWITCH_MS; now !== want && Date.now() < until;) { await sleep(100); now = await on(inPage.toggleState); }
     // It was clicked. Calling that a refusal would make the agent click again.
@@ -97,8 +96,11 @@ export async function uploadFiles(tab, target, files, sending) {
   }
   const objectId = target.objectId || (await send(tab, 'DOM.resolveNode', { backendNodeId: target.backendNodeId }, target.frame)).object.objectId;
   const names = await callOnObject(tab, target.frame, objectId, inPage.fileNames);
+  // Many upload widgets take the file and empty the field, so that the same file can be
+  // chosen again.
+  if (!names.length) return { files: files.map((file) => file.split(/[\\/]/).pop()), note: 'the page took it out of the field, as many upload forms do; look for it in the list on the page' };
   if (names.length !== files.length) throw new BridgeError('VALUE_NOT_APPLIED', `the field holds ${names.length} files instead of ${files.length}`, { next: 'Read the page: it may have taken the files already or refused them.', data: { applied: false } });
-  return names;
+  return { files: names };
 }
 
 // Most pages have one file field, often hidden behind a button. Then there is

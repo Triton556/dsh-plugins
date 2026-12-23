@@ -15,16 +15,20 @@ const WORLD = 'dsh-bridge';
 const readable = (url) => /^(https?:|about:(blank|srcdoc)|blob:)/i.test(url || 'about:blank');
 
 // Returns frames in document order: { sessionId, frameId, loaderId, url, parent }.
-// Frames of sites the user closed are left out and named in `skipped`.
+// Frames of sites the user closed are left out, named in `skipped` and listed in
+// `closed`.
 export async function listFrames(tab) {
   const frames = [];
   const skipped = [];
+  const closed = [];
   const visit = async (sessionId) => {
     const { frameTree } = await send(tab, 'Page.getFrameTree', {}, { sessionId });
+    // The page that holds a frame from another site is known by the session above.
+    const above = (tab.children.get(sessionId) || { parent: '' }).parent;
     const walk = (node, parent) => {
       const { id, loaderId, url } = node.frame;
       const problem = frameProblem(url, tab.policy);
-      if (problem) { skipped.push(problem.message); return; }
+      if (problem) { skipped.push(problem.message); closed.push({ frameId: id, message: problem.message, sessionId: node === frameTree ? above : sessionId }); return; }
       if (!readable(url) || frames.length >= MAX_FRAMES) { skipped.push(url.slice(0, 80)); return; }
       frames.push({ sessionId, frameId: id, loaderId, url, parent });
       for (const child of node.childFrames || []) walk(child, id);
@@ -50,7 +54,7 @@ export async function listFrames(tab) {
     frame.parent = above ? above.frameId : null;
     if (!above) skipped.push(frame.url.slice(0, 80));
   }
-  return { frames: frames.filter((frame) => !frame.sessionId || frame.parent), skipped };
+  return { frames: frames.filter((frame) => !frame.sessionId || frame.parent), skipped, closed };
 }
 
 export function assertFrameAllowed(tab, frame) {
