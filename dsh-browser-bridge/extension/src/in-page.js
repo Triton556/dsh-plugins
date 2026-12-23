@@ -192,6 +192,11 @@ export function onlyFileField() {
   return document.querySelector('input[type=file]:not(:disabled)');
 }
 
+// Two frames: observers of the page report after the first one.
+export function framesDrawn() {
+  return new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))); setTimeout(resolve, 3000); });
+}
+
 // --- scrolling -----------------------------------------------------------
 
 export function scrollPage(to, pages) {
