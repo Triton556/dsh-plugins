@@ -41,6 +41,7 @@ const profile = value('profile') || process.env.DSH_PROFILE || 'desktop';
 const listed = (name) => (value(name) || '').split(',').filter(Boolean);
 
 const todo = { agent: [], user: [] }; // what is left, and for whom
+process.stdout.on('error', () => { /* whoever reads only the first lines must not stop the work */ });
 const say = (text) => console.log(text);
 const forAgent = (text) => { if (!todo.agent.includes(text)) todo.agent.push(text); };
 const forUser = (text) => { if (!todo.user.includes(text)) todo.user.push(text); };
@@ -121,13 +122,18 @@ function update() {
 }
 
 // The first files of this script came by hand, and version one, which knew no state, is
-// still running: its host is registered. Then the version before this script is the one
-// in use.
+// still running: its host is registered. Git remembers where the pull started; without
+// that it is the last version that still had the old host.
 function versionBefore() {
   const manifest = path.join(ROOT, 'dsh-browser-bridge/host/com.dsh.browser.json');
   if (!/NativeHost\.exe/.test(readText(manifest))) return null;
-  const [added] = git('log', '--diff-filter=A', '--format=%H', '--', 'bootstrap/dsh-plugins.mjs').split('\n').reverse();
-  return added ? git('rev-parse', `${added}^`) : null;
+  const [replaced] = git('log', '--diff-filter=D', '--format=%H', '--', 'dsh-browser-bridge/host/NativeHost.cs').split('\n').reverse();
+  for (const start of ['ORIG_HEAD', replaced && `${replaced}^`]) {
+    const found = start && run('git', ['rev-parse', '--verify', '--quiet', `${start}^{commit}`], { quiet: true });
+    const old = found && found.ok && isAncestor(found.text, 'HEAD') && !run('git', ['cat-file', '-e', `${found.text}:bootstrap/dsh-plugins.mjs`], { quiet: true }).ok;
+    if (old) return found.text;
+  }
+  return null;
 }
 
 async function rollback() {

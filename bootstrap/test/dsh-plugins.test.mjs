@@ -31,6 +31,8 @@ for (const file of git(repo, 'ls-files', '--cached', '--others', '--exclude-stan
 const oldSkill = path.join(source, 'bootstrap', 'skills', 'computer-use', 'SKILL.md');
 fs.mkdirSync(path.dirname(oldSkill), { recursive: true });
 fs.writeFileSync(oldSkill, 'the skill as it was shipped\n');
+const oldHost = path.join(source, 'dsh-browser-bridge', 'host', 'NativeHost.cs');
+fs.writeFileSync(oldHost, '// the host of version one\n');
 git(source, 'init', '-q', '-b', 'main');
 const installer = path.join(source, 'bootstrap', 'dsh-plugins.mjs');
 const installerText = fs.readFileSync(installer, 'utf8');
@@ -38,6 +40,9 @@ fs.rmSync(installer);
 git(source, 'add', '-A', '-f');
 git(source, 'commit', '-qm', 'version one, without an installer');
 const versionOne = git(source, 'rev-parse', 'HEAD');
+// Commits on the way that nobody ever used.
+fs.rmSync(oldHost);
+git(source, 'commit', '-qam', 'the new host, half-way');
 fs.writeFileSync(installer, installerText);
 git(source, 'add', '-A', '-f');
 git(source, 'commit', '-qm', 'first version');
@@ -212,7 +217,14 @@ test('rollback: never drops commits, and reaches a version without an installer'
   old.profile(old.all);
   assert.match(old.run('update').text, /The new version is in place[\s\S]*Restart DeepSeek Harness/);
   old.run('rollback');
-  assert.equal(old.head(), versionOne);
+  assert.equal(old.head(), versionOne, 'not to a commit on the way');
+  // Without the memory of git it is the last version with the old host.
+  fs.rmSync(path.join(old.clone, '.dsh-plugins-state.json'));
+  git(old.clone, 'merge', '-q', '--ff-only', now);
+  fs.rmSync(path.join(old.clone, '.git', 'ORIG_HEAD'));
+  old.run('update');
+  old.run('rollback');
+  assert.equal(old.head(), versionOne, 'the same without ORIG_HEAD');
   // Forward again: everything has to be started anew.
   old.profile(old.all);
   git(old.clone, 'merge', '-q', '--ff-only', now);
