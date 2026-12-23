@@ -662,7 +662,9 @@ export function apply(ctx) {
       if (payload === undefined) return
       if (!payload || typeof payload !== 'object') { sendJson(res, 400, { ok: false, error: 'invalid payload' }); return }
       const fs = ctx.get('fs')
-      const root = await resolveLibraryRoot(ctx, fs)
+      // The answer belongs to the chat that shows the page: its agent looks for it
+      // in its own working folder, not in that of the newest chat.
+      const root = await resolveLibraryRoot(ctx, fs, String(payload.sessionId || ''))
       if (!root) { sendJson(res, 500, { ok: false, error: 'workspace not resolved' }); return }
       const requestId = safeId(payload.requestId, 'answer')
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -695,7 +697,7 @@ export function apply(ctx) {
       if (payload === undefined) return
       if (!payload || typeof payload !== 'object') { sendJson(res, 400, { ok: false, error: 'invalid payload' }); return }
       const fs = ctx.get('fs')
-      const root = await resolveLibraryRoot(ctx, fs)
+      const root = await resolveLibraryRoot(ctx, fs, String(payload.sessionId || ''))
       if (!root) { sendJson(res, 500, { ok: false, error: 'workspace not resolved' }); return }
       const requestId = safeId(payload.requestId, 'draft')
       const dir = abs(root, '.dsh/artifact-panes/drafts')
@@ -728,7 +730,7 @@ export function apply(ctx) {
       const requestId = safeId(url.searchParams.get('requestId'), '')
       if (!requestId) { sendJson(res, 400, { ok: false, error: 'requestId is required' }); return }
       const fs = ctx.get('fs')
-      const root = await resolveLibraryRoot(ctx, fs)
+      const root = await resolveLibraryRoot(ctx, fs, url.searchParams.get('sessionId') || '')
       if (!root) { sendJson(res, 500, { ok: false, error: 'workspace not resolved' }); return }
       const dir = abs(root, '.dsh/artifact-panes')
       const candidates = []

@@ -47,14 +47,10 @@ Removed as duplicates of the built-in stack: `computer_uitree`,
 or the built-in accessibility tree). The engine `tools/cua.ps1` still keeps
 those actions for the QA matrix (`docs/qa/cua-matrix.mjs`).
 
-## Install on another machine
+## Install
 
-1. Copy this folder, then add it to a profile bundle (it is already a `link:`
-   dependency in Danil's profile). The bundle exposes `index.js` and
-   `cordis.patch.yml`.
-2. Requirements: Windows (PowerShell 5.1+), Node 20+ for the engine helpers.
-3. The PowerShell engine (`tools/cua.ps1`) and the Node helpers in `tools/` are
-   bundled with the package, so it stays portable.
+Windows only; `bootstrap/INSTALL.md` in the root of the repository installs it with the other
+plugins. It needs PowerShell 5.1 or newer and Node 20 or newer; FFmpeg on `PATH` only for clips.
 
 ## Notes
 

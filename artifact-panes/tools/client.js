@@ -134,8 +134,10 @@ export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, 
           if (entry) break;
           await new Promise(r => setTimeout(r,50));
         }
-        // The tab is there and still loads: that is a known, useful answer.
-        if (!entry) return result({sessionId,tabId:expected.id,path:a.path},'applied',{opened:true,ready:false,focused:takeFocus(a.focus,expected.id)},null,cmd.id);
+        // The tab is there and still loads: that is a known, useful answer. What
+        // needed the finished page is named, so the caller can ask for it again.
+        const skipped = ['reload','selector','hash','scroll'].filter(key => a[key]);
+        if (!entry) return result({sessionId,tabId:expected.id,path:a.path},'applied',{opened:true,ready:false,...(a.focus?{focused:takeFocus(true,expected.id)}:{}),...(skipped.length?{notDone:skipped}:{})},null,cmd.id);
         if (a.reload) {
           const old = entry.documentId;
           await providers.reload(entry,{signal,deadline:cmd.deadline});
@@ -148,7 +150,7 @@ export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, 
           const value = await frames.execute({...cmd,name:'dsh_artifact_navigate',args:{target:{tabId:entry.tabId,documentId:entry.documentId},...(a.selector?{selector:a.selector}:{}),...(a.hash?{hash:a.hash}:{}),...(a.scroll?{scroll:a.scroll}:{})}});
           if (!value.ok) return {...value,effect:'applied'};
         }
-        return result(context(sessionId,entry),'applied',{opened:true,ready:true,focused,reloaded:!!a.reload},null,cmd.id);
+        return result(context(sessionId,entry),'applied',{opened:true,ready:true,...(a.focus?{focused}:{}),reloaded:!!a.reload},null,cmd.id);
       }
       if (cmd.name === 'dsh_ui_panel_open') {
         if (!providers[a.kind]) fail('UNSUPPORTED_PANEL','Panel provider is not configured: '+a.kind);

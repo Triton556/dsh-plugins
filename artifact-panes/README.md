@@ -21,7 +21,7 @@
 другой диск). Воркспейс объявляет её в `.dsh/artifact-panes.json`:
 
 ```json
-{ "artifactsRoot": "F:\\Projects\\DestructionStandArchives" }
+{ "artifactsRoot": "D:\\Archive\\artifacts" }
 ```
 
 Объявление читается как обычный файл внутри воркспейса, не больше 4 КиБ, ровно с

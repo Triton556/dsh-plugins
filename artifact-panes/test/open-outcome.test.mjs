@@ -34,7 +34,7 @@ test('focus is a wish: the artifact opens either way', async () => {
   const free = panel({ focusSafe: true });
   assert.equal((await free.open({ focus: true })).data.focused, true);
   assert.deepEqual(free.focused, ['t1']);
-  assert.equal((await panel({ focusSafe: true }).open()).data.focused, false);
+  assert.equal((await panel({ focusSafe: true }).open()).data.focused, undefined, 'nobody asked for it');
 });
 
 test('a tab that appears with the next render is found', async () => {
@@ -46,6 +46,8 @@ test('a page that still loads is open, not unknown', async () => {
   const value = await panel({ focusSafe: false, readyAfter: null }).open({}, 1600);
   assert.deepEqual([value.ok, value.effect, value.data.opened, value.data.ready], [true, 'applied', true, false]);
   assert.equal(value.context.tabId, 't1');
+  const more = await panel({ focusSafe: false, readyAfter: null }).open({ hash: '#four', reload: false }, 1600);
+  assert.deepEqual(more.data.notDone, ['hash'], 'what was left out is named');
 });
 
 test('the outcome of a request that waited for a hidden chat is kept ten minutes', async () => {

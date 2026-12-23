@@ -102,11 +102,15 @@ export async function tabsWithQueue(sessionId, broker, signal) {
   const tabs = Array.isArray(value.data?.tabs) ? value.data.tabs.map(tab => ({ ...tab, pending: false })) : [];
   return { ...value, data: { ...value.data, live: true, pending: pending.length, tabs: [...tabs, ...pending], recent } };
 }
-export function registerArtifactTools(ctx, { defineTool, origin, host, bootstrapWriter = writeBootstrap, broker = new CommandBroker(), allowedBrowserOrigins = [], attachments = null }) {
+// These need a capture provider and panel providers that no DSH release offers yet.
+// Registered anyway, they would only fail in the agent's hands.
+const WITHOUT_PROVIDER = new Set(['dsh_artifact_screenshot', 'dsh_ui_panel_open']);
+export function registerArtifactTools(ctx, { everything = false, defineTool, origin, host, bootstrapWriter = writeBootstrap, broker = new CommandBroker(), allowedBrowserOrigins = [], attachments = null }) {
   if (typeof defineTool !== 'function' || !ctx.tools?.register || !ctx.webServer?.register) throw new Error('tools, webServer and defineTool are required');
   const disposers = [], bootstrapped = new Map();
   disposers.push(ctx.webServer.register({ kind: 'exact', path: '/artifact-panes/tools-v1/channel', handler: createBridgeHandler(broker, { allowedOrigin: origin, allowedHost: host }) }));
   for (const entry of CATALOG) {
+    if (!everything && WITHOUT_PROVIDER.has(entry.name)) continue;
     disposers.push(ctx.tools.register(defineTool({ name: entry.name, description: entry.description, parameters: authorSchema(entry.input).properties, timeoutMs: 18000, isConcurrencySafe: () => false,
       output: { schema: authorSchema(OUTPUT), render: (_args, value) => {
         const image = value.data?.image;

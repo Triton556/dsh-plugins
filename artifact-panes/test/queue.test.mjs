@@ -26,7 +26,7 @@ function rig(options = {}) {
   registerArtifactTools({
     tools: { register: definition => { tools.set(definition.name, definition); return () => tools.delete(definition.name); } },
     webServer: { register: () => () => {} },
-  }, { defineTool: spec => spec, origin: 'http://127.0.0.1:1', host: '127.0.0.1:1', broker,
+  }, { everything: true, defineTool: spec => spec, origin: 'http://127.0.0.1:1', host: '127.0.0.1:1', broker,
     // A native attachment service exists in production; without it the
     // screenshot tool fails before the bridge and would hide the hidden-session
     // answer this test is about.

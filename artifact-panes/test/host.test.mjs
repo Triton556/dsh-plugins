@@ -111,6 +111,30 @@ function response() {
   assert.equal(saved.sessionId, 'sess-1');
 }
 
+// The answer goes to the folder of the chat that shows the page, also when a newer
+// chat works in another folder.
+{
+  const other = await mkdtemp(path.join(tmpdir(), 'artifact-panes-newer-'));
+  sessionsList.push({ id: 'sess-newer', header: { cwd: other, createdAt: 99 } });
+  const send = async (route, method, url, payload) => {
+    const { out, res } = response();
+    const req = { method, url, [Symbol.asyncIterator]: async function* () { if (payload) yield Buffer.from(JSON.stringify(payload), 'utf8'); } };
+    await routes.get(route).handler(req, res);
+    return JSON.parse(out.body);
+  };
+  const mine = { requestId: 'whose', sessionId: 'sess-1', answers: { q: 'mine' } };
+  for (const route of ['/artifact-panes/answer', '/artifact-panes/draft']) {
+    const { path: file } = await send(route, 'POST', route, mine);
+    assert.ok(path.resolve(file).startsWith(path.resolve(root)), file);
+  }
+  const state = (id) => send('/artifact-panes/state', 'GET', '/artifact-panes/state?requestId=whose&sessionId=' + id);
+  assert.deepEqual((await state('sess-1')).answers, { q: 'mine' });
+  assert.equal((await state('sess-newer')).answers ?? null, null, 'another chat does not see it');
+  for (const folder of ['answers', 'drafts']) for (const name of await readdir(path.join(root, '.dsh', 'artifact-panes', folder))) if (name.includes('whose')) await rm(path.join(root, '.dsh', 'artifact-panes', folder, name));
+  sessionsList.pop();
+  await rm(other, { recursive: true, force: true });
+}
+
 // POST draft → one stable file per questionnaire, overwritten on every change.
 {
   const { out, res } = response();

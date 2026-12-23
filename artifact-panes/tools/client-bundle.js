@@ -26,7 +26,7 @@ const action = { oneOf: [
 const spec = (name, description, properties, required = []) => ({ name: 'dsh_' + name, description, input: object(properties, required) });
 const CATALOG = [
   spec('artifact_list', 'List HTML artifacts of the current session.', { limit: n }),
-  spec('artifact_open', 'Open an artifact in the right panel. The answer says whether it is ready (ready:false means it still loads) and whether it got the focus: focus is given only when the user is not busy elsewhere. In a chat that is not on screen the request waits (data.queued true) and the tab opens when the chat is shown; dsh_artifact_tabs then tells what became of it.', { path: s, placement: en('current', 'new'), reload: b, focus: b, ...move.properties }, ['path']),
+  spec('artifact_open', 'Open an artifact in the right panel. The answer says whether it is ready (ready:false means it still loads); with focus true also whether it got the focus, which it does only while the user is in the panel. In a chat that is not on screen the request waits up to ten minutes (data.queued true, expiresAt) and the tab opens when the chat is shown; dsh_artifact_tabs then tells what became of it.', { path: s, placement: en('current', 'new'), reload: b, focus: b, ...move.properties }, ['path']),
   spec('artifact_tabs', 'Artifact tabs of this session, requests still waiting for the chat to be shown (pending), and what became of earlier waiting requests in the last ten minutes (recent). live:false means the chat is not on screen.', {}),
   spec('artifact_close', 'Close just this artifact tab. A close for a hidden caller session is queued and runs when the session is shown again; there the tab is identified by tabId, so the queued documentId is not required.', { target }, ['target']),
   spec('artifact_navigate', 'Scroll or navigate inside an artifact. Needs the caller session displayed; a hidden session is refused with SESSION_NOT_VISIBLE because a document cannot be deferred.', { target, ...move.properties }, ['target']),
@@ -249,8 +249,10 @@ function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, provide
           if (entry) break;
           await new Promise(r => setTimeout(r,50));
         }
-        // The tab is there and still loads: that is a known, useful answer.
-        if (!entry) return result({sessionId,tabId:expected.id,path:a.path},'applied',{opened:true,ready:false,focused:takeFocus(a.focus,expected.id)},null,cmd.id);
+        // The tab is there and still loads: that is a known, useful answer. What
+        // needed the finished page is named, so the caller can ask for it again.
+        const skipped = ['reload','selector','hash','scroll'].filter(key => a[key]);
+        if (!entry) return result({sessionId,tabId:expected.id,path:a.path},'applied',{opened:true,ready:false,...(a.focus?{focused:takeFocus(true,expected.id)}:{}),...(skipped.length?{notDone:skipped}:{})},null,cmd.id);
         if (a.reload) {
           const old = entry.documentId;
           await providers.reload(entry,{signal,deadline:cmd.deadline});
@@ -263,7 +265,7 @@ function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, provide
           const value = await frames.execute({...cmd,name:'dsh_artifact_navigate',args:{target:{tabId:entry.tabId,documentId:entry.documentId},...(a.selector?{selector:a.selector}:{}),...(a.hash?{hash:a.hash}:{}),...(a.scroll?{scroll:a.scroll}:{})}});
           if (!value.ok) return {...value,effect:'applied'};
         }
-        return result(context(sessionId,entry),'applied',{opened:true,ready:true,focused,reloaded:!!a.reload},null,cmd.id);
+        return result(context(sessionId,entry),'applied',{opened:true,ready:true,...(a.focus?{focused}:{}),reloaded:!!a.reload},null,cmd.id);
       }
       if (cmd.name === 'dsh_ui_panel_open') {
         if (!providers[a.kind]) fail('UNSUPPORTED_PANEL','Panel provider is not configured: '+a.kind);

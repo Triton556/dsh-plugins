@@ -3,8 +3,8 @@
   "files": [
     {
       "name": "contracts.js",
-      "bytes": 12702,
-      "sha256": "c205d9ec912533a65a5daa926363d3af41b778a6e15068f585043e4e6c71ffc1"
+      "bytes": 12743,
+      "sha256": "0a3acc24bf0dd1b375e5c29c1b17d66d3080d359a2b78e3136829a74d231912a"
     },
     {
       "name": "artifacts-root.js",
@@ -18,8 +18,8 @@
     },
     {
       "name": "host.js",
-      "bytes": 10734,
-      "sha256": "4da53165004ef62be70a44db27fe8890c96bdb4009dc173ddb39d8cd3c10e014"
+      "bytes": 11055,
+      "sha256": "311fee84acdd1b7e1b701b81d1db17164d6d9b1d34682d4e8338d170c2abc113"
     },
     {
       "name": "iframe.js",
@@ -28,8 +28,8 @@
     },
     {
       "name": "client.js",
-      "bytes": 20363,
-      "sha256": "ec62b54d6cf8c793b5bb3b71db54968be33fd2d9520f25f519465a9cae32f44b"
+      "bytes": 20609,
+      "sha256": "60305f8c17666c8407da37a69865b0a059c9d1b52fe774c65c58a95b975dfbdd"
     },
     {
       "name": "capture.js",
@@ -43,23 +43,23 @@
     },
     {
       "name": "iframe-dispatcher.js",
-      "bytes": 25842,
-      "sha256": "693990ca81eea6fde9fe421b4a677662da061cb158449feea0e401e0e3bc4cee"
+      "bytes": 25883,
+      "sha256": "83e564f336c93a7801fcac3dd4032d4e56738d5385042ea270537a4bceb99ab5"
     },
     {
       "name": "client-bundle.js",
-      "bytes": 37608,
-      "sha256": "1524a02c29759f108c43fc7e5d1cec549f86178cd964dc7eec44c79af1a24bea"
+      "bytes": 37895,
+      "sha256": "8f89270f5f87731bcf2cfd8d5920a4706ca9c7dbbf209edbcb6dd7142fc19680"
     },
     {
       "name": "integration-fragments.txt",
-      "bytes": 63848,
-      "sha256": "ab3ab0e3e62a783c17ff9227e889ef1343bcd81e724234af498060487e72610f"
+      "bytes": 64176,
+      "sha256": "b5123581d2550a359dd55a836da355c559994298d88547c441511348fb3c9684"
     },
     {
       "name": "tool-schemas.json",
-      "bytes": 16412,
-      "sha256": "daa6f1ac515af88a1f9b1cbe92e39859ef55abf853a5acbc61ebcdc7712a3753"
+      "bytes": 16453,
+      "sha256": "98f27ed2bd7432485935d3c9e8e42988a82941117809ffc6cda0205efd882814"
     }
   ]
 }
