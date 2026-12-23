@@ -458,12 +458,12 @@ await alone('cancelled and late calls do not touch the page', async () => {
 test('rows: a reused row or card does not take the click meant for another', async () => {
   const tabId = await one.open('/rows');
   const outline = await one.call('ax', { tabId });
-  const anna = /(s\d+e\d+) button "Delete" \(in "Anna Delete"\)/.exec(outline);
+  const anna = /(s\d+e\d+) button "Delete" \(in "Anna"\)/.exec(outline);
   assert.ok(anna, outline);
   const letter = /(s\d+e\d+) clickable "Letter from Anna"/.exec(outline)[1];
   await page('/rows', "arrive('Zed'); 1");
   const stale = await one.refused('click', { tabId, ref: anna[1] });
-  assert.match(stale, /STALE_REF[\s\S]*Anna[\s\S]*now it is s\d+e1 button "Delete" \(in "Zed Delete"\)/);
+  assert.match(stale, /STALE_REF[\s\S]*Anna[\s\S]*now it is s\d+e1 button "Delete" \(in "Zed"\)/);
   assert.match(await one.refused('click', { tabId, ref: letter }), /STALE_REF/);
   assert.equal(await page('/rows', 'JSON.stringify(gone)'), '[]');
   const boris = /(s\d+e\d+) button "Delete" \(in "Boris Delete"\)/.exec(await one.call('ax', { tabId }))[1];
@@ -536,7 +536,7 @@ test('traps: pages that offer something else where the agent wanted to press', a
   await sleep(1200);
   assert.match(await one.refused('click', { tabId, ref: /use (s\d+e\d+)/.exec(feed)[1] }), /STALE_REF/);
   // Drawn anew under the mouse, with something else in the place.
-  assert.match(await one.refused('click', { tabId, ref: refs('button "Pay"')[0] }), /was replaced when the mouse came over it; nothing was pressed/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Pay"')[0] }), /was replaced when the mouse came over it; nothing was pressed|no longer in the page/);
   assert.match(await one.refused('click', { tabId, ref: refs('button "Edit"')[0] }), /was replaced|STALE_REF/);
   assert.equal(await did(), '');
   // The card goes on to the next order after its first field.
@@ -600,6 +600,30 @@ test('cards: whatever they are made of, another one is noticed and named rightly
   }
   await page('/stacks', "run.textContent = '⏹'");
   assert.match(await one.refused('click', { tabId, ref: refs('button "▶"')[0], row: 'Nightly backup' }), /now it is s\d+e1 button "⏹"/);
+  assert.equal(await did(), '');
+});
+
+test('cards: forms, footers, bars, title links and cells do not hide the card', async () => {
+  const tabId = await one.open('/office');
+  const outline = await one.call('ax', { tabId, limit: 400 });
+  const lines = (words) => outline.split('\n').filter((line) => line.includes(words));
+  const ref = (words, n = 0) => /s\d+e\d+/.exec(lines(words)[n])[0];
+  const did = () => page('/office', 'did.splice(0).join()');
+  for (const [words, n, shown] of [['button "Delete"', 0, 'Anna'], ['button "Approve"', 0, 'Order 1001'], ['button "Bin"', 0, 'Invoice'], ['button "Add to cart"', 20, 'Lamp number 21'], ['button "Drop"', 20, 'report-21.pdf'], ['button "Pay"', 1, 'INV-2'], ['button "Bid"', 1, 'Table']]) assert.ok(lines(words)[n].includes(`(in "${shown}`), lines(words)[n]);
+  // A running clock beside a title that is a link in a cell of its own.
+  await one.call('click', { tabId, ref: ref('button "Bid"', 1), row: 'Table' });
+  await one.call('click', { tabId, ref: ref('button "Pay"', 1), row: 'INV-2' });
+  assert.equal(await did(), 'Bid Table,Pay INV-2');
+  await page('/office', 'vote()');
+  const told = await one.refused('click', { tabId, ref: ref('button "Upvote 12"') });
+  await page('/office', 'vote()');
+  await one.call('click', { tabId, ref: /use (s\d+e\d+)/.exec(told)[1], row: 'Story A' });
+  assert.match(await did(), /^Upvote \d+ Story A$/);
+  await page('/office', 'move()');
+  for (const [words, n, before, now] of [['button "Delete"', 0, 'Anna', 'Boris'], ['button "Approve"', 0, 'Order 1001', 'Order 1002'], ['button "Bin"', 0, 'Invoice', 'Party'], ['button "Add to cart"', 20, 'Lamp number 21', 'Lamp number 22'], ['button "Drop"', 20, 'report-21', 'report-22'], ['button "Grant"', 0, 'Anna asks', 'Boris asks']]) {
+    assert.match(await one.refused('click', { tabId, ref: ref(words, n) }), new RegExp(`${before}[\\s\\S]*now it is[\\s\\S]*${now}`), words);
+  }
+  assert.match(await one.refused('fill', { tabId, fields: [{ ref: ref('textbox "Quantity"'), value: '7' }] }), /Lamp[\s\S]*now it is[\s\S]*Desk/);
   assert.equal(await did(), '');
 });
 

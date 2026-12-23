@@ -8,7 +8,8 @@
 // that count.
 //
 // A text is { parts, labels, cut }: the pieces of text in an element, the names of its
-// pictures and controls, and whether only its beginning is known.
+// pictures and controls, and whether only its beginning is written out; then `rest`
+// stands for the remainder.
 
 const lower = (list) => list.map((text) => text.toLowerCase());
 const plain = (text) => (String(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
@@ -17,8 +18,7 @@ export const numberless = (text) => text.toLowerCase().replace(/\d+(?:[.,:\s]+\d
 
 export function identical(before, now) {
   const [a, b] = [lower(before.parts), lower(now.parts)];
-  const length = before.cut && now.cut ? Math.min(a.length, b.length) : Math.max(a.length, b.length);
-  return a.slice(0, length).join('\n') === b.slice(0, length).join('\n') && lower(before.labels || []).join('\n') === lower(now.labels || []).join('\n');
+  return a.join('\n') === b.join('\n') && lower(before.labels || []).join('\n') === lower(now.labels || []).join('\n') && (before.rest || 0) === (now.rest || 0);
 }
 
 // The same words, other numbers.

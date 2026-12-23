@@ -25,8 +25,12 @@ const LAYOUT_MS = 15000;
 const ROW_TAGS = new Set(['LI', 'TR', 'ARTICLE']);
 const ROW_ROLES = new Set(['row', 'listitem', 'option', 'article']);
 const CELL_TAGS = new Set(['TD', 'TH']);
-const REGION_TAGS = new Set(['NAV', 'HEADER', 'FOOTER', 'MAIN', 'FORM', 'DIALOG']);
-const REGION_ROLES = new Set(['navigation', 'banner', 'contentinfo', 'main', 'form', 'dialog', 'alertdialog', 'toolbar', 'menubar', 'menu', 'tablist', 'tree']);
+const CELL_ROLES = new Set(['cell', 'gridcell', 'columnheader', 'rowheader']);
+const WALL_TAGS = new Set(['NAV', 'MAIN', 'DIALOG']);
+const WALL_ROLES = new Set(['navigation', 'main', 'dialog', 'alertdialog', 'menubar', 'menu', 'tablist', 'tree']);
+const REGION_TAGS = new Set(['HEADER', 'FOOTER', 'FORM']);
+const REGION_ROLES = new Set(['banner', 'contentinfo', 'form', 'toolbar']);
+const FORM_FIELDS = 3; // from so many fields on, a block is a form to fill
 const CONTROL_TAGS = new Map([['A', 'link'], ['BUTTON', 'button'], ['SUMMARY', 'button'], ['INPUT', 'field'], ['SELECT', 'field'], ['TEXTAREA', 'field']]);
 const CONTROL_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem']);
 
@@ -62,6 +66,13 @@ async function nextNumber() {
   while (counter >= reserved) await (reserving = reserving || reserve());
   counter += 1;
   return counter;
+}
+
+// The rest of a long text as one number.
+function hashOf(start, text) {
+  let hash = start;
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+  return hash;
 }
 
 const roleOf = (node) => (node.role && node.role.value) || '';
@@ -338,14 +349,14 @@ async function pageLayout(tab, frame) {
   const words = new Map();
   const wordsOf = (root, max = 600) => {
     if (max === 600 && words.has(root)) return words.get(root);
-    const found = { parts: [], labels: [], cut: false, node: nodes.backendNodeId[root] };
+    const found = { parts: [], labels: [], cut: false, rest: 0, node: nodes.backendNodeId[root] };
     let length = 0;
     for (let i = root + 1; i < parentOf.length && parentOf[i] >= root; i += 1) {
       if (!cursor.has(i)) continue;
-      if (nodes.nodeType[i] === 1) for (const name of ['alt', 'aria-label']) { const label = clip(attribute(i, name), 200); if (label) found.labels.push(label); }
+      if (nodes.nodeType[i] === 1 && !found.cut) for (const name of ['alt', 'aria-label']) { const label = clip(attribute(i, name), 200); if (label) found.labels.push(label); }
       const text = nodes.nodeType[i] === 3 ? clip(strings[nodes.nodeValue[i]] || '', 200) : '';
       if (!text) continue;
-      if (length > max) { found.cut = true; break; }
+      if (length > max) { found.cut = true; found.rest = hashOf(found.rest, strings[nodes.nodeValue[i]]); continue; }
       found.parts.push(text);
       length += text.length;
     }
@@ -362,6 +373,7 @@ async function pageLayout(tab, frame) {
   // Controls, and for every node the control or label it stands in.
   const hands = new Set(candidates);
   const isField = (index) => CONTROL_TAGS.get(tagOf(index)) === 'field';
+  const isLink = (index) => tagOf(index) === 'A' || attribute(index, 'role') === 'link';
   const isControl = (index) => nodes.nodeType[index] === 1 && cursor.has(index) && (CONTROL_TAGS.has(tagOf(index)) || CONTROL_ROLES.has(attribute(index, 'role')) || hands.has(index));
   const controls = [];
   const isOne = new Array(parentOf.length).fill(false);
@@ -398,61 +410,84 @@ async function pageLayout(tab, frame) {
     while (after < group.length && holds(index, group[after])) after += 1;
     return [group[before], group[after]].filter((i) => i !== undefined);
   };
-  // Does a block say anything beyond its buttons and the labels of its fields?
-  const saysMore = (block, index) => {
+  // Does a block say anything beyond its buttons and the labels of its fields? 'text',
+  // 'links' when only its links do, such as a title that is one, or ''.
+  const says = (block, index) => {
+    let answer = '';
     for (let i = block + 1, length = 0; i <= last[block] && length < 600; i += 1) {
       if (!cursor.has(i)) continue;
       const said = nodes.nodeType[i] === 3 ? (strings[nodes.nodeValue[i]] || '').trim() : attribute(i, 'alt').trim();
       if (!said) continue;
       length += said.length;
-      if (within[i] < block || (within[i] !== index && holds(within[i], index))) return true;
+      const holder = within[i];
+      if (holder < block || (holder !== index && tagOf(holder) !== 'LABEL' && holds(holder, index))) return 'text';
+      if (holder !== index && !holds(index, holder) && isLink(holder)) answer = 'links';
     }
-    return false;
+    return answer;
   };
+  const remembered = (compute) => { const seen = new Map(); return (key) => { if (!seen.has(key)) seen.set(key, compute(key)); return seen.get(key); }; };
+  const fieldsIn = remembered((block) => { let count = 0; for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i] && isField(i)) count += 1; return count; });
 
   // What stands around a control, to notice when its place got another content. For one
   // of several "Buy" that is the largest block without a second one; for a button that
-  // exists once the nearest block with a text. A block that says nothing counts for
-  // nothing, and what lies outside a menu bar or a form says nothing about its buttons.
-  const remembered = (compute) => { const seen = new Map(); return (key) => { if (!seen.has(key)) seen.set(key, compute(key)); return seen.get(key); }; };
+  // exists once the nearest block with a text. A block that says nothing, or the same as
+  // the one around the next control of the kind ("Reply Delete"), does not count.
   const placeOf = remembered((index) => {
     const beside = neighbours(index);
     let place = null;
+    let sure = false;
+    let level = 0;
+    let placeLevel = 0;
     for (const i of up(index)) {
-      if (beside.some((other) => holds(i, other)) && place !== null) break;
-      if (saysMore(i, index)) { place = i; if (!beside.length) break; }
-      if (REGION_TAGS.has(tagOf(i)) || REGION_ROLES.has(attribute(i, 'role'))) break;
+      level += 1;
+      if (place !== null && beside.some((other) => holds(i, other))) {
+        const twin = [...up(beside[0])][placeLevel - 1];
+        if (sure || twin === undefined || identical(wordsOf(place), wordsOf(twin)) === false) break;
+        place = null;
+      }
+      const kind = says(i, index);
+      if (kind === 'text' || (kind && beside.length)) { place = i; placeLevel = level; sure = sure || kind === 'text'; if (!beside.length) break; }
+      // What lies outside a menu bar, or outside a form that is filled, says nothing
+      // about a button in it. The form or the footer of one card is no such border.
+      if (WALL_TAGS.has(tagOf(i)) || WALL_ROLES.has(attribute(i, 'role')) || (!beside.length && tagOf(i) === 'FORM' && fieldsIn(i))) break;
+      if (place !== null && (REGION_TAGS.has(tagOf(i)) || REGION_ROLES.has(attribute(i, 'role')))) break;
     }
     return place;
   });
-  // Cards of one list: the same tag and class, or built alike. The cells of a table row
+  // Cards of one list: the same tag and classes, or built alike. The cells of a table row
   // belong together.
-  const built = (index) => { const tags = []; for (let i = index + 1; i <= last[index]; i += 1) if (parentOf[i] === index && nodes.nodeType[i] === 1) tags.push(tagOf(i)); return tags.join(); };
+  const built = remembered((index) => { const tags = []; for (let i = index + 1; i <= last[index]; i = last[i] + 1) if (nodes.nodeType[i] === 1) tags.push(tagOf(i)); return tags.join(); });
+  const classesOf = remembered((index) => attribute(index, 'class').split(/\s+/).filter(Boolean));
+  const isCell = (index) => CELL_TAGS.has(tagOf(index)) || CELL_ROLES.has(attribute(index, 'role'));
   const sameCards = (one, two) => {
-    if (tagOf(one) !== tagOf(two) || CELL_TAGS.has(tagOf(one))) return false;
+    if (tagOf(one) !== tagOf(two) || isCell(one)) return false;
     if (ROW_TAGS.has(tagOf(one)) || ROW_ROLES.has(attribute(one, 'role'))) return true;
-    const [a, b] = [one, two].map((i) => attribute(i, 'class').trim().split(/\s+/)[0]);
-    return a || b ? a === b : built(one) === built(two);
+    const [few, many] = [classesOf(one), classesOf(two)].sort((x, y) => x.length - y.length);
+    return many.length ? few.length > 0 && few.every((name) => many.includes(name)) : built(one) === built(two);
   };
-  const hasButton = remembered((block) => { for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i] && !isField(i)) return true; return false; });
+  const hasButton = remembered((block) => { for (let i = block + 1; i <= last[block]; i += 1) if (isOne[i] && !isField(i) && !isLink(i)) return true; return false; });
   const childOf = (outer, inner) => { let i = inner; while (parentOf[i] !== outer) i = parentOf[i]; return i; };
-  // A text belongs to a control unless it stands in the card beside it.
-  const belongs = (piece, index) => {
-    if (holds(index, piece) || holds(piece, index)) return true;
+  // A text belongs to a control unless it stands in the card beside it. Returns that
+  // card, or -1.
+  const foreign = (piece, index) => {
+    if (holds(index, piece) || holds(piece, index)) return -1;
     let common = parentOf[index];
     while (!holds(common, piece)) common = parentOf[common];
-    if (parentOf[piece] === common) return true;
     const [theirs, ours] = [childOf(common, piece), childOf(common, index)];
-    return !(sameCards(theirs, ours) && hasButton(theirs));
+    return hasButton(theirs) && sameCards(theirs, ours) ? theirs : -1;
   };
   // The pieces of text in a block that can name a control, without those of the cards
-  // beside it.
+  // beside it. `names`: also what only a screen reader says, and the control itself.
   const piecesIn = (place, index, limit, names = true) => {
     const pieces = [];
     for (let i = place; i <= last[place] && pieces.length < limit; i += 1) {
       if (!cursor.has(i)) continue;
       const said = nodes.nodeType[i] === 3 ? [strings[nodes.nodeValue[i]] || ''] : [attribute(i, 'alt'), names ? attribute(i, 'aria-label') : ''];
-      for (const text of said) if (text.trim() && belongs(i, index)) pieces.push(clip(text, 300));
+      if (!said.some((text) => text.trim())) continue;
+      if (!names && holds(index, i)) { i = last[index]; continue; }
+      const card = foreign(i, index);
+      if (card >= 0) { i = last[card]; continue; }
+      for (const text of said) if (text.trim()) pieces.push(clip(text, 300));
     }
     return pieces;
   };
@@ -461,12 +496,12 @@ async function pageLayout(tab, frame) {
     const widest = [...up(index)].findLast((i) => !beside.some((other) => holds(i, other)));
     return piecesIn(Math.min(widest ?? index, placeOf(index) ?? index), index, 400);
   };
-  // Of a block with fields only the title counts for a button that exists once: hints
-  // come and go while the form is filled.
+  // Of a form only the title counts for a button that exists once: hints come and go
+  // while it is filled.
   const wordsAround = (index) => {
     const place = placeOf(index);
     if (place === null) return null;
-    if (neighbours(index).length || !controls.some((i) => i !== index && isField(i) && holds(place, i))) return wordsOf(place);
+    if (neighbours(index).length || fieldsIn(place) < FORM_FIELDS) return wordsOf(place);
     let title = null;
     for (let i = place + 1; i <= last[place]; i += 1) {
       if (!cursor.has(i) || nodes.nodeType[i] !== 3 || !(strings[nodes.nodeValue[i]] || '').trim() || within[i] >= place) continue;
@@ -576,7 +611,7 @@ export async function resolveRef(tab, owner, ref, { row, filling = null, looking
     if (!entry.inRow || rowObject) {
       const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround, ...(rowObject ? [{ objectId: rowObject }, Boolean(entry.inRow.title)] : []));
       const squeezed = (list) => list.join('').replace(/\s+/g, '').toLowerCase();
-      const asBefore = ({ parts, labels, cut }, text) => (cut ? text.words.startsWith(squeezed(parts)) : text.words === squeezed(parts) && text.labels === squeezed(labels));
+      const asBefore = ({ parts, labels, cut }, text) => !cut && text.words === squeezed(parts) && text.labels === squeezed(labels);
       if ((!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || (seen.row && asBefore(entry.inRow, seen.row)))) return target;
     }
   }
@@ -604,7 +639,7 @@ export async function resolveRef(tab, owner, ref, { row, filling = null, looking
     const sameButton = clickable ? onlyNumbers(entry.itself.parts, drawn.own.words.parts) : sameRole && (now.name === entry.name || onlyNumbers([entry.name], [now.name]));
     const inBlock = (block, name = '') => (block ? spot(row, [...block.parts, ...block.labels, name]) : null);
     const then = inBlock(entry.inRow || entry.itself, entry.name);
-    let problem = entry.several && !then && !entry.inRow.cut ? 'unseen' : rowProblem(then, spot(row, [...drawn.pieces(), now.name || '']), drawn.others().map((pieces) => spot(row, pieces)));
+    let problem = entry.several && !then && entry.inRow && !entry.inRow.cut ? 'unseen' : rowProblem(then, spot(row, [...drawn.pieces(), now.name || '']), drawn.others().map((pieces) => spot(row, pieces)));
     if (problem === 'missing' && drawn.row && inBlock(drawn.row.words)) problem = 'beside';
     if (sameButton && !problem) return { ...target, name: clickable ? clip(drawn.own.text, 80) : now.name };
     wrong = !problem ? '' : ' ' + {

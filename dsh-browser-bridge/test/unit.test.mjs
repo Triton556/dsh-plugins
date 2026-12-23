@@ -417,8 +417,7 @@ test('same row: nothing is guessed', () => {
   const text = (parts, cut = false) => ({ parts, cut });
   assert.ok(identical(text(['Anna', 'Delete']), text(['anna', 'Delete'])));
   for (const now of [['Anna', 'Delete', 'new'], ['Boris', 'Delete'], ['Anna']]) assert.ok(!identical(text(['Anna', 'Delete']), text(now)));
-  assert.ok(identical(text(['Anna', 'long'], true), text(['Anna', 'long', 'text'], true)), 'only the known beginning counts');
-  assert.ok(!identical(text(['Anna', 'long'], true), text(['Boris', 'long'], true)));
+  assert.ok(!identical({ ...text(['Anna']), rest: 1 }, { ...text(['Anna']), rest: 2 }), 'the end of a long text counts as well');
 });
 
 test('same row: the words the agent names mean this row and no other', () => {

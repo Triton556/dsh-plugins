@@ -55,8 +55,10 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
    change is shown to the agent with a new reference. Two questions are kept apart:
    - *Is this still the same place?* (`placeOf`) For one of several "Buy" the largest block
      without a second one is compared, for a button that exists once the nearest block with a
-     text; a block that says nothing beyond buttons does not count. Too large costs a question,
-     too small presses the wrong button, so large it is.
+     text. A block that says nothing beyond buttons does not count, nor one that says the same
+     as its neighbour ("Reply Delete"); a title that is a link does. The form, footer or
+     toolbar of a card is no border, a menu bar is. Long blocks count to their end. Too large
+     costs a question, too small presses the wrong button, so large it is.
    - *Which card do the agent's words name?* (`row`, `belongs`) Here the card beside it must
      not count. The words must stand there as they did before, fit no other control of the
      kind, and the button itself must still say the same.
