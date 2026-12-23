@@ -5,6 +5,7 @@ import { emulateFocus, send } from './debugger.js';
 import { drawUntil } from './draw.js';
 import { callInFrame, callOnObject, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
+import { assertAllowed } from './policy.js';
 import { sleep } from './util.js';
 
 export const DEFAULT_WAIT_MS = 10000;
@@ -35,14 +36,30 @@ export async function readPageText(tab, target, { maxChars = 8000, offset = 0 } 
   return { text, from, total: whole.length, ...(end < whole.length ? { nextOffset: end } : {}) };
 }
 
+// Refuses an impossible wish before anything is sent to the page.
+export async function checkWish(tab, want) {
+  if (!want || !(want.text || want.selector || want.url)) throw new BridgeError('INVALID_ARGUMENT', 'there is nothing to wait for', { next: 'Pass text, selector or url.' });
+  if (!want.selector) return;
+  const { frames } = await listFrames(tab);
+  if (!frames.length || await callInFrame(tab, frames[0], inPage.validSelector, want.selector)) return;
+  throw new BridgeError('INVALID_SELECTOR', `this is not a CSS selector: ${JSON.stringify(want.selector.slice(0, 120))}`, { next: 'Fix the selector, or wait for visible text instead.' });
+}
+
+export async function alreadySo(tab, want) {
+  return (await conditionMet(tab, want, 2000)) === !want.gone;
+}
+
 // `want`: { text, selector, url, gone }. Never holds the tab's queue by itself.
 export async function waitFor(tab, want, job, timeoutMs = DEFAULT_WAIT_MS) {
-  if (!want || !(want.text || want.selector || want.url)) throw new BridgeError('INVALID_ARGUMENT', 'nothing to wait for', { next: 'Pass text, selector or url.' });
   const limit = Math.min(Math.max(Number(timeoutMs) || DEFAULT_WAIT_MS, 100), MAX_WAIT_MS);
   const started = Date.now();
   for (;;) {
     job.check();
     const met = await conditionMet(tab, want, Math.max(500, Math.min(3000, limit - (Date.now() - started))));
+    // Meanwhile the page may have moved to a site that is closed to agents. Then
+    // even "it appeared" would tell something about that site.
+    const { url } = await chrome.tabs.get(tab.tabId).catch(() => ({ url: '' }));
+    if (/^https?:/i.test(url)) assertAllowed(url, tab.policy);
     if (met !== null && met !== Boolean(want.gone)) return { met: true, elapsedMs: Date.now() - started };
     if (Date.now() - started >= limit) return { met: false, elapsedMs: Date.now() - started };
     await sleep(120);
@@ -50,7 +67,7 @@ export async function waitFor(tab, want, job, timeoutMs = DEFAULT_WAIT_MS) {
 }
 
 // null: the page is changing right now, so there is no answer yet.
-async function conditionMet(tab, want, timeoutMs) {
+export async function conditionMet(tab, want, timeoutMs) {
   try {
     const { frames } = await listFrames(tab);
     if (!frames.length) return null;
@@ -104,6 +121,7 @@ export async function navigate(tab, { url, action }, job, sending) {
       });
     }
   } else if (action === 'reload') {
+    await assertSafeReload(tab);
     sending();
     await send(tab, 'Page.reload');
   } else {
@@ -111,6 +129,7 @@ export async function navigate(tab, { url, action }, job, sending) {
     const entry = entries[currentIndex + (action === 'back' ? -1 : 1)];
     if (!entry) throw new BridgeError('NAVIGATION_FAILED', `there is no page to go ${action} to`, { next: 'Pass a url.' });
     if (!/^https?:/i.test(entry.url)) throw new BridgeError('NAVIGATION_FAILED', `the page ${action} is ${entry.url.slice(0, 80)}, which the bridge does not open`, { next: 'Pass a url.' });
+    assertAllowed(entry.url, tab.policy);
     sending();
     await send(tab, 'Page.navigateToHistoryEntry', { entryId: entry.id });
   }
@@ -119,7 +138,15 @@ export async function navigate(tab, { url, action }, job, sending) {
 }
 
 const SCROLL_MS = 40000;
-const LIST_GROWS_MS = 1500;
+export const LIST_GROWS_MS = 2500;
+
+// Chrome asks a person before it sends a form a second time, but not a program.
+async function assertSafeReload(tab) {
+  const { currentIndex, entries } = await send(tab, 'Page.getNavigationHistory');
+  const unknown = !tab.navigations && entries[currentIndex].transitionType === 'form_submit';
+  if (!tab.fromPost && !unknown) return;
+  throw new BridgeError('RELOAD_WOULD_RESEND', 'this page came from a sent form, and reloading would send the form again', { next: `To see the current state open the address itself: browser_navigate with url ${JSON.stringify(entries[currentIndex].url.slice(0, 300))}.` });
+}
 
 export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {}, job) {
   const amount = Math.min(Math.max(Number(pages) || 1, 0.1), 50);
@@ -138,6 +165,9 @@ export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {
 
 export async function screenshot(tab, target, { format = 'png', fullPage = false } = {}, controlled) {
   if (controlled) await emulateFocus(tab);
+  const { skipped } = await listFrames(tab);
+  const closed = skipped.find((text) => text.startsWith('the user closed'));
+  if (closed) throw new BridgeError('SITE_BLOCKED', `the picture would show a part of a closed site (${closed})`, { next: 'Read the page with browser_ax, which leaves that part out.' });
   const params = { format, ...(format === 'jpeg' ? { quality: 80 } : {}) };
   if (target || fullPage) {
     const { cssContentSize: size, cssVisualViewport: view } = await send(tab, 'Page.getLayoutMetrics');

@@ -1,7 +1,7 @@
 // The connection to the native host: one message in, one answer out.
 
 import { BridgeError, toWire } from './errors.js';
-import { cancel, execute, PROTOCOL_VERSION } from './commands.js';
+import { cancel, cancelAll, execute, PROTOCOL_VERSION } from './commands.js';
 
 const MAX_REPLY_BYTES = 24 * 1024 * 1024;
 // The dev build has its own name, so both builds can live in one Chrome.
@@ -17,12 +17,14 @@ export function connect() {
   retry = null;
   try { port = chrome.runtime.connectNative(HOST_NAME); }
   catch { port = null; reconnectLater(); return; }
+  const own = port;
   port.onMessage.addListener((message) => {
     retryMs = 1000;
-    answer(message);
+    answer(message, own);
   });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // reading it keeps Chrome from logging an error
+    cancelAll(); // whoever asked is gone with the host
     port = null;
     reconnectLater();
   });
@@ -41,16 +43,17 @@ export function keepAlive() {
   catch { port = null; connect(); }
 }
 
-async function answer(message) {
+async function answer(message, asked) {
   if (!message || message.type) return;
   if (message.op === 'cancel') { cancel(message.id); return; }
   let reply;
-  if (message.v !== PROTOCOL_VERSION) reply = outdatedPlugin(message);
+  // A newer release asks an older extension to reload; that has to work always.
+  if (message.v !== PROTOCOL_VERSION && message.op !== 'extension.reload') reply = outdatedPlugin(message);
   else {
     try { reply = { id: message.id, ok: true, data: await execute(message) }; }
     catch (error) { reply = { id: message.id, ok: false, error: toWire(error) }; }
   }
-  if (!port) return;
+  if (port !== asked) return; // the next host knows nothing of this request
   let size = 0;
   try { size = new TextEncoder().encode(JSON.stringify(reply)).length; } catch { /* sent below */ }
   if (size > MAX_REPLY_BYTES) {
@@ -62,6 +65,7 @@ async function answer(message) {
 // A DSH that still runs the previous plugin must not act on a page by the old
 // rules. Its status line keeps working until DSH is restarted.
 function outdatedPlugin(message) {
+  if (message.op) return { id: message.id, ok: false, error: { code: 'PROTOCOL_MISMATCH', message: 'the plugin and the extension are from different releases', next: 'Ask the user to press Reload on DSH Browser Bridge in chrome://extensions and to restart DeepSeek Harness.' } };
   if (message.cmd === 'ping') return { id: message.id, ok: true, data: { ok: true, host: HOST_NAME, attached: [], claimed: [], tabs: [] } };
   const text = 'PROTOCOL_MISMATCH: the browser extension is newer than the DSH plugin. Ask the user to restart DeepSeek Harness.';
   return { id: message.id, ok: false, code: 'PROTOCOL_MISMATCH', error: text };

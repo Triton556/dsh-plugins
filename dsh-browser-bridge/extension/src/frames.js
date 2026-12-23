@@ -7,6 +7,7 @@
 
 import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
+import { frameProblem } from './policy.js';
 
 const MAX_FRAMES = 30;
 const WORLD = 'dsh-bridge';
@@ -14,31 +15,47 @@ const WORLD = 'dsh-bridge';
 const readable = (url) => /^(https?:|about:(blank|srcdoc)|blob:)/i.test(url || 'about:blank');
 
 // Returns frames in document order: { sessionId, frameId, loaderId, url, parent }.
+// Frames of sites the user closed are left out and named in `skipped`.
 export async function listFrames(tab) {
   const frames = [];
   const skipped = [];
-  const visit = async (sessionId, parentId) => {
+  const visit = async (sessionId) => {
     const { frameTree } = await send(tab, 'Page.getFrameTree', {}, { sessionId });
     const walk = (node, parent) => {
       const { id, loaderId, url } = node.frame;
-      if (!readable(url)) { skipped.push(url.slice(0, 80)); return; }
-      if (frames.length >= MAX_FRAMES) { skipped.push(url.slice(0, 80)); return; }
+      const problem = frameProblem(url, tab.policy);
+      if (problem) { skipped.push(problem.message); return; }
+      if (!readable(url) || frames.length >= MAX_FRAMES) { skipped.push(url.slice(0, 80)); return; }
       frames.push({ sessionId, frameId: id, loaderId, url, parent });
       for (const child of node.childFrames || []) walk(child, id);
     };
-    walk(frameTree, parentId);
+    // A frame from another site knows the frame it sits in.
+    walk(frameTree, sessionId ? frameTree.frame.parentId || null : null);
   };
-  await visit('', null);
+  await visit('');
+  // Children of children appear in the order Chrome attached them.
   for (const [sessionId, child] of [...tab.children]) {
-    const parent = frames.find((frame) => frame.sessionId === child.parent) || frames[0];
-    try { await visit(sessionId, parent ? parent.frameId : null); }
+    try { await visit(sessionId); }
     catch (error) {
       // An advertising frame may vanish between two reads; the page is still fine.
       if (error.code === 'DIALOG_OPEN' || error.code === 'TAB_CLOSED') throw error;
       skipped.push('frame ' + child.frameId);
     }
   }
-  return { frames, skipped };
+  const known = new Set(frames.map((frame) => frame.frameId));
+  for (const frame of frames) {
+    if (!frame.sessionId || known.has(frame.parent)) continue;
+    const holder = tab.children.get(frame.sessionId);
+    const above = holder && frames.find((item) => item.sessionId === holder.parent);
+    frame.parent = above ? above.frameId : null;
+    if (!above) skipped.push(frame.url.slice(0, 80));
+  }
+  return { frames: frames.filter((frame) => !frame.sessionId || frame.parent), skipped };
+}
+
+export function assertFrameAllowed(tab, frame) {
+  const problem = frameProblem(frame.url, tab.policy, true);
+  if (problem) throw problem;
 }
 
 async function worldOf(tab, frame) {

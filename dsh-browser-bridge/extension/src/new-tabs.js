@@ -10,6 +10,12 @@ import { quietly, sleep } from './util.js';
 
 const active = new Map();  // windowId -> { now, before, at }
 const opened = new Map();  // source tabId -> [tabId]
+const acting = new Map();  // tabId -> until when a new tab counts as the agent's doing
+const AFTER_ACTION_MS = 6000; // Chrome lets a click open tabs for about five seconds
+let windows = [];          // the focused window and the one before it
+
+export function actionStarts(tabId) { acting.set(tabId, Infinity); }
+export function actionEnds(tabId) { acting.set(tabId, Date.now() + AFTER_ACTION_MS); }
 
 export function takeOpened(tabId) {
   const list = opened.get(tabId) || [];
@@ -18,6 +24,7 @@ export function takeOpened(tabId) {
 }
 
 export function listenForNewTabs() {
+  chrome.windows.onFocusChanged.addListener((id) => { windows = [id, windows[0]]; });
   chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
     const known = active.get(windowId);
     active.set(windowId, { now: tabId, before: known ? known.now : null, at: Date.now() });
@@ -30,10 +37,13 @@ export function listenForNewTabs() {
     await owners.ready();
     const source = owners.record(sourceTabId);
     if (!source || !source.owner) return;
+    // The user clicked a link in a tab they lent: that tab is theirs.
+    if (!((acting.get(sourceTabId) || 0) > Date.now())) return;
     opened.set(sourceTabId, [...(opened.get(sourceTabId) || []), tabId]);
     const watched = await watchedInstead(sourceTabId, tabId);
     await owners.take(tabId, { id: source.owner }, 'agent');
     await giveBack(watched, tabId);
+    await putBehind(sourceTabId, tabId);
   }));
 }
 
@@ -44,6 +54,16 @@ async function watchedInstead(agentTabId, intruder) {
   const seen = active.get(windowId);
   const watched = seen && (seen.now === intruder ? seen.before : seen.now);
   return watched && watched !== agentTabId ? { tabId: watched, windowId } : null;
+}
+
+// A pop-up window comes with the keyboard focus, and the user may be typing.
+async function putBehind(agentTabId, intruder) {
+  const [from, to] = await Promise.all([chrome.tabs.get(agentTabId), chrome.tabs.get(intruder)]);
+  if (from.windowId === to.windowId) return;
+  await sleep(50);
+  const before = windows[0] === to.windowId ? windows[1] : windows[0];
+  await quietly(() => chrome.windows.update(to.windowId, { focused: false }));
+  if (before && before !== to.windowId && before !== chrome.windows.WINDOW_ID_NONE) await quietly(() => chrome.windows.update(before, { focused: true }));
 }
 
 async function giveBack(watched, intruder) {

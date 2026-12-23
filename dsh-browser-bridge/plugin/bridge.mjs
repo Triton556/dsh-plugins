@@ -14,6 +14,12 @@ const argument = process.argv.slice(2).find((item) => !item.startsWith('--')) ||
 const out = process.argv.slice(2).find((item) => item.startsWith('--out='))?.slice(6);
 let message;
 try { message = JSON.parse(argument); } catch { /* reported below */ }
+// The plugin of version 1 started this file for every call. It keeps doing so
+// until DSH is restarted after the update.
+if (message && typeof message.cmd === 'string') {
+  console.log(JSON.stringify({ id: message.id, ok: false, code: 'PROTOCOL_MISMATCH', error: 'PROTOCOL_MISMATCH: the browser plugin was updated. Ask the user to restart DeepSeek Harness.' }));
+  process.exit(1);
+}
 if (!message || typeof message.op !== 'string') {
   console.error('usage: node bridge.mjs \'{"op":"status"}\' [--out=file]');
   process.exit(2);

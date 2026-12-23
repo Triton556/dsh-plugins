@@ -5,9 +5,9 @@
 import { BridgeError } from './errors.js';
 import { emulateFocus, send } from './debugger.js';
 import { drawUntil } from './draw.js';
-import { callInFrame, callOnObject, listFrames } from './frames.js';
+import { assertFrameAllowed, callInFrame, callOnObject, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
-import { sleep } from './util.js';
+import { said, sleep } from './util.js';
 
 const MODIFIERS = { ALT: 1, OPTION: 1, CTRL: 2, CONTROL: 2, META: 4, CMD: 4, COMMAND: 4, WIN: 4, SHIFT: 8 };
 const KEYS = {
@@ -69,13 +69,18 @@ async function press(tab, item, sessionId) {
   await send(tab, 'Input.dispatchKeyEvent', { ...common, type: 'keyUp' }, { sessionId });
 }
 
-export async function pressKeys(tab, keys, sending) {
+export async function pressKeys(tab, keys, sending, progress = () => {}) {
   const items = parseKeys(keys);
   await emulateFocus(tab);
   const sessionId = await focusedSession(tab);
   sending();
-  for (const item of items) await press(tab, item, sessionId);
-  return items.map((item) => item.combo);
+  const pressed = [];
+  for (const item of items) {
+    pressed.push(item.combo);
+    progress(pressed);
+    await press(tab, item, sessionId);
+  }
+  return pressed;
 }
 
 // Keys go to the frame that holds the focus; a cross-site frame has its own
@@ -84,34 +89,45 @@ async function focusedSession(tab) {
   if (!tab.children.size) return '';
   const { frames } = await listFrames(tab);
   let deepest = '';
+  let holder = null;
   for (const frame of frames) {
     if (!frame.sessionId) continue;
     const state = await callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none');
-    if (state === 'editable' || state === 'other') deepest = frame.sessionId;
+    if (state !== 'none' && state !== 'frame') { deepest = frame.sessionId; holder = frame; }
   }
+  if (holder) assertFrameAllowed(tab, holder);
   return deepest;
 }
 
 // Types like a person: every character is a key press, so suggestions, masks and
-// shortcuts react. Very long text is inserted in one go.
-export async function typeText(tab, text, target, sending) {
+// shortcuts react. Line breaks and tabs are put in as text: pressed as keys they
+// would send a chat message or leave the field.
+export async function typeText(tab, text, target, sending, progress = () => {}) {
+  const clean = text.replace(/\r\n?/g, '\n');
   await emulateFocus(tab);
   let sessionId;
+  let kind;
   if (target) {
     await callOnObject(tab, target.frame, target.objectId, inPage.checkTarget);
-    await callOnObject(tab, target.frame, target.objectId, inPage.focusForTyping);
+    kind = await callOnObject(tab, target.frame, target.objectId, inPage.focusForTyping);
     await callOnObject(tab, target.frame, target.objectId, inPage.hasFocus);
     sessionId = target.frame.sessionId;
   } else {
     sessionId = await focusedSession(tab);
     const { frames } = await listFrames(tab);
     const states = await Promise.all(frames.filter((frame) => frame.sessionId === sessionId).map((frame) => callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none')));
-    if (!states.includes('editable')) throw new BridgeError('NOT_FOCUSED', 'no text field has the focus, so the text would be lost', { next: 'Pass the ref of the field.' });
+    kind = states.find((state) => state === 'line' || state === 'text');
+    if (!kind) throw new BridgeError('NOT_FOCUSED', 'no text field has the focus, so the text would be lost', { next: 'Pass the ref of the field.' });
   }
+  if (kind === 'line' && clean.includes('\n')) throw new BridgeError('UNSUPPORTED_INPUT', 'this field has one line, and the text has several', { next: 'Take the line breaks out. To press Enter after the text pass submit: true.' });
   sending();
-  if (text.length > 800) { await send(tab, 'Input.insertText', { text }, { sessionId }); return; }
-  for (const char of text.replace(/\r\n?/g, '\n')) {
-    await press(tab, char === '\n' ? key('ENTER', KEYS.ENTER, 0) : char === '\t' ? key('TAB', KEYS.TAB, 0) : character(char, char, 0), sessionId);
+  if (clean.length > 800) { await send(tab, 'Input.insertText', { text: clean }, { sessionId }); return; }
+  let typed = 0;
+  for (const char of clean) {
+    if (char === '\n' || char === '\t') await send(tab, 'Input.insertText', { text: char }, { sessionId });
+    else await press(tab, character(char, char, 0), sessionId);
+    typed += char.length;
+    progress(typed);
   }
 }
 
@@ -185,14 +201,19 @@ async function tryPoints(tab, target) {
     const top = Math.max(Math.min(...ys), 0), bottom = Math.min(Math.max(...ys), view.clientHeight);
     if (right - left < 1 || bottom - top < 1) continue;
     seen = true;
-    const point = { x: Math.floor((left + right) / 2), y: Math.floor((top + bottom) / 2) };
-    // Hit testing counts from the top of the document, input from the viewport.
-    const hit = await hitAt(tab, target, point.x + visual.pageX, point.y + visual.pageY);
-    if (hit.ok) {
-      const above = await coveredFrame(tab, target.frame, point);
-      if (!above) return { point, seen };
-      cover = above;
-    } else cover = hit.cover;
+    // The middle first; when something of its own sits there, the edges.
+    for (const [fx, fy] of [[0.5, 0.5], [0.12, 0.5], [0.88, 0.5], [0.5, 0.15], [0.5, 0.85], [0.06, 0.12], [0.94, 0.88]]) {
+      const point = { x: Math.floor(left + (right - left) * fx), y: Math.floor(top + (bottom - top) * fy) };
+      // Hit testing counts from the top of the document, input from the viewport.
+      const hit = await hitAt(tab, target, point.x + visual.pageX, point.y + visual.pageY);
+      if (hit.ok) {
+        const above = await coveredFrame(tab, target.frame, point);
+        if (!above) return { point, seen };
+        cover = above;
+        break;
+      }
+      if (fx === 0.5 && fy === 0.5) cover = hit.cover;
+    }
   }
   return { point: null, seen, cover };
 }
@@ -230,11 +251,12 @@ async function nameOfNode(tab, frame, backendNodeId) {
   try {
     const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: true }, frame);
     const named = nodes.find((node) => !node.ignored && node.name && node.name.value && node.role.value !== 'RootWebArea');
-    if (named) return `${named.role.value} ${JSON.stringify(named.name.value.slice(0, 80))}`;
+    if (named) return `${named.role.value} ${said(named.name.value)}`;
     const { node } = await send(tab, 'DOM.describeNode', { backendNodeId }, frame);
     const attributes = node.attributes || [];
     const of = (name) => { const i = attributes.indexOf(name); return i >= 0 && i % 2 === 0 ? attributes[i + 1] : ''; };
-    return `<${node.nodeName.toLowerCase()}${of('id') ? ` id="${of('id')}"` : ''}${of('class') ? ` class="${of('class').slice(0, 60)}"` : ''}>`;
+    const about = [of('id') && `id ${said(of('id'), 40)}`, of('class') && `class ${said(of('class'), 60)}`].filter(Boolean).join(', ');
+    return `a ${node.nodeName.toLowerCase()} element${about ? ` (${about})` : ''}`;
   } catch (error) {
     if (error.code === 'CHROME_ERROR') return 'another element';
     throw error;

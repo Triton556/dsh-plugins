@@ -3,7 +3,7 @@
 // One broker serves every agent of this DSH process. It passes on who is asking,
 // so an agent never has to name itself or prove what it owns.
 
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { access, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBroker, BridgeFailure } from './broker.mjs';
@@ -51,10 +51,16 @@ async function saveImage(ctx, data) {
   return attachments.saveImage({ data: Buffer.from(data.data, 'base64'), mediaType: data.format === 'jpeg' ? 'image/jpeg' : 'image/png' });
 }
 
-const listOf = (value) => (Array.isArray(value) ? value.map(String) : []);
+// A setting that protects must never be dropped in silence.
+export function siteList(value, name) {
+  if (value === undefined || value === null) return [];
+  const list = typeof value === 'string' ? value.split(/[\s,]+/) : value;
+  if (!Array.isArray(list) || list.some((item) => typeof item !== 'string')) throw new Error(`dsh-browser-bridge: ${name} has to be a list of sites, such as [mybank.example]`);
+  return list.filter(Boolean);
+}
 
 export function createRunner(ctx, broker, config = {}) {
-  const policy = { blockedSites: listOf(config.blockedSites), readOnlySites: listOf(config.readOnlySites) };
+  const policy = { blockedSites: siteList(config.blockedSites, 'blockedSites'), readOnlySites: siteList(config.readOnlySites, 'readOnlySites') };
   return async function run(tool, args, exec) {
     const { tabId, ...rest } = args || {};
     try {
@@ -96,7 +102,18 @@ async function loadToolsModule(ctx) {
   return import('@deepseek-ai/dsh-tools');
 }
 
+// Tells bootstrap/dsh-plugins.mjs that DSH runs the files that are on disk now, so
+// it can stop asking for a restart. Only in a clone; a packed plugin has no such file.
+async function noteLoaded() {
+  const clone = path.join(HERE, '..', '..');
+  try {
+    await access(path.join(clone, 'bootstrap', 'dsh-plugins.mjs'));
+    await writeFile(path.join(clone, '.dsh-plugins-loaded.json'), JSON.stringify({ at: Date.now(), version: VERSION }) + '\n');
+  } catch { /* installed another way, or read-only */ }
+}
+
 export function apply(ctx, config = {}) {
+  noteLoaded();
   const broker = createBroker({ pipe: config.pipe });
   ctx.effect(() => () => broker.close(), 'dsh-browser-bridge: connection');
 

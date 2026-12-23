@@ -13,8 +13,8 @@ const KEY = 'ownership';
 const COLORS = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red'];
 const BADGE = { blue: '#1a73e8', green: '#188038', purple: '#9334e6', orange: '#e8710a', cyan: '#007b83', pink: '#d01884', yellow: '#b06000', red: '#d93025' };
 
-// agents: id -> { n, name, groups: { windowId: groupId } }
-// tabs: tabId -> { owner, last, openedBy: 'agent' | 'user', at, stopped }
+// agents: id -> { n, name, groups: { windowId: groupId }, stopped }
+// tabs: tabId -> { owner, last, openedBy: 'agent' | 'user', at }
 let state = { agents: {}, tabs: {} };
 let loaded = null;
 
@@ -64,7 +64,7 @@ const colorOf = (agent) => COLORS[(agent.n - 1) % COLORS.length];
 export async function take(tabId, owner, openedBy) {
   const tab = state.tabs[tabId];
   if (tab && tab.owner && tab.owner !== owner.id) throw ownedError(tabId);
-  agentFor(owner);
+  delete agentFor(owner).stopped;
   state.tabs[tabId] = { owner: owner.id, last: owner.id, openedBy: openedBy || (tab && tab.openedBy) || 'user', at: Date.now() };
   save();
   await mark(tabId);
@@ -79,10 +79,10 @@ function ownedError(tabId) {
 // Input and navigation need control. An agent whose tab was only released for
 // idling gets it back without a separate call, as long as nobody else took it.
 export async function requireControl(tabId, owner) {
+  assertNotStopped(owner);
   const tab = state.tabs[tabId];
   if (tab && tab.owner === owner.id) { tab.at = Date.now(); return; }
   if (tab && tab.owner) throw ownedError(tabId);
-  if (tab && tab.stopped) throw stoppedError();
   if (tab && tab.last === owner.id) return take(tabId, owner);
   throw new BridgeError('NOT_CLAIMED', `tab ${tabId} is the user's own tab and you have not claimed it`, {
     next: `Call browser_claim {"tabId": ${tabId}} first, or work in your own tab from browser_open.`,
@@ -105,6 +105,15 @@ export async function release(tabId, owner) {
   save();
   await mark(tabId);
   return true;
+}
+
+// Chrome gives an unloaded tab a new number.
+export function moveTab(from, to) {
+  if (!state.tabs[from]) return;
+  state.tabs[to] = state.tabs[from];
+  delete state.tabs[from];
+  save();
+  mark(to);
 }
 
 export function forgetTab(tabId) {
@@ -137,15 +146,23 @@ export async function endAgent(agentId) {
   return freed;
 }
 
-// The user pressed Cancel on Chrome's debugging bar: that is a stop signal for
-// the agent, so its next action asks instead of quietly reconnecting.
-export async function stopByUser(tabId) {
-  const tab = state.tabs[tabId];
-  if (!tab || !tab.owner) return;
-  tab.owner = null;
-  tab.stopped = true;
+// The user pressed Cancel on Chrome's debugging bar: a stop signal for every agent
+// that holds a tab, not only for the tab whose session ended. They have to ask
+// before they go on; browser_claim is their way back.
+export async function stopByUser() {
+  const freed = [];
+  for (const [id, tab] of Object.entries(state.tabs)) {
+    if (!tab.owner) continue;
+    if (state.agents[tab.owner]) state.agents[tab.owner].stopped = true;
+    tab.owner = null;
+    freed.push(Number(id));
+  }
   save();
-  await mark(tabId);
+  await Promise.all(freed.map(mark));
+}
+
+export function assertNotStopped(owner) {
+  if (state.agents[owner.id] && state.agents[owner.id].stopped) throw stoppedError();
 }
 
 export async function releaseIdle(now = Date.now()) {

@@ -5,10 +5,12 @@ import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
 import { changesSince, forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
+import { assertFrameAllowed } from './frames.js';
 import { clickTarget, hoverTarget, pressKeys, typeText } from './input.js';
 import { fillField, theOnlyFileField, uploadFiles } from './fields.js';
-import { assertReachable, navigate, readPageText, screenshot, scroll, waitFor, waitLoaded } from './page.js';
-import { takeOpened } from './new-tabs.js';
+import { alreadySo, assertReachable, checkWish, conditionMet, navigate, readPageText, screenshot, scroll, waitFor, waitLoaded } from './page.js';
+import { actionEnds, actionStarts, takeOpened } from './new-tabs.js';
+import { assertAllowed, shown } from './policy.js';
 import { clip, quietly, sleep } from './util.js';
 
 export const PROTOCOL_VERSION = 2;
@@ -36,6 +38,10 @@ export function cancel(id) {
   if (job) job.cancelled = true;
 }
 
+export function cancelAll() {
+  for (const job of jobs.values()) job.cancelled = true;
+}
+
 function inOrder(tabId, job, run) {
   const last = queues.get(tabId) || Promise.resolve();
   const next = last.then(async () => {
@@ -52,28 +58,13 @@ function inOrder(tabId, job, run) {
 
 // --- access --------------------------------------------------------------
 
-const hostMatches = (host, rule) => {
-  const name = String(rule).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^\*\./, '').replace(/\/.*$/, '');
-  return Boolean(name) && (host === name || host.endsWith('.' + name));
-};
-
-export function assertAllowed(url, policy = {}, acting = false) {
-  if (!/^https?:/i.test(url || '')) {
-    throw new BridgeError('PAGE_NOT_SUPPORTED', `the bridge works with http and https pages, not ${clip(url || 'an empty tab', 80)}`, { next: 'Open the page you need with browser_open.' });
-  }
-  const { hostname, host } = new URL(url);
-  const blocked = (rules) => (rules || []).some((rule) => hostMatches(hostname, rule) || hostMatches(host, rule));
-  if (blocked(policy.blockedSites)) throw new BridgeError('SITE_BLOCKED', `the user closed ${hostname} to agents`, { next: 'Leave this site alone and tell the user if the task needs it.' });
-  if (acting && blocked(policy.readOnlySites)) throw new BridgeError('SITE_READ_ONLY', `the user allows only reading on ${hostname}`, { next: 'Tell the user what has to be done there.' });
-}
-
 async function tabInfo(tabId) {
   if (!Number.isInteger(tabId)) throw new BridgeError('TAB_REQUIRED', 'tabId is missing', { next: 'Take it from browser_tabs or browser_open.' });
   try { return await chrome.tabs.get(tabId); }
   catch { throw new BridgeError('TAB_CLOSED', `there is no tab ${tabId}`, { next: 'List tabs with browser_tabs or open a new one with browser_open.' }); }
 }
 
-const brief = (tab) => ({ tabId: tab.id, title: clip(tab.title, 120), url: clip(tab.pendingUrl || tab.url, 300) });
+const brief = (tab) => shown(tab, {});
 
 function readTab(request, run) {
   const { tabId, job, owner, policy } = request;
@@ -81,8 +72,9 @@ function readTab(request, run) {
     const info = await tabInfo(tabId);
     assertAllowed(info.url, policy);
     if (info.discarded) throw new BridgeError('TAB_UNLOADED', 'Chrome unloaded this tab to save memory', { next: 'Reload it with browser_navigate {"action":"reload"} after claiming it.' });
+    owners.assertNotStopped(owner);
     owners.touch(tabId, owner);
-    return withSession(tabId, (tab) => run(tab, info));
+    return withSession(tabId, (tab) => { tab.policy = policy; return run(tab, info); });
   });
 }
 
@@ -90,13 +82,20 @@ function readTab(request, run) {
 // answers are "dispatched" and "uncertain", never "nothing happened".
 function actOnTab(request, run, { reachable = true } = {}) {
   const { tabId, job, owner, policy } = request;
+  const { expect } = request.args;
   return inOrder(tabId, job, async () => {
     const info = await tabInfo(tabId);
     if (reachable) assertAllowed(info.url, policy, true);
     await owners.requireControl(tabId, owner);
+    if (info.discarded || info.status === 'unloaded') await wakeUp(tabId, request);
+    actionStarts(tabId);
     return withSession(tabId, async (tab) => {
+      tab.policy = policy;
+      if (expect) await checkWish(tab, expect);
+      // Scrolling looks for something; it does not bring it about.
+      const before = expect && request.op !== 'scroll' && await alreadySo(tab, expect);
       const navigations = tab.navigations;
-      takeOpened(tabId);
+      await holdFileDialogs(tab);
       let sent = false;
       let closed = false;
       // What a command already knows survives when a dialog or a closing tab cuts it short.
@@ -113,27 +112,87 @@ function actOnTab(request, run, { reachable = true } = {}) {
       }
       const after = closed ? { closed: true } : await aftermath(tab, navigations, policy);
       const answer = { outcome: 'dispatched', tabId, ...result, after };
-      if (!closed) await lookFor(tab, request.args.expect, job, answer);
+      if (!closed) await lookFor(tab, request.args.expect, job, answer, before);
       if (!closed) answer.changes = await whatChanged(tab, owner, after);
+      // Also tabs that came late, after the answer to the previous action.
+      const newTabs = await openedTabs(tabId, policy);
+      if (newTabs.length) after.newTabs = newTabs;
       return answer;
-    });
+    }).finally(() => { actionEnds(tabId); releaseFileDialogs(tabId, owner); });
   });
 }
 
-async function lookFor(tab, expect, job, answer) {
+async function openedTabs(tabId, policy) {
+  const tabs = await Promise.all(takeOpened(tabId).map((id) => quietly(() => chrome.tabs.get(id))));
+  return tabs.filter(Boolean).map((tab) => shown(tab, policy));
+}
+
+// Chrome unloaded the page or it crashed. The debugger cannot talk to it before it
+// is loaded again.
+async function wakeUp(tabId, { op, args }) {
+  if (op !== 'navigate') throw new BridgeError('TAB_UNLOADED', 'the page in this tab is not loaded', { next: 'Load it with browser_navigate {"action": "reload"}.' });
+  if (args.url) await chrome.tabs.update(tabId, { url: args.url }); else await chrome.tabs.reload(tabId);
+  for (let i = 0; i < 100 && (await chrome.tabs.get(tabId)).status !== 'complete'; i += 1) await sleep(100);
+}
+
+// A file button would open the system dialog on the user's screen. In the agent's
+// own tabs it is always held back, in a lent tab only around an action, so that the
+// user's own buttons keep working.
+const FILE_DIALOG_MS = 5000;
+
+async function holdFileDialogs(tab) {
+  clearTimeout(tab.releaseTimer);
+  if (tab.intercepting) return;
+  await send(tab, 'Page.setInterceptFileChooserDialog', { enabled: true });
+  tab.intercepting = true;
+}
+
+function releaseFileDialogs(tabId, owner) {
+  const tab = current(tabId);
+  if (!tab || owners.openedByAgent(tabId, owner)) return;
+  clearTimeout(tab.releaseTimer);
+  tab.releaseTimer = setTimeout(async () => {
+    if (tab.gone) return;
+    if (tab.dialog || tab.fileChooser) { releaseFileDialogs(tabId, owner); return; }
+    tab.intercepting = false;
+    await send(tab, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+  }, FILE_DIALOG_MS);
+}
+
+// Looks for the result the agent named. The input is already in the page, so
+// whatever goes wrong here is a note, never an error in place of the outcome.
+async function lookFor(tab, expect, job, answer, before) {
   if (!expect || tab.dialog) return;
-  const { met, elapsedMs } = await waitFor(tab, expect, job, expect.timeoutMs);
-  answer.expectation = met ? 'met' : 'not_met';
-  answer.waitedMs = elapsedMs;
-  if (met) answer.outcome = 'confirmed';
+  try {
+    // It was there before the action. Only going away and coming back proves something.
+    if (before) {
+      let changed = false;
+      for (let i = 0; i < 10 && !changed; i += 1) { await sleep(100); changed = (await conditionMet(tab, expect, 1000)) === Boolean(expect.gone); }
+      if (!changed) { answer.expectation = 'before'; return; }
+    }
+    const { met, elapsedMs } = await waitFor(tab, expect, job, expect.timeoutMs);
+    answer.expectation = met ? 'met' : 'not_met';
+    answer.waitedMs = elapsedMs;
+    if (met) answer.outcome = 'confirmed';
+  } catch (error) {
+    if (error.code === 'TAB_CLOSED') { answer.after.closed = true; return; }
+    if (error.code === 'SITE_BLOCKED') { Object.assign(answer.after, { warning: error.message, url: '', title: '', navigated: true }); return; }
+    if (!tab.dialog) answer.expectation = 'unknown';
+  }
+  if (tab.dialog) answer.after.dialog = dialogOf(tab);
   const now = await quietly(() => chrome.tabs.get(tab.tabId));
   if (now) Object.assign(answer.after, { url: clip(now.url, 300), title: clip(now.title, 120) });
 }
 
+const dialogOf = (tab) => ({ type: tab.dialog.type, message: tab.dialog.message.slice(0, 500) });
+
 // The page's news after an action. Reading them must never spoil the answer.
 async function whatChanged(tab, owner, after) {
   if (tab.dialog || tab.gone || after.closed || after.warning || !/^https?:/i.test(after.url)) return undefined;
-  try { return await changesSince(tab, owner, { newPage: Boolean(after.navigated) }) || undefined; }
+  try {
+    assertAllowed((await chrome.tabs.get(tab.tabId)).url, tab.policy);
+    return await changesSince(tab, owner, { newPage: Boolean(after.navigated) }) || undefined;
+  }
   catch { return undefined; }
 }
 
@@ -141,45 +200,56 @@ async function aftermath(tab, navigations, policy) {
   await sleep(SETTLE_MS);
   const end = Date.now() + FOLLOW_NAVIGATION_MS;
   while (tab.loading && !tab.dialog && !tab.gone && Date.now() < end) await sleep(50);
-  const newTabs = [];
-  for (const id of takeOpened(tab.tabId)) {
-    const opened = await quietly(() => chrome.tabs.get(id));
-    if (opened) newTabs.push(brief(opened));
-  }
   const info = await quietly(() => chrome.tabs.get(tab.tabId));
-  if (!info) return { closed: true, newTabs };
+  if (!info) return { closed: true };
   const after = { url: clip(info.pendingUrl || info.url, 300), title: clip(info.title, 120), navigated: tab.navigations > navigations };
   if (tab.loading) after.loading = true;
-  if (newTabs.length) after.newTabs = newTabs;
-  if (tab.dialog) after.dialog = { type: tab.dialog.type, message: tab.dialog.message.slice(0, 500) };
+  if (tab.dialog) after.dialog = dialogOf(tab);
   if (tab.fileChooser) after.fileChooser = true;
   if (after.navigated && /^https?:/i.test(info.url)) {
-    try { assertAllowed(info.url, policy); } catch (error) { after.warning = error.message; }
+    // Where a closed site begins, even its title stays closed.
+    try { assertAllowed(info.url, policy); } catch (error) { Object.assign(after, { warning: error.message, url: '', title: '' }); }
   }
   return after;
 }
 
 const targetOf = async (tab, owner, ref) => {
   if (!ref) throw new BridgeError('INVALID_REF', 'ref is missing', { next: 'Take it from browser_ax.' });
-  return resolveRef(tab, owner, ref);
+  const target = await resolveRef(tab, owner, ref);
+  assertFrameAllowed(tab, target.frame);
+  return target;
 };
 const named = (target) => ({ ref: target.ref, role: target.role, name: target.name });
 
 // --- commands ------------------------------------------------------------
 
+// Every Chrome profile has its own sign-ins, so DSH has to notice when another one
+// answers.
+async function profileId() {
+  const { profile } = await chrome.storage.local.get('profile');
+  if (profile) return profile;
+  const made = crypto.randomUUID();
+  await chrome.storage.local.set({ profile: made });
+  return made;
+}
+
 export const commands = {
   async hello() {
     const { version } = chrome.runtime.getManifest();
-    return { protocol: PROTOCOL_VERSION, version };
+    return { protocol: PROTOCOL_VERSION, version, profile: await profileId() };
   },
 
-  async status() {
+  async status({ policy } = {}) {
     const held = await Promise.all(owners.overview().map(async (item) => {
       const tab = await quietly(() => chrome.tabs.get(item.tabId));
-      return { ...item, title: clip(tab && tab.title, 80), url: clip(tab && tab.url, 200), attached: Boolean(current(item.tabId)) };
+      return { ...item, ...(tab ? shown(tab, policy) : {}), attached: Boolean(current(item.tabId)) };
     }));
     return { version: chrome.runtime.getManifest().version, protocol: PROTOCOL_VERSION, tabs: held };
   },
+
+  // For the line in DSH. It asks by itself, so it must not count as somebody
+  // agreeing to another profile, which "status" does.
+  overview: ({ policy } = {}) => commands.status({ policy }),
 
   async tabs({ args, owner, policy }) {
     const match = String(args.match || '').trim().toLowerCase();
@@ -198,19 +268,31 @@ export const commands = {
 
   async open({ args, owner, policy, job }) {
     assertAllowed(args.url, policy);
+    owners.assertNotStopped(owner);
     const window = await quietly(() => chrome.windows.getLastFocused({ windowTypes: ['normal'] }));
     const tab = window
       ? await chrome.tabs.create({ url: args.url, active: false, windowId: window.id })
       : (await chrome.windows.create({ url: args.url, focused: false })).tabs[0];
     await owners.take(tab.id, { ...owner, name: args.label || owner.name }, 'agent');
     return inOrder(tab.id, job, () => withSession(tab.id, async (session) => {
-      await emulateFocus(session);
-      const loaded = await waitLoaded(session, job);
-      await assertReachable(session);
-      // Many pages draw their content a moment after they are loaded.
-      let changes = await changesSince(session, owner, { newPage: true });
-      for (let i = 0; !changes.page.total && i < 8; i += 1) { await sleep(200); changes = await changesSince(session, owner, { newPage: true }); }
-      return { ...brief(await tabInfo(tab.id)), loaded, changes };
+      session.policy = policy;
+      try {
+        await holdFileDialogs(session);
+        await emulateFocus(session);
+        const loaded = await waitLoaded(session, job);
+        await assertReachable(session);
+        const info = await tabInfo(tab.id);
+        assertAllowed(info.url, policy); // the address may have led somewhere else
+        // Many pages draw their content a moment after they are loaded.
+        let changes = await changesSince(session, owner, { newPage: true });
+        for (let i = 0; !changes.page.total && i < 8; i += 1) { await sleep(200); changes = await changesSince(session, owner, { newPage: true }); }
+        return { ...brief(await tabInfo(tab.id)), loaded, changes };
+      } catch (error) {
+        if (error.code === 'DIALOG_OPEN') return { ...brief(await tabInfo(tab.id)), loaded: false, after: { dialog: dialogOf(session) } };
+        // A tab that shows nothing useful is only in the user's way.
+        if (['NAVIGATION_FAILED', 'SITE_BLOCKED', 'PAGE_NOT_SUPPORTED'].includes(error.code)) { await quietly(() => chrome.tabs.remove(tab.id)); throw error; }
+        throw new BridgeError(error.code || 'INTERNAL', `${error.message} (tab ${tab.id} is open and yours)`, { next: error.next, data: error.data });
+      }
     }));
   },
 
@@ -224,7 +306,9 @@ export const commands = {
   async release({ tabId, owner }) {
     await tabInfo(tabId);
     const released = await owners.release(tabId, owner);
-    if (released) await detach(tabId);
+    // Another agent may be reading here; then the session ends by itself later.
+    const session = current(tabId);
+    if (released && !(session && session.busy) && !queues.has(tabId)) await detach(tabId);
     return { tabId, released };
   },
 
@@ -232,7 +316,15 @@ export const commands = {
     await tabInfo(tabId);
     await owners.requireControl(tabId, owner);
     if (!owners.openedByAgent(tabId, owner)) throw new BridgeError('NOT_YOUR_TAB', 'the user opened this tab, so it stays open', { next: 'Give it back with browser_release.' });
-    return inOrder(tabId, job, async () => { await chrome.tabs.remove(tabId); return { tabId, closed: true }; });
+    return inOrder(tabId, job, () => withSession(tabId, async (tab) => {
+      // A page with unsaved input asks first, and Chrome waits for the answer.
+      const removed = chrome.tabs.remove(tabId).then(() => 'closed', () => 'closed');
+      for (let i = 0; i < 60; i += 1) {
+        if (await Promise.race([removed, sleep(50)]) || tab.gone) return { tabId, closed: true };
+        if (tab.dialog) return { tabId, closed: false, after: { dialog: dialogOf(tab) } };
+      }
+      return { tabId, closed: false };
+    }).catch((error) => { if (error.code === 'TAB_CLOSED') return { tabId, closed: true }; throw error; }));
   },
 
   ax: (request) => readTab(request, async (tab, info) => ({ ...brief(info), ...(await takeSnapshot(tab, request.owner, request.args)) })),
@@ -251,10 +343,15 @@ export const commands = {
   async wait({ tabId, args, job, owner, policy }) {
     const info = await tabInfo(tabId);
     assertAllowed(info.pendingUrl || info.url, policy);
+    owners.assertNotStopped(owner);
     owners.touch(tabId, owner);
     return withSession(tabId, async (tab) => {
+      tab.policy = policy;
+      await checkWish(tab, args);
       const result = await waitFor(tab, args, job, args.timeoutMs);
-      return { ...brief(await tabInfo(tabId)), ...result };
+      const now = await tabInfo(tabId);
+      assertAllowed(now.url, policy);
+      return { ...brief(now), ...result };
     });
   },
 
@@ -272,14 +369,7 @@ export const commands = {
     const target = await targetOf(tab, owner, args.ref);
     request.note({ target: named(target) });
     tab.fileChooser = null;
-    // A file button would open the system dialog on the user's screen.
-    await send(tab, 'Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
-    try {
-      await clickTarget(tab, target, { button: args.button, count: args.double ? 2 : 1, modifiers: args.modifiers }, sending);
-      await sleep(60);
-    } finally {
-      if (!tab.gone && !tab.dialog) await send(tab, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
-    }
+    await clickTarget(tab, target, { button: args.button, count: args.double ? 2 : 1, modifiers: args.modifiers }, sending);
     return { target: named(target) };
   }),
 
@@ -293,10 +383,14 @@ export const commands = {
     const fields = Array.isArray(request.args.fields) ? request.args.fields : [];
     if (!fields.length) throw new BridgeError('INVALID_ARGUMENT', 'fields is empty', { next: 'Pass fields: [{"ref": "s3e2", "value": "text"}].' });
     const filled = [];
+    request.note({ filled, asked: fields.length });
     for (const field of fields) {
       try {
         const target = await targetOf(tab, request.owner, field.ref);
-        filled.push({ ...named(target), ...(await fillField(tab, target, field, sending)) });
+        const entry = named(target);
+        const done = await fillField(tab, target, field, () => { sending(); request.note({ working: entry }); });
+        filled.push({ ...entry, ...done });
+        request.note({ working: undefined });
       } catch (error) {
         if (!filled.length || !(error instanceof BridgeError) || error.code === 'DIALOG_OPEN') throw error;
         // Say what is done already, so the agent continues instead of starting over.
@@ -309,14 +403,15 @@ export const commands = {
   type: (request) => actOnTab(request, async (tab, sending) => {
     const { args, owner } = request;
     if (typeof args.text !== 'string' || !args.text) throw new BridgeError('INVALID_ARGUMENT', 'text is empty', { next: 'To clear a field use browser_fill with an empty value.' });
-    const target = args.ref ? await resolveRef(tab, owner, args.ref) : null;
-    request.note({ typed: args.text.length, ...(target ? { target: named(target) } : {}) });
-    await typeText(tab, args.text, target, sending);
-    if (args.submit) await pressKeys(tab, 'ENTER', () => {});
-    return { typed: args.text.length, ...(target ? { target: named(target) } : {}) };
+    const target = args.ref ? await targetOf(tab, owner, args.ref) : null;
+    request.note({ typed: 0, asked: args.text.length, ...(target ? { target: named(target) } : {}), ...(args.submit ? { submitted: false } : {}) });
+    await typeText(tab, args.text, target, sending, (typed) => request.note({ typed }));
+    request.note({ typed: args.text.length });
+    if (args.submit) { request.note({ submitted: true }); await pressKeys(tab, 'ENTER', () => {}); }
+    return {};
   }),
 
-  key: (request) => actOnTab(request, async (tab, sending) => ({ pressed: await pressKeys(tab, request.args.keys, sending) })),
+  key: (request) => actOnTab(request, async (tab, sending) => ({ pressed: await pressKeys(tab, request.args.keys, sending, (pressed) => request.note({ pressed: [...pressed] })) })),
 
   navigate: (request) => {
     const { args, policy } = request;
@@ -324,17 +419,20 @@ export const commands = {
     else if (!['back', 'forward', 'reload'].includes(args.action)) throw new BridgeError('INVALID_ARGUMENT', 'pass a url or an action', { next: 'action is back, forward or reload.' });
     return actOnTab(request, async (tab, sending) => {
       await emulateFocus(tab);
+      request.note({ opened: false });
       const result = await navigate(tab, args, request.job, sending);
       await assertReachable(tab).catch((error) => { throw new BridgeError(error.code, error.message, { next: error.next, data: { settled: true } }); });
-      return result;
+      return { ...result, opened: true };
     }, { reachable: false });
   },
 
   dialog: (request) => {
-    const { tabId, args, owner, job } = request;
+    const { tabId, args, owner, job, policy } = request;
     return inOrder(tabId, job, async () => {
+      assertAllowed((await tabInfo(tabId)).url, policy, true);
       await owners.requireControl(tabId, owner);
       return withSession(tabId, async (tab) => {
+        tab.policy = policy;
         const { dialog, navigations } = tab;
         if (!dialog) throw new BridgeError('NO_DIALOG', 'no dialog is open on this tab', { next: 'Go on with the page.' });
         await send(tab, 'Page.handleJavaScriptDialog', { accept: args.accept !== false, ...(args.text !== undefined ? { promptText: String(args.text) } : {}) }, { duringDialog: true });
@@ -344,7 +442,7 @@ export const commands = {
         if (dialog.type === 'beforeunload' && args.accept !== false) for (let i = 0; i < 40 && tab.navigations === navigations; i += 1) await sleep(50);
         const after = await aftermath(tab, navigations, request.policy);
         const answer = { outcome: 'dispatched', tabId, answered: { type: dialog.type, accept: args.accept !== false }, after };
-        await lookFor(tab, args.expect, job, answer);
+        if (args.expect && (args.expect.text || args.expect.selector || args.expect.url)) await lookFor(tab, args.expect, job, answer, false);
         answer.changes = await whatChanged(tab, owner, after);
         return answer;
       });
@@ -354,12 +452,12 @@ export const commands = {
   upload: (request) => actOnTab(request, async (tab, sending) => {
     const { args, owner } = request;
     let target;
-    if (args.ref) target = await resolveRef(tab, owner, args.ref);
+    if (args.ref) target = await targetOf(tab, owner, args.ref);
     else if (tab.fileChooser) target = { ...tab.fileChooser };
     else target = await theOnlyFileField(tab);
     const names = await uploadFiles(tab, target, args.files, sending);
     tab.fileChooser = null;
-    return { files: names || args.files.map((file) => file.split(/[\\/]/).pop()) };
+    return { files: names };
   }),
 
   // --- sent by the plugin, not by an agent ---
@@ -378,6 +476,11 @@ export const commands = {
   },
 };
 
+// Chrome gave a tab a new number; agents still know the old one.
+const moved = new Map();
+export function tabMoved(from, to) { moved.set(from, to); }
+const currentId = (tabId) => { let id = tabId; for (let i = 0; i < 20 && moved.has(id); i += 1) id = moved.get(id); return id; };
+
 export async function execute(message) {
   const command = Object.hasOwn(commands, message.op) ? commands[message.op] : null;
   if (!command) throw new BridgeError('UNKNOWN_COMMAND', `this extension does not know ${JSON.stringify(message.op)}`, { next: 'Reload the extension in chrome://extensions so it matches the plugin.' });
@@ -386,6 +489,6 @@ export async function execute(message) {
   try {
     await owners.ready();
     const owner = message.owner && message.owner.id ? message.owner : { id: 'cli', name: 'cli' };
-    return await command({ op: message.op, tabId: message.tabId, args: message.args || {}, owner, policy: message.policy || {}, job });
+    return await command({ op: message.op, tabId: currentId(message.tabId), args: message.args || {}, owner, policy: message.policy || {}, job });
   } finally { jobs.delete(message.id); }
 }

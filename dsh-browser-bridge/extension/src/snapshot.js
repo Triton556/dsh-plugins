@@ -6,8 +6,9 @@
 
 import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
-import { listFrames, objectOf } from './frames.js';
-import { clip } from './util.js';
+import { callOnObject, listFrames, objectOf } from './frames.js';
+import * as inPage from './in-page.js';
+import { clip, quietly } from './util.js';
 
 const KEEP = 12;           // snapshots remembered per agent and tab; each action adds one
 const CHANGES_SHOWN = 30;
@@ -26,7 +27,24 @@ const STATES = ['disabled', 'checked', 'pressed', 'expanded', 'selected', 'requi
 
 const store = new Map(); // `${owner}|${tabId}` -> [{ n, entries }]
 const views = new Map(); // the same key -> what the page said when the agent last heard of it
+// Numbers go on after a restart of the worker: a reference the agent still has in
+// mind must end as STALE_REF, never point to another element.
+const BLOCK = 100;
 let counter = 0;
+let reserved = 0;
+let reserving = null;
+
+function reserve() {
+  reserving = reserving || (async () => {
+    const { snapshotBlock = 0 } = (await quietly(() => chrome.storage.local.get('snapshotBlock'))) || {};
+    await quietly(() => chrome.storage.local.set({ snapshotBlock: snapshotBlock + BLOCK }));
+    counter = snapshotBlock;
+    reserved = snapshotBlock + BLOCK;
+    reserving = null;
+  })();
+  return reserving;
+}
+
 
 const roleOf = (node) => (node.role && node.role.value) || '';
 const nameOf = (node) => clip(node.name && node.name.value, 200);
@@ -50,6 +68,7 @@ export async function takeSnapshot(tab, owner, { mode = 'interactive', limit, cu
 }
 
 async function readTab(tab, mode, root) {
+  if (counter + 5 >= reserved) await reserve();
   const { frames, skipped } = await listFrames(tab);
   const inside = root ? frames.filter((frame) => frame.frameId === root.frame.frameId) : frames.filter((frame) => !frame.parent);
   const entries = [];
@@ -66,8 +85,8 @@ function keepSnapshot(key, entries) {
 
 const identity = (entry) => `${entry.frame.frameId}:${entry.frame.loaderId}:${entry.backendNodeId}`;
 // Focus moves with every action; that is not news.
-const words = (entry) => line({ ...entry, ref: '', depth: 0, states: { ...entry.states, focused: undefined } });
-const known = (entries) => new Map(entries.map((entry) => [identity(entry), words(entry)]));
+const words = (entry) => line({ ...entry, ref: '', depth: 0, near: undefined, states: { ...entry.states, focused: undefined } });
+const known = (entries) => new Map(entries.filter((entry) => entry.backendNodeId).map((entry) => [identity(entry), words(entry)]));
 
 // What an action changed, compared with what the agent saw last. It spares the
 // agent from reading the whole page again after every step.
@@ -75,7 +94,8 @@ export async function changesSince(tab, owner, { newPage = false } = {}) {
   const key = `${owner.id}|${tab.tabId}`;
   const seen = views.get(key);
   if (!seen && !newPage) return null;
-  const { entries } = await readTab(tab, 'content', null);
+  // Symbols that only the style sheet draws have no element to recognise.
+  const entries = (await readTab(tab, 'content', null)).entries.filter((entry) => entry.backendNodeId);
   const now = known(entries);
   views.set(key, now);
   if (newPage || !entries.some((entry) => seen.has(identity(entry)))) {
@@ -130,15 +150,23 @@ export function line(entry) {
   for (const [state, value] of Object.entries(entry.states || {})) if (value !== undefined) parts.push(value === true ? state : `${state}=${value}`);
   if (entry.options) parts.push(`options=[${entry.options.join(' | ')}]`);
   if (entry.href) parts.push(`→ ${entry.href}`);
+  if (entry.near) parts.push(`(in ${JSON.stringify(entry.near)})`);
   return '  '.repeat(Math.min(entry.depth, 8)) + parts.join(' ');
 }
 
 async function readFrame(tab, frame, context) {
-  const { mode, entries, depth, from, frames } = context;
-  const { nodes } = await send(tab, 'Accessibility.getFullAXTree', { frameId: frame.frameId }, { sessionId: frame.sessionId, timeoutMs: 20000 });
+  const { mode, entries, depth, from, frames, skipped } = context;
+  let nodes;
+  try { ({ nodes } = await send(tab, 'Accessibility.getFullAXTree', { frameId: frame.frameId }, { sessionId: frame.sessionId, timeoutMs: 20000 })); }
+  catch (error) {
+    // A frame inside the page may be replaced while it is read.
+    if (error.code !== 'CHROME_ERROR' || !frame.parent) throw error;
+    skipped.push(frame.url.slice(0, 80));
+    return;
+  }
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const children = await childFrames(tab, frame, frames);
-  const clickable = mode === 'full' ? null : await clickableElements(tab, frame);
+  const layout = await pageLayout(tab, frame);
   const start = entries.length;
 
   const visit = async (node, level, spoken) => {
@@ -161,7 +189,14 @@ async function readFrame(tab, frame, context) {
 
   const top = from ? nodes.find((node) => node.backendDOMNodeId === from) : nodes.find((node) => !node.parentId) || nodes[0];
   if (top) await visit(top, depth, false);
-  if (clickable && !from) mergeClickable(entries, start, clickable, frame, mode);
+  if (!layout) return;
+  if (mode !== 'full' && !from) mergeClickable(entries, start, layout, frame, mode);
+  const own = entries.slice(start).filter((entry) => entry.frame === frame);
+  for (const entry of own) if (ACTIONABLE.has(entry.axRole) || entry.axRole === 'clickable') entry.row = layout.rowOf(entry.backendNodeId);
+  // Ten buttons "Delete" are told apart by the row they stand in.
+  const names = new Map();
+  for (const entry of own) if (entry.row) names.set(entry.role + entry.name, (names.get(entry.role + entry.name) || 0) + 1);
+  for (const entry of own) if (entry.row && names.get(entry.role + entry.name) > 1) entry.near = clip(entry.row, 60);
 }
 
 // The name of these roles already contains the text inside them.
@@ -235,7 +270,7 @@ async function childFrames(tab, frame, frames) {
 
 // Many pages build buttons from plain <div>s that assistive technology does not
 // announce. Chrome knows which elements listen for clicks or show a hand cursor.
-async function clickableElements(tab, frame) {
+async function pageLayout(tab, frame) {
   let captured;
   try { captured = await send(tab, 'DOMSnapshot.captureSnapshot', { computedStyles: ['cursor'] }, { sessionId: frame.sessionId, timeoutMs: 8000 }); }
   catch (error) { if (error.code === 'CHROME_ERROR' || error.code === 'PAGE_NOT_RESPONDING') return null; throw error; }
@@ -254,18 +289,33 @@ async function clickableElements(tab, frame) {
     const hand = cursor.get(index) === 'pointer' && cursor.get(parentOf[index]) !== 'pointer';
     if (hand || listens.has(index)) candidates.push(index);
   }
-  const textOf = (root) => {
+  const textOf = (root, max = 80) => {
     const words = [];
     let length = 0;
     // Nodes are stored in document order, so the subtree of `root` follows it.
-    for (let i = root + 1; i < parentOf.length && length < 120; i += 1) {
+    for (let i = root + 1; i < parentOf.length && length < max + 40; i += 1) {
       if (parentOf[i] < root) break;
       if (nodes.nodeType[i] === 3 && cursor.has(i)) { const word = strings[nodes.nodeValue[i]] || ''; words.push(word.trim()); length += word.length; }
     }
-    return clip(words.filter(Boolean).join(' '), 80);
+    return clip(words.filter(Boolean).join(' '), max);
   };
   const isLabel = (index) => strings[nodes.nodeName[index]] === 'LABEL';
-  return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, isLabel };
+  // The row, list item or card around an element, as text.
+  const rowTags = new Set(['LI', 'TR', 'ARTICLE']);
+  const rowRoles = new Set(['row', 'listitem', 'option', 'article']);
+  const roleAt = (index) => {
+    const pairs = nodes.attributes[index] || [];
+    for (let i = 0; i < pairs.length; i += 2) if (strings[pairs[i]] === 'role') return strings[pairs[i + 1]];
+    return '';
+  };
+  const rowOf = (backendNodeId) => {
+    const at = order.get(backendNodeId);
+    for (let i = at === undefined ? -1 : parentOf[at]; i >= 0; i = parentOf[i]) {
+      if (rowTags.has(strings[nodes.nodeName[i]]) || rowRoles.has(roleAt(i))) return textOf(i, 200) || undefined;
+    }
+    return undefined;
+  };
+  return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, isLabel, rowOf };
 }
 
 function mergeClickable(entries, start, found, frame, mode) {
@@ -331,22 +381,33 @@ export async function resolveRef(tab, owner, ref) {
   if (!frame) throw gone();
   const objectId = await objectOf(tab, frame, entry.backendNodeId);
   if (!objectId) throw gone();
-  if (entry.axRole !== 'clickable') {
+  const changed = (now) => {
+    const kept = store.get(`${owner.id}|${tab.tabId}`);
+    const snapshot = { n: ++counter, entries: [now] };
+    now.ref = `s${snapshot.n}e1`;
+    store.set(`${owner.id}|${tab.tabId}`, [...kept, snapshot].slice(-KEEP));
+    return new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(now)}`, {
+      next: `If this is still the element you want, use ${now.ref}; otherwise read the tab again.`,
+    });
+  };
+  if (entry.axRole === 'clickable') {
+    // The name was made from the visible words; compare the letters only.
+    const letters = (text) => text.replace(/[\s…]+/g, '').toLowerCase();
+    const now = await callOnObject(tab, frame, objectId, inPage.lettersOf);
+    if (!now.startsWith(letters(entry.name))) throw gone();
+  } else {
     const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId: entry.backendNodeId, fetchRelatives: false }, frame);
     const now = nodes.find((node) => node.backendDOMNodeId === entry.backendNodeId) || nodes[0];
     const role = now ? roleOf(now) : '';
     const name = now ? nameOf(now) : '';
-    const spoken = SPOKEN.has(entry.axRole);
-    if (role !== entry.axRole || (!spoken && name !== entry.name)) {
-      const fresh = { ...describe(now || {}, role, frame, 0, 'interactive') };
-      const kept = store.get(`${owner.id}|${tab.tabId}`);
-      const snapshot = { n: ++counter, entries: [fresh], url: frame.url };
-      fresh.ref = `s${snapshot.n}e1`;
-      store.set(`${owner.id}|${tab.tabId}`, [...kept, snapshot].slice(-KEEP));
-      throw new BridgeError('STALE_REF', `${ref} changed: it was ${entry.role} ${JSON.stringify(entry.name)}, now it is ${line(fresh)}`, {
-        next: `If this is still the element you want, use ${fresh.ref}; otherwise read the tab again.`,
-      });
-    }
+    if (role !== entry.axRole || (!SPOKEN.has(entry.axRole) && name !== entry.name)) throw changed(describe(now || {}, role, frame, 0, 'interactive'));
+  }
+  // Lists reuse their rows: the button "Delete" is the same one, the letter beside
+  // it is another.
+  if (entry.row) {
+    const layout = await pageLayout(tab, frame);
+    const row = layout ? layout.rowOf(entry.backendNodeId) : entry.row;
+    if (row !== entry.row) throw changed({ ...entry, row, near: clip(row, 80) });
   }
   return { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
 }

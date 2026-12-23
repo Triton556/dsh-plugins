@@ -59,7 +59,7 @@ The bridge keeps agents out of each other's tabs. It is not a wall against other
 anything that runs under your account can talk to the bridge, as it can to your files.
 Agents act with your sign-ins, so close the sites you want to keep out with `blockedSites`.
 
-The log `dsh-browser-bridge.log` in the temporary folder holds the time, the command, the
+The log `dsh-bridge.log` in the temporary folder holds the time, the command, the
 tab number and the result code. Addresses, names, values and page text are not written.
 
 ## For developers

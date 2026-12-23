@@ -51,14 +51,18 @@ export function extensionId(manifest) {
 }
 
 // Prefer the Node on PATH as the user calls it: its real location carries the
-// version number under Homebrew and disappears with the next upgrade.
-export function findNode() {
-  const found = spawnSync(WINDOWS ? 'where' : 'which', ['node'], { encoding: 'utf8', windowsHide: true });
-  const first = (found.stdout || '').split(/\r?\n/).map((line) => line.trim()).find(Boolean);
-  return first || (process.versions.electron ? null : process.execPath);
+// version number under Homebrew and disappears with the next upgrade. PATH is read
+// here and not through `where`, whose answer loses letters outside English.
+export function findNode(search = process.env.PATH || process.env.Path || '') {
+  const name = WINDOWS ? 'node.exe' : 'node';
+  const found = search.split(path.delimiter).filter(Boolean).map((folder) => path.join(folder.replace(/^"|"$/g, ''), name)).find((file) => { try { return fs.statSync(file).isFile(); } catch { return false; } });
+  // fnm makes a folder for every terminal; only the real place stays.
+  if (found && /fnm_multishells/.test(found)) return fs.realpathSync(found);
+  return found || (process.versions.electron ? null : process.execPath);
 }
 
-const DSH_APP = WINDOWS
+// DSH brings its own Node. When this script runs in it, its place is known.
+const DSH_APP = process.versions.electron ? process.execPath : WINDOWS
   ? '%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe'
   : '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness';
 
@@ -108,7 +112,8 @@ const chromeHosts = (home = os.homedir()) => path.join(home, ...(MAC ? ['Library
 
 export function registeredManifest({ hostName }) {
   if (WINDOWS) {
-    const answer = spawnSync('reg', ['query', registryKey(hostName), '/ve'], { encoding: 'utf8', windowsHide: true });
+    // reg.exe answers in the code page of the console, which loses letters.
+    const answer = spawnSync('cmd.exe', ['/d', '/s', '/c', `"chcp 65001 >nul & reg query "${registryKey(hostName)}" /ve"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true });
     const [, value] = /REG_SZ\s+(.+?)\s*$/m.exec(answer.stdout || '') || [];
     return value || null;
   }
@@ -128,33 +133,44 @@ export function register(channel = 'default', root = ROOT) {
   return place;
 }
 
-// Every item: { ok, text, next }. Nothing is changed.
+// Which Node the launcher names may differ from the one in this terminal; what
+// counts is that it exists.
+function launcherWorks({ launcher }) {
+  const text = fs.readFileSync(launcher, 'utf8');
+  const programs = [...text.matchAll(/"([^"%]+(?:node|Harness)(?:\.exe)?)"|'(\/[^']+(?:node|Harness))'/g)].map((match) => match[1] || match[2]);
+  const app = WINDOWS ? path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DeepSeek Harness', 'DeepSeek Harness.exe') : '';
+  return [...programs, app].some((file) => file && fs.existsSync(file));
+}
+
+// Every item: { ok, text, next, who }. Nothing is changed.
 export async function check(channel = 'default', root = ROOT) {
   const place = layout(channel, root);
   const items = [];
-  const add = (ok, text, next) => items.push({ ok, text, ...(ok ? {} : { next }) });
-  const setup = `node ${path.relative(process.cwd(), path.join(root, 'setup.mjs')) || 'setup.mjs'}`;
+  const add = (ok, good, bad, next, who = 'user') => items.push(ok ? { ok, text: good } : { ok: false, text: bad, next, who });
+  const setup = `node "${path.join(root, 'setup.mjs')}"`;
   const flag = place.dev ? ' --channel=dev' : '';
 
   const have = [place.launcher, place.manifest, path.join(place.extension, 'manifest.json')].every((file) => fs.existsSync(file));
-  add(have, 'generated files', `run: ${setup} prepare${flag}`);
-  if (have) add(fs.readFileSync(place.launcher, 'utf8') === launcherText(place), 'launcher matches this computer', `run: ${setup} prepare${flag}`);
+  add(have, 'files for Chrome', 'The files for Chrome are missing', `run: ${setup} prepare${flag}`, 'agent');
+  if (have) add(launcherWorks(place), 'the launcher finds Node', 'The launcher names a Node that is not there', `run: ${setup} prepare${flag}`, 'agent');
 
   const registered = registeredManifest(place);
   let points = null;
   try { points = registered && readJson(registered).path; } catch { /* reported below */ }
   const same = points && path.resolve(points).toLowerCase() === path.resolve(place.launcher).toLowerCase();
-  add(Boolean(same), points && !same ? `Chrome uses the host of another copy: ${points}` : 'Chrome knows the host', `the user runs: ${setup} register${flag}`);
+  if (same || !points) add(Boolean(same), 'Chrome knows the host', 'Chrome does not know the host yet', `after the user agrees, run: ${setup} register${flag}`, 'agent');
+  else add(false, '', `Chrome uses the host of another copy, ${points}`, `decide which copy to keep; to use this one: ${setup} register${flag}`);
 
+  const reload = `press Reload on DSH Browser Bridge in chrome://extensions; if nothing changes, it was loaded from another folder: remove it and load ${place.extension}`;
   const broker = createBroker({ pipe: process.env.DSH_BRIDGE_PIPE || place.pipe });
   try {
     const { host, extension } = await broker.versions();
     const { version } = readJson(path.join(root, 'plugin', 'package.json'));
-    add(host.version === version, `host ${host.version}`, 'press Reload on DSH Browser Bridge in chrome://extensions');
-    add(extension.version === version, `extension ${extension.version}`, 'press Reload on DSH Browser Bridge in chrome://extensions');
+    add(host.version === version, `host ${host.version}`, `The host is still version ${host.version}`, reload);
+    add(extension.version === version, `extension ${extension.version}`, `The extension is still version ${extension.version}`, reload);
   } catch (error) {
-    add(false, `no answer from Chrome: ${error.code} ${error.message}`, error.code === 'PROTOCOL_MISMATCH'
-      ? 'press Reload on DSH Browser Bridge in chrome://extensions'
+    add(false, '', error.code === 'BROWSER_NOT_RUNNING' ? 'Chrome does not answer' : `Chrome does not answer as it should (${error.message})`, ['PROTOCOL_MISMATCH', 'UNKNOWN_COMMAND'].includes(error.code)
+      ? reload
       : `open Chrome; in chrome://extensions switch on Developer mode and load the folder ${place.extension}`);
   } finally { broker.close(); }
   return items;

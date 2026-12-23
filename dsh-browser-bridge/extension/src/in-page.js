@@ -3,9 +3,32 @@
 
 // --- reading -------------------------------------------------------------
 
+// Text inside web components is not part of innerText, so pages that use them are
+// walked node by node in the order they are drawn.
 export function readText(limit, offset) {
-  const root = this instanceof Element ? this : document.body || document.documentElement;
-  const text = (root ? root.innerText || root.textContent || '' : '').replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const start = this instanceof Element ? this : document.body || document.documentElement;
+  const components = (root) => [...root.querySelectorAll('*')].some((element) => element.shadowRoot);
+  let raw = '';
+  if (start && !(start.shadowRoot || components(start))) raw = start.innerText || start.textContent || '';
+  else if (start) {
+    const parts = [];
+    const visit = (node) => {
+      if (node.nodeType === 3) { parts.push(node.data.replace(/\s+/g, ' ')); return; }
+      if (node.nodeType !== 1 && node.nodeType !== 11) return;
+      if (node.nodeType === 1) {
+        if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(node.tagName) || !node.checkVisibility({ visibilityProperty: true })) return;
+        if (node.tagName === 'BR') { parts.push('\n'); return; }
+      }
+      const block = node.nodeType === 1 && !/^(inline|contents)/.test(getComputedStyle(node).display);
+      if (block) parts.push('\n');
+      const inside = node.shadowRoot ? node.shadowRoot.childNodes : node.tagName === 'SLOT' && node.assignedNodes().length ? node.assignedNodes() : node.childNodes;
+      for (const child of inside) visit(child);
+      if (block) parts.push('\n');
+    };
+    visit(start);
+    raw = parts.join('');
+  }
+  const text = raw.replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return { text: text.slice(offset, offset + limit), total: text.length };
 }
 
@@ -15,13 +38,17 @@ export function matches(want) {
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== 'hidden';
   };
+  const roots = [document];
+  for (let i = 0; i < roots.length; i += 1) for (const element of roots[i].querySelectorAll('*')) if (element.shadowRoot) roots.push(element.shadowRoot);
   if (want.selector) {
     let found;
-    try { found = [...document.querySelectorAll(want.selector)]; }
+    try { found = roots.flatMap((root) => [...root.querySelectorAll(want.selector)]); }
     catch { return { refused: 'INVALID_SELECTOR', reason: `not a valid CSS selector: ${want.selector}`, next: 'Fix the selector, or wait for visible text instead.' }; }
     return found.some((element) => visible(element) && (!want.text || plain(element.innerText || element.value).includes(plain(want.text))));
   }
-  return plain(document.body && document.body.innerText).includes(plain(want.text));
+  const wanted = plain(want.text);
+  if (plain(document.body && document.body.innerText).includes(wanted)) return true;
+  return roots.slice(1).some((root) => [...root.children].some((element) => plain(element.innerText).includes(wanted)));
 }
 
 // --- checks before input -------------------------------------------------
@@ -40,17 +67,28 @@ export function centerTarget() {
   element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 }
 
-// Would a click that lands on `hit` reach this element?
+// Would a click that lands on `hit` reach this element, and nothing else first?
 export function reaches(hit) {
   const target = this instanceof Element ? this : this.parentElement;
   const up = (node) => node.assignedSlot || node.parentNode || node.host || null;
-  for (let node = hit; node; node = up(node)) if (node === target) return true;
+  const acts = (node) => node instanceof Element && node.matches('a[href], button, input, select, textarea, summary, label, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [onclick]');
+  for (let node = hit; node; node = up(node)) {
+    if (node === target) return true;
+    // A card can hold a button of its own, which would take the click.
+    if (acts(node) && !(node.tagName === 'LABEL' && node.control === target)) return false;
+  }
   const label = hit instanceof Element ? hit.closest('label') : hit.parentElement && hit.parentElement.closest('label');
   if (label && label.control === target) return true;
   // A picture or a caption inside a button lets the button take the click.
   const button = target.closest('a, button, label, summary, [role="button"], [role="link"], [role="tab"], [role="option"], [onclick]');
   for (let node = target; node; node = up(node)) if (node === hit) return Boolean(button && button.contains(hit) || button === hit);
   return false;
+}
+
+// The words of an element without spaces, to recognise it again.
+export function lettersOf() {
+  const element = this instanceof Element ? this : this.parentElement;
+  return (element.innerText || element.textContent || '').replace(/\s+/g, '').toLowerCase().slice(0, 400);
 }
 
 // --- typing --------------------------------------------------------------
@@ -62,8 +100,17 @@ export function focusForTyping() {
     || (element.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden'].includes(element.type));
   if (!textual) return { refused: 'UNSUPPORTED_INPUT', reason: `<${element.tagName.toLowerCase()}> does not take typed text`, next: 'Click it, or pick the text field from browser_ax.' };
   if (element.readOnly) return { refused: 'TARGET_DISABLED', reason: 'this field is read-only', next: 'Look for an edit button or another way to set the value.' };
-  element.focus({ preventScroll: true });
-  return true;
+  const root = element.getRootNode();
+  if (root.activeElement !== element) {
+    element.focus({ preventScroll: true });
+    // New text goes after what is there, as when a person clicks behind it.
+    if (element.isContentEditable) {
+      const selection = element.ownerDocument.getSelection();
+      selection.selectAllChildren(element);
+      selection.collapseToEnd();
+    } else { try { element.setSelectionRange(element.value.length, element.value.length); } catch { /* number and e-mail fields have no caret to set */ } }
+  }
+  return element.tagName === 'INPUT' ? 'line' : 'text';
 }
 
 export function hasFocus() {
@@ -71,6 +118,9 @@ export function hasFocus() {
   let active = document.activeElement;
   while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
   if (active && (active === element || active.contains(element) || element.contains(active))) return true;
+  // From outside a closed component only the component itself seems to be focused.
+  const inside = element.getRootNode().activeElement;
+  if (inside && (inside === element || element.contains(inside))) return true;
   return { refused: 'NOT_FOCUSED', reason: 'the page moved the focus to another element', next: 'A dialog in the page may hold the focus. Read the tab again with browser_ax.' };
 }
 
@@ -82,7 +132,7 @@ export function focusedEditable() {
   if (active.tagName === 'IFRAME') return 'frame';
   const typed = active.isContentEditable || active.tagName === 'TEXTAREA'
     || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color'].includes(active.type));
-  return typed && !active.readOnly && !active.disabled ? 'editable' : 'other';
+  return !typed || active.readOnly || active.disabled ? 'other' : active.tagName === 'INPUT' ? 'line' : 'text';
 }
 
 export function selectAllText() {
@@ -122,9 +172,14 @@ export function describeField() {
 
 export function fieldValue() {
   const element = this instanceof Element ? this : this.parentElement;
+  if (element.type === 'password') return '•'.repeat(element.value.length); // it may be one the browser filled in
   if (element.tagName === 'SELECT') return [...element.selectedOptions].map((option) => option.label || option.text).join(', ');
   if ('value' in element && typeof element.value === 'string') return element.value;
   return (element.innerText || element.textContent || '').replace(/\u200b/g, '').replace(/\n$/, '');
+}
+
+export function holdsValue(value) {
+  return this.value === value;
 }
 
 export function toggleState() {
@@ -157,11 +212,16 @@ export function chooseOptions(wanted) {
   const options = [...this.options];
   const chosen = [];
   for (const want of wanted) {
-    const exact = options.filter((option) => option.value === want || plain(option.label || option.text) === plain(want));
-    const hit = exact[0] || (() => { const near = options.filter((option) => plain(option.label || option.text).includes(plain(want))); return near.length === 1 ? near[0] : null; })();
+    // What the user sees counts before the hidden value: a list "0, 1, 2" may have
+    // the values 1, 2, 3.
+    const same = options.filter((option) => plain(option.label || option.text) === plain(want));
+    const exact = same.length ? same : options.filter((option) => option.value === want);
+    // "Male" is not "Female": a part counts only as the beginning of a word.
+    const near = options.filter((option) => ` ${plain(option.label || option.text)}`.includes(` ${plain(want)}`));
+    const hit = exact[0] || (plain(want) && near.length === 1 ? near[0] : null);
     if (!hit || hit.disabled) {
-      const names = options.filter((option) => !option.disabled).map((option) => (option.label || option.text).trim()).filter(Boolean);
-      return { refused: 'VALUE_NOT_APPLIED', reason: hit ? `the option ${JSON.stringify(want)} is disabled` : `there is no option ${JSON.stringify(want)}`, next: `Options: ${names.slice(0, 40).join(' | ')}${names.length > 40 ? ` | … ${names.length - 40} more` : ''}` };
+      const names = options.filter((option) => !option.disabled).map((option) => (option.label || option.text).replace(/\s+/g, ' ').trim().slice(0, 60)).filter(Boolean).map((name) => JSON.stringify(name));
+      return { refused: 'VALUE_NOT_APPLIED', reason: hit ? `the option ${JSON.stringify(want)} is disabled` : `there is no option ${JSON.stringify(want)}`, next: `Options on the page: ${names.slice(0, 40).join(', ')}${names.length > 40 ? ` and ${names.length - 40} more` : ''}` };
     }
     chosen.push(hit);
   }
@@ -170,6 +230,10 @@ export function chooseOptions(wanted) {
   this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   this.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
+}
+
+export function hasOptionValue(value) {
+  return [...this.selectedOptions].some((option) => option.value === value);
 }
 
 export function checkFileField() {
@@ -224,3 +288,7 @@ export function scrollPage(to, pages) {
   return { moved: Math.round(area.scrollTop - before), top: Math.round(area.scrollTop), height: area.scrollHeight, view: area.clientHeight, inner: area !== page };
 }
 
+
+export function validSelector(selector) {
+  try { document.querySelector(selector); return true; } catch { return false; }
+}

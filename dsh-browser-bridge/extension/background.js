@@ -1,6 +1,7 @@
 // DSH Browser Bridge: service worker entry. See ../DESIGN.md for the whole path.
 
 import { configureDebugger, detach, listenToChrome } from './src/debugger.js';
+import { tabMoved } from './src/commands.js';
 import { connect, keepAlive } from './src/host-link.js';
 import { keepUserPlace, listenForNewTabs } from './src/new-tabs.js';
 import * as owners from './src/owners.js';
@@ -9,7 +10,7 @@ import { forgetSnapshots } from './src/snapshot.js';
 const ALARM = 'dsh-bridge-keepalive';
 
 configureDebugger({
-  onStoppedByUser: (tabId) => { owners.ready().then(() => owners.stopByUser(tabId)); },
+  onStoppedByUser: () => { owners.ready().then(() => owners.stopByUser()); },
   onDialog: keepUserPlace,
 });
 listenToChrome();
@@ -19,6 +20,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetSnapshots(tabId);
   owners.ready().then(() => owners.forgetTab(tabId));
 });
+chrome.tabs.onReplaced.addListener((to, from) => { tabMoved(from, to); owners.ready().then(() => owners.moveTab(from, to)); });
 // Chrome drops the badge when a page loads.
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'complete' && owners.ownerOf(tabId)) owners.mark(tabId);

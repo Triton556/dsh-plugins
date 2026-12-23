@@ -8,6 +8,7 @@
 // The listening address itself decides which host serves: the system gives it to
 // one process and frees it when that process ends, so no lock file can go stale.
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -73,6 +74,9 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
   const clients = new Set();
   const waiting = new Map();   // our id -> { client, id, op, tabId, started }
   const otherHosts = new Map(); // pid of a host that waits for our place -> last seen
+  // The extension outlives this process. Its answer to a request of the previous
+  // host must not match one of ours, so the ids carry a mark of this process.
+  const mark = randomBytes(4).toString('hex');
   let nextId = 0;
   let server = null;
   let retry = null;
@@ -91,8 +95,10 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
   const answer = (client, reply) => { if (!client.socket.destroyed) client.socket.write(JSON.stringify(reply) + '\n'); };
   const refuse = (client, id, code, message, next) => answer(client, { id: id ?? null, ok: false, error: { code, message, ...(next ? { next } : {}) } });
 
+  const idIn = (line) => (/^.{0,40}"id":"([\w-]{1,60})"/.exec(line) || [])[1];
+
   function onRequest(client, line) {
-    if (Buffer.byteLength(line) > MAX_REQUEST) { refuse(client, null, 'REQUEST_TOO_LARGE', 'the request is larger than 900 KB'); return; }
+    if (Buffer.byteLength(line) > MAX_REQUEST) { refuse(client, idIn(line), 'REQUEST_TOO_LARGE', 'the request is larger than 900 KB'); return; }
     let message;
     try { message = JSON.parse(line); } catch { refuse(client, null, 'INVALID_REQUEST', 'the request is not JSON'); return; }
     if (!message || typeof message !== 'object' || typeof message.id !== 'string' || !message.id) { refuse(client, null, 'INVALID_REQUEST', 'the request has no id'); return; }
@@ -110,7 +116,7 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
     }
     // Every request gets an id of our own, so a late answer can never reach a
     // later request that reused the client's id.
-    const ours = `h${++nextId}`;
+    const ours = `${mark}-${++nextId}`;
     const tabId = Number.isInteger(message.tabId) ? message.tabId : undefined;
     waiting.set(ours, { client, id: message.id, op: safeName(op), tabId, started: Date.now() });
     log('request', { id: ours, op: safeName(op), tabId, size: line.length });
@@ -191,9 +197,28 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
       if (over) { candidate.close(); return; }
       server = candidate;
       server.on('error', () => {});
-      if (platform !== 'win32') fs.chmodSync(address, 0o600);
+      if (platform !== 'win32') { fs.chmodSync(address, 0o600); guardSocket(fs.statSync(address).ino); }
       log('listening', { pid: process.pid });
     });
+  }
+
+  // Two hosts that start together after a crash can both take the leftover socket
+  // file for dead, and one then removes the file of the other. The file tells whose
+  // socket clients reach.
+  function guardSocket(own) {
+    const guard = setInterval(() => {
+      if (over) { clearInterval(guard); return; }
+      let now = null;
+      try { now = fs.statSync(address).ino; } catch { /* gone */ }
+      if (now === own) return;
+      clearInterval(guard);
+      log('socket lost');
+      const last = server;
+      server = null;
+      last.close(() => {});
+      retry = setTimeout(listen, retryMs);
+    }, 5000);
+    guard.unref();
   }
 
   function stop(reason) {
@@ -226,10 +251,19 @@ export function parseArguments(argv) {
   return options;
 }
 
+export const logFile = (channel) => path.join(os.tmpdir(), channel === 'dev' ? 'dsh-bridge-dev.log' : 'dsh-bridge.log');
+
+// Version 1 wrote addresses and typed text into its log. Nobody should send that
+// file along because it lies next to the new one.
+function forgetOldLog() {
+  for (const name of ['dsh-browser-bridge.log', 'dsh-browser-bridge.log.old']) fs.rmSync(path.join(os.tmpdir(), name), { force: true });
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const { channel, pipe, log } = parseArguments(argv);
   const address = pipe ? bridgeAddress(pipe) : channelAddress(channel);
-  const file = log || path.join(os.tmpdir(), channel === 'dev' ? 'dsh-browser-bridge-dev.log' : 'dsh-browser-bridge.log');
+  const file = log || logFile(channel);
+  forgetOldLog();
   await startHost({ address, log: createLog(file), stdin: process.stdin, stdout: process.stdout }).finished;
   process.exit(0);
 }

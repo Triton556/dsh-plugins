@@ -31,6 +31,10 @@ class TabSession {
     this.interrupts = new Set(); // reject functions of commands in flight
     this.focusEmulated = false;
     this.fileChooser = null;     // a file field whose system dialog was held back
+    this.intercepting = false;   // system file dialogs are held back
+    this.policy = {};            // the site rules of the request that runs now
+    this.postPending = false;
+    this.fromPost = false;       // reloading this page would send a form again
     this.mainFrameId = null;
     this.navigations = 0;        // main-frame loads and same-document navigations seen
     this.loading = false;
@@ -134,17 +138,29 @@ async function open(tabId) {
 async function start(tab) {
   try { await chrome.debugger.attach({ tabId: tab.tabId }, PROTOCOL); }
   catch (error) {
-    // The service worker restarted while Chrome kept the session.
-    if (!/already attached/i.test(String(error && error.message))) {
+    // "Already attached": the service worker restarted while Chrome kept the session.
+    // Chrome announces the frames of other sites only to a fresh session.
+    if (/already attached/i.test(String(error && error.message))) {
+      try { await chrome.debugger.detach({ tabId: tab.tabId }); await chrome.debugger.attach({ tabId: tab.tabId }, PROTOCOL); }
+      catch (again) { throw fromChrome(again, 'attach'); }
+    } else {
       const known = fromChrome(error, 'attach');
       if (known.code !== 'CHROME_ERROR') throw known;
       throw new BridgeError('TAB_UNAVAILABLE', `Chrome does not let the bridge into this tab: ${known.message}`, { next: 'Use another tab.' });
     }
   }
-  await send(tab, 'Page.enable');
-  const { frameTree } = await send(tab, 'Page.getFrameTree');
-  tab.mainFrameId = frameTree.frame.id;
-  await autoAttach(tab, '');
+  try {
+    await send(tab, 'Page.enable');
+    await send(tab, 'Inspector.enable');
+    const { frameTree } = await send(tab, 'Page.getFrameTree');
+    tab.mainFrameId = frameTree.frame.id;
+    await autoAttach(tab, '');
+  } catch (error) {
+    // Nobody would ever detach a session that did not get this far.
+    tab.gone = error;
+    await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => {});
+    throw error;
+  }
 }
 
 function autoAttach(tab, sessionId) {
@@ -204,14 +220,28 @@ export function listenToChrome() {
         break;
       // A slow server: Chrome knows about the navigation long before it loads.
       case 'Page.frameRequestedNavigation':
-        if (params.frameId === tab.mainFrameId && (params.disposition || 'currentTab') === 'currentTab') tab.loading = true;
+        if (params.frameId === tab.mainFrameId && (params.disposition || 'currentTab') === 'currentTab') {
+          tab.loading = true;
+          tab.postPending = params.reason === 'formSubmissionPost';
+        }
         break;
       case 'Page.frameStartedNavigating':
       case 'Page.frameStartedLoading':
         if (params.frameId === tab.mainFrameId) tab.loading = true;
         break;
       case 'Page.frameNavigated':
-        if (params.frame.id === tab.mainFrameId) tab.navigations += 1;
+        if (tab.fileChooser && tab.fileChooser.frame.sessionId === sessionId) tab.fileChooser = null; // its field went with the page
+        if (params.frame.id === tab.mainFrameId) {
+          tab.navigations += 1;
+          tab.fromPost = tab.postPending;
+          tab.postPending = false;
+        }
+        break;
+      case 'Inspector.targetCrashed':
+        if (!sessionId) {
+          end(tab, new BridgeError('TAB_CRASHED', 'the page crashed', { next: 'Open it again with browser_navigate {"action": "reload"}, or in a new tab.' }));
+          chrome.debugger.detach({ tabId: tab.tabId }).catch(() => {});
+        }
         break;
       case 'Page.navigatedWithinDocument':
         if (params.frameId === tab.mainFrameId) tab.navigations += 1;

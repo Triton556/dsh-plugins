@@ -78,7 +78,7 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
   }
 
   async function evaluate(sessionId, expression, timeoutMs) {
-    const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId, timeoutMs);
+    const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId, timeoutMs);
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     return result.result?.value;
   }

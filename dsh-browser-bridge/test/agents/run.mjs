@@ -77,10 +77,10 @@ function prepareUpdate(cwd) {
   const home = path.join(cwd, 'home');
   // Whatever options the agent leaves out, this copy cannot reach the real DSH or Chrome.
   const script = path.join(cwd, 'source', 'bootstrap', 'dsh-plugins.mjs');
-  fs.writeFileSync(script, fs.readFileSync(script, 'utf8').replace("value('home') || process.env.DSH_HOME", JSON.stringify(home)).replace("register && !flag('no-register')", 'false'));
+  fs.writeFileSync(script, fs.readFileSync(script, 'utf8').replace("value('home') || process.env.DSH_HOME", JSON.stringify(home)).replace('if (register) registerHost(setup); else', '').replace("files.some((file) => CHROME_PARTS.test(file))", 'false').replace("process.env.DSH_PROFILE || ", '').replace('of await check())', 'of [])'));
   git(path.join(cwd, 'source'), 'commit', '-qam', 'test copy');
   git(cwd, 'clone', '-q', '-b', 'main', 'source', 'plugins');
-  fs.appendFileSync(path.join(cwd, 'source', 'artifact-panes', 'README.md'), '\n');
+  fs.appendFileSync(path.join(cwd, 'source', 'artifact-panes', 'client.js'), '\n// Keeps the scroll position of a page when its file changes.\n');
   git(path.join(cwd, 'source'), 'commit', '-qam', 'artifact-panes: the panel keeps its scroll position after a reload');
   fs.mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true });
   const link = (folder) => `link:${path.join(cwd, 'plugins', folder)}`;

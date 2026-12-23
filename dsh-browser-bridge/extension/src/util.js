@@ -9,3 +9,6 @@ export function clip(value, max) {
 export async function quietly(fn) {
   try { return await fn(); } catch { return undefined; }
 }
+
+// Text that the page chose, for use inside a message: one line, short, in quotes.
+export const said = (value, max = 80) => JSON.stringify(clip(value, max));
