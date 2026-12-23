@@ -514,7 +514,8 @@ test('closing a page with unsaved input asks, and does not block the tab', async
 test('late: a tab or a file dialog that comes after the answer is not lost', async () => {
   const tabId = await one.open('/latetab');
   assert.doesNotMatch(await one.call('click', { tabId, ref: await one.ref(tabId, '"Ask first"') }), /New tab/);
-  await sleep(1200);
+  await chrome.waitTarget((info) => info.url.includes('/other?late'), 'the late tab');
+  await sleep(400);
   assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Nothing"') }), /New tab, yours: tab \d+ "Other page"/);
   await one.call('click', { tabId, ref: await one.ref(tabId, '"Late file"') });
   await sleep(500);

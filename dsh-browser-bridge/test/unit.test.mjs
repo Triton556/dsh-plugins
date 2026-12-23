@@ -328,3 +328,33 @@ test('diagnostics: a plugin of version 1 is told to restart DSH', () => {
   assert.equal(answer.status, 1);
   assert.match(JSON.parse(answer.stdout).error, /restart DeepSeek Harness/);
 });
+
+test('line in DSH: one entry per agent, plain words for every state', async () => {
+  const source = fs.readFileSync(path.join(root, 'plugin', 'client.js'), 'utf8');
+  const shown = async (status, language = 'ru') => {
+    let state = null;
+    let plugin;
+    let component;
+    const React = {
+      createElement: (type, props, ...children) => ({ type, props, children }),
+      useState: () => [state, (value) => { state = value; }],
+      useEffect: (effect) => { effect(); },
+    };
+    const window = { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => React); } } };
+    const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+    new Function('window', 'document', 'fetch', 'setInterval', 'clearInterval', source)(window, document, async () => ({ ok: true, json: async () => status }), () => 0, () => {});
+    const dicts = {};
+    const locale = { register: (_, tag, dict) => { dicts[tag] = dict; return () => {}; }, bind: () => (key) => dicts[language][key] };
+    plugin.apply({ get: () => locale, effect() {}, slots: { inject: (name, run) => { assert.equal(name, 'conversation.composer.dock'); run(); }, register: (_, item) => { component = item; } } });
+    component();
+    await sleep(5);
+    const text = (node) => (typeof node === 'string' ? node : (node.children || []).flat().map(text).join(' '));
+    const node = component();
+    return `${text(node).trim()} | ${node.props.title}`;
+  };
+  const tabs = [{ agent: 'A1 цены', title: 'Mug shop' }, { agent: 'A1 цены', title: 'Blue mug' }, { agent: 'A2 тест', title: 'Checkout' }];
+  assert.equal(await shown({ state: 'connected', tabs }), 'Браузер: A1 цены → «Mug shop» +1 · A2 тест → «Checkout» | A1 цены: Mug shop, Blue mug\nA2 тест: Checkout');
+  assert.match(await shown({ state: 'connected', tabs: [] }), /^Браузер: готов/);
+  assert.match(await shown({ state: 'missing', tabs: [] }), /^Браузер: не подключён \| Chrome закрыт/);
+  assert.match(await shown({ state: 'outdated', tabs: [] }, 'en'), /^Browser: needs a restart/);
+});

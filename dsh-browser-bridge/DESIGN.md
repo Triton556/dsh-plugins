@@ -21,6 +21,8 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `extension/src/host-link.js` | Messages in and out of the extension |
 | `extension/src/commands.js` | What each request does; order within a tab; honest outcomes |
 | `extension/src/owners.js` | Who controls which tab; groups and badges |
+| `extension/src/policy.js` | Sites the user closed or made read-only, for pages, frames and redirects |
+| `extension/src/new-tabs.js` | Tabs and windows a page opens; gives the user their place back |
 | `extension/src/debugger.js` | Debugger sessions, dialogs, frames, focus emulation |
 | `extension/src/snapshot.js` | The outline with references |
 | `extension/src/input.js`, `fields.js`, `page.js` | Mouse and keys, form fields, reading and navigation |
@@ -44,7 +46,18 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 6. **Both sides check the protocol version first.** After an update DSH, the host and the
    extension restart at different times; old and new parts must not act on a page together.
    Raise `PROTOCOL_VERSION` in `broker.mjs` and `commands.js` when a message changes meaning.
-7. **The log never holds page content.** People send logs to others.
+7. **An element is recognised, not assumed.** Before input the bridge compares role, name and
+   the text of the row or card around the element with what the agent saw. Lists reuse their
+   nodes, so the same button "Delete" can stand beside another letter a second later.
+8. **Numbers never repeat across restarts.** Snapshots, requests to the extension and Chrome
+   profiles have ids that survive or differ after a restart of any part. Otherwise an old
+   reference or a late answer meets something new.
+9. **Site rules hold for everything the user sees as that site**: every frame, the address a
+   redirect or the history ends at, other spellings of the name, and titles in lists.
+   A setting that protects fails loudly when it cannot be read.
+10. **Page text is quoted or framed.** The frame around it has a new number every time, so a
+    page cannot continue in the voice of the tool.
+11. **The log never holds page content.** People send logs to others.
 
 ## Facts about Chrome behind the code
 
@@ -59,7 +72,11 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | A command does not return while a page dialog is open | `send` ends early when a dialog opens |
 | A frame from another site has its own session and coordinates; the top session cannot click into it from a background tab | `frames.js` |
 | `openerTabId` is wrong for a link in a background tab; `webNavigation.onCreatedNavigationTarget` is right | `new-tabs.js` |
-| A click on a file button opens the system dialog on the user's screen | It is intercepted during `browser_click` |
+| A click on a file button opens the system dialog on the user's screen, up to five seconds later | It is held back in the agent's tabs always, in a lent tab around each action |
+| `Page.reload` sends a form again without asking | `RELOAD_WOULD_RESEND` |
+| Lists that load while scrolling notice their end only when it comes into view in a drawn frame | `scrollToEnd` |
+| `chrome.tabs.remove` waits for the answer to "Leave site?" | `close` |
+| Chrome gives an unloaded tab a new number | `tabMoved` |
 | In a fresh visible profile Chrome itself may not answer for the first seconds | Long times in a `--visible` test run |
 
 ## Checking a change
