@@ -85,6 +85,7 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | `openerTabId` is wrong for a link in a background tab; `webNavigation.onCreatedNavigationTarget` is right | `new-tabs.js` |
 | A click on a file button opens the system dialog on the user's screen, up to five seconds later | It is held back in the agent's tabs always, in a lent tab around each action |
 | `Page.reload` sends a form again without asking. The history says that a form led to a page, not whether it was sent by POST; only `Network.requestWillBeSent` knows, redirects included | `requests.js` |
+| Until a document is painted for the first time, Chrome drops keys and clicks for it and answers that they were delivered. Seen in 1 of 90 fresh tabs of a visible window | `readyForInput` |
 | The arriving mouse closes a menu it leaves, and the page below moves before the press | `clickTarget` looks again after the move |
 | `checkVisibility()` is false for elements with `display: contents`, slots among them; `innerText` of something that is not drawn is its whole source text | `readText`, `matches` |
 | A line break inserted alone into an editor made of `<p>` moves the caret back; inside a longer text it makes a paragraph | `typeText` |

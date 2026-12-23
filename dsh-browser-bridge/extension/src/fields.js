@@ -1,11 +1,11 @@
 // Form fields: sets a value the way the page expects it and reads it back.
 
 import { BridgeError } from './errors.js';
-import { emulateFocus, send } from './debugger.js';
+import { send } from './debugger.js';
 import { callInFrame, callOnObject, findInFrame, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
 import { said, sleep } from './util.js';
-import { clickTarget, insertText, pressOne } from './input.js';
+import { clickTarget, insertText, pressOne, readyForInput } from './input.js';
 
 const SWITCH_MS = 1500; // a switch may wait for its server before it moves
 
@@ -20,7 +20,7 @@ export async function fillField(tab, target, field, sending) {
   await on(inPage.checkTarget);
   const about = await on(inPage.describeField);
   const value = field.value === undefined || field.value === null ? '' : String(field.value);
-  await emulateFocus(tab);
+  await readyForInput(tab, target.frame);
 
   if (about.kind === 'toggle') {
     const want = TRUE.test(value) ? true : FALSE.test(value) ? false : null;

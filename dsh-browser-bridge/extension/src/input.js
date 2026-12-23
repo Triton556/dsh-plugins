@@ -60,6 +60,17 @@ function character(combo, char, modifiers, mac) {
   return { combo, key: shifted, code, virtual, modifiers, text: modifiers & ~8 ? undefined : shifted, commands: command ? [command] : undefined };
 }
 
+// Until a document is painted for the first time Chrome drops keys and clicks for it
+// and still answers that they were delivered.
+export async function readyForInput(tab, frame) {
+  await emulateFocus(tab);
+  if (!frame || !frame.loaderId) return;
+  const key = `${frame.frameId}:${frame.loaderId}`;
+  if (tab.painted.has(key)) return;
+  await drawUntil(tab, callInFrame(tab, frame, inPage.painted));
+  tab.painted.add(key);
+}
+
 async function press(tab, item, sessionId) {
   const common = { modifiers: item.modifiers, key: item.key, code: item.code, windowsVirtualKeyCode: item.virtual, nativeVirtualKeyCode: item.virtual };
   await send(tab, 'Input.dispatchKeyEvent', {
@@ -71,8 +82,8 @@ async function press(tab, item, sessionId) {
 
 export async function pressKeys(tab, keys, sending, progress = () => {}) {
   const items = parseKeys(keys);
-  await emulateFocus(tab);
-  let { sessionId } = await focusedFrame(tab);
+  let { sessionId, frame } = await focusedFrame(tab);
+  await readyForInput(tab, frame);
   sending();
   const pressed = [];
   for (const [i, item] of items.entries()) {
@@ -92,9 +103,9 @@ async function focusedFrame(tab) {
   const { frames } = await listFrames(tab);
   const states = await Promise.all(frames.map((frame) => callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none')));
   const at = states.findLastIndex((state) => state !== 'none' && state !== 'frame');
-  if (at < 0) return { sessionId: '', kind: 'none' };
+  if (at < 0) return { sessionId: '', kind: 'none', frame: frames[0] };
   assertFrameAllowed(tab, frames[at]);
-  return { sessionId: frames[at].sessionId, kind: states[at] };
+  return { sessionId: frames[at].sessionId, kind: states[at], frame: frames[at] };
 }
 
 // Types like a person: every character is a key press, so suggestions, masks and
@@ -102,16 +113,18 @@ async function focusedFrame(tab) {
 // would send a chat message or leave the field.
 export async function typeText(tab, text, target, sending, progress = () => {}) {
   const clean = text.replace(/\r\n?/g, '\n');
-  await emulateFocus(tab);
   let sessionId;
   let kind;
   if (target) {
+    await readyForInput(tab, target.frame);
     await callOnObject(tab, target.frame, target.objectId, inPage.checkTarget);
     kind = await callOnObject(tab, target.frame, target.objectId, inPage.focusForTyping);
     await callOnObject(tab, target.frame, target.objectId, inPage.hasFocus);
     sessionId = target.frame.sessionId;
   } else {
-    ({ sessionId, kind } = await focusedFrame(tab));
+    const focused = await focusedFrame(tab);
+    await readyForInput(tab, focused.frame);
+    ({ sessionId, kind } = focused);
     if (!['line', 'text', 'rich'].includes(kind)) throw new BridgeError('NOT_FOCUSED', 'no text field has the focus, so the text would be lost', { next: 'Pass the ref of the field.' });
   }
   if (kind === 'line' && clean.includes('\n')) throw new BridgeError('UNSUPPORTED_INPUT', 'this field has one line, and the text has several', { next: 'Take the line breaks out. To press Enter after the text pass submit: true.' });
@@ -144,7 +157,7 @@ export async function clickTarget(tab, target, { button = 'left', count = 1, mod
     if (!bit) throw new BridgeError('UNSUPPORTED_INPUT', `unknown modifier ${JSON.stringify(name)}`, { next: 'Modifiers: MOD, CTRL, ALT, SHIFT, META.' });
     return bits | bit;
   }, 0);
-  await emulateFocus(tab);
+  await readyForInput(tab, target.frame);
   await callOnObject(tab, target.frame, target.objectId, inPage.checkTarget);
   const { sessionId } = target.frame;
   let { x, y } = await pointOn(tab, target);
@@ -171,7 +184,7 @@ function notPressed(error) {
 }
 
 export async function hoverTarget(tab, target, sending) {
-  await emulateFocus(tab);
+  await readyForInput(tab, target.frame);
   const { x, y } = await pointOn(tab, target);
   sending();
   await drawUntil(tab, send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: 0 }, target.frame));

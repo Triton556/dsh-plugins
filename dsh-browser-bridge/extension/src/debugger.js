@@ -31,6 +31,7 @@ class TabSession {
     this.dialog = null;          // the open JavaScript dialog, if any
     this.interrupts = new Set(); // reject functions of commands in flight
     this.focusEmulated = false;
+    this.painted = new Set();    // frameId:loaderId of documents that take input
     this.fileChooser = null;     // a file field whose system dialog was held back
     this.intercepting = false;   // system file dialogs are held back
     this.policy = {};            // the site rules of the request that runs now

@@ -292,6 +292,17 @@ export function onlyFileField() {
   return document.querySelector('input[type=file]:not(:disabled)');
 }
 
+// True once the document has been painted. A page without anything to paint would
+// never say so, hence the limit.
+export function painted() {
+  return new Promise((resolve) => {
+    const until = performance.now() + 1500;
+    const look = () => { if (performance.getEntriesByType('paint').length || performance.now() > until) resolve(true); else requestAnimationFrame(look); };
+    look();
+    setTimeout(() => resolve(true), 1600);
+  });
+}
+
 // Two frames: observers of the page report after the first one.
 export function framesDrawn() {
   return new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))); setTimeout(resolve, 3000); });
