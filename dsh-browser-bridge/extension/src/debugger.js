@@ -39,6 +39,7 @@ class TabSession {
     this.mainFrameId = null;
     this.navigations = 0;        // main-frame loads and same-document navigations seen
     this.loading = false;
+    this.frameNews = 0;          // grows whenever a frame comes or changes its page
     this.busy = 0;
     this.idleTimer = null;
     this.gone = null;            // BridgeError once the session is over
@@ -226,6 +227,9 @@ export function listenToChrome() {
       case 'Page.fileChooserOpened':
         tab.fileChooser = { frame: { sessionId, frameId: params.frameId }, backendNodeId: params.backendNodeId, multiple: params.mode === 'selectMultiple' };
         break;
+      case 'Page.frameAttached':
+        tab.frameNews += 1;
+        break;
       case 'Page.frameDetached':
         if (tab.fileChooser && tab.fileChooser.frame.frameId === params.frameId) tab.fileChooser = null;
         break;
@@ -244,6 +248,7 @@ export function listenToChrome() {
         if (params.frameId === tab.mainFrameId) tab.loading = true;
         break;
       case 'Page.frameNavigated':
+        tab.frameNews += 1;
         // The field went with its page.
         if (tab.fileChooser && [tab.mainFrameId, tab.fileChooser.frame.frameId].includes(params.frame.id)) tab.fileChooser = null;
         if (params.frame.id === tab.mainFrameId) {
@@ -270,6 +275,7 @@ export function listenToChrome() {
         break;
       case 'Target.attachedToTarget':
         if (params.targetInfo.type !== 'iframe') break;
+        tab.frameNews += 1;
         tab.children.set(params.sessionId, { frameId: params.targetInfo.targetId, parent: sessionId });
         // A frame can hold frames of further sites; each level attaches the next.
         send(tab, 'Page.enable', {}, { sessionId: params.sessionId }).catch(() => {});

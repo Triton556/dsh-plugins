@@ -124,6 +124,16 @@ export function objectOf(tab, frame, backendNodeId) {
   });
 }
 
+// The same for a function that returns another element.
+export async function elementFrom(tab, frame, objectId, fn, ...args) {
+  const { result } = await send(tab, 'Runtime.callFunctionOn', {
+    functionDeclaration: fn.toString(), objectId, arguments: args.map((value) => (value && value.objectId ? { objectId: value.objectId } : { value })),
+  }, frame);
+  if (!result || !result.objectId) return null;
+  const { node } = await send(tab, 'DOM.describeNode', { objectId: result.objectId }, frame);
+  return { objectId: result.objectId, backendNodeId: node.backendNodeId };
+}
+
 // Calls a function with `this` set to the element behind an object id.
 export async function callOnObject(tab, frame, objectId, fn, ...args) {
   return unwrap(await send(tab, 'Runtime.callFunctionOn', {

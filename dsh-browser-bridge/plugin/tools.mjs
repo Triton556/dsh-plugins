@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 
 const tabId = { type: 'integer', required: true, description: 'From browser_tabs or browser_open' };
 const ref = { type: 'string', required: true, description: 'Element reference from browser_ax, such as s3e14' };
+const row = { type: 'string', description: 'Only when STALE_REF comes again and again because the text around never stands still: words that tell this element from the others, such as the name in its row' };
 const expect = {
   type: 'object', additionalProperties: false,
   description: 'Wait for this result in the same call; the outcome becomes "confirmed" when it appears',
@@ -96,7 +97,7 @@ export const TOOLS = [
     name: 'browser_click', op: 'click', kind: 'act',
     description: 'Click an element. It is scrolled into view and checked first: a disabled, covered or changed element is refused and the page receives nothing. Reports what changed on the page, navigation, new tabs, dialogs and a requested file.',
     parameters: {
-      tabId, ref,
+      tabId, ref, row,
       button: { type: 'string', enum: ['left', 'right', 'middle'] },
       double: { type: 'boolean', description: 'Double click' },
       modifiers: { type: 'string', description: 'Held keys, such as "SHIFT" or "MOD" (Ctrl, or Cmd on a Mac)' },
@@ -106,7 +107,7 @@ export const TOOLS = [
   {
     name: 'browser_hover', op: 'hover', kind: 'act',
     description: 'Move the mouse over an element, for menus and hints that open on hover.',
-    parameters: { tabId, ref, expect },
+    parameters: { tabId, ref, row, expect },
   },
   {
     name: 'browser_fill', op: 'fill', kind: 'act',
@@ -118,7 +119,7 @@ export const TOOLS = [
         items: {
           type: 'object', additionalProperties: false,
           properties: {
-            ref,
+            ref, row,
             value: { type: 'string', description: 'Text; "true" or "false" for a checkbox or switch; the visible option of a list; 2026-12-31 for a date; empty clears the field' },
             values: { type: 'array', items: { type: 'string' }, description: 'Options of a list that takes several' },
           },
@@ -134,6 +135,7 @@ export const TOOLS = [
       tabId,
       text: { type: 'string', required: true },
       ref: { type: 'string', description: 'Field to type into; without it the text goes to the field that has the focus' },
+      row,
       submit: { type: 'boolean', description: 'Press Enter afterwards' },
       expect,
     },
@@ -174,6 +176,7 @@ export const TOOLS = [
       tabId,
       files: { type: 'array', items: { type: 'string' }, required: true, description: 'Paths inside the working folder' },
       ref: { type: 'string', description: 'The file field, or the button that asks for the file' },
+      row,
       expect,
     },
   },
@@ -285,7 +288,7 @@ const RENDER = {
   },
   wait: (d) => (d.met ? `It appeared after ${seconds(d.elapsedMs)}: ${place(d)}` : `It did not appear in ${seconds(d.elapsedMs)}: ${place(d)}. Read the tab to see what is there.`),
   dialog: (d) => outcome(d, `the ${d.answered.type} dialog is answered with ${d.answered.accept ? 'OK' : 'Cancel'}`),
-  upload: (d) => outcome(d, `put ${(d.files || []).join(', ')} into the page`) + (d.note ? `\nNote: ${d.note}.` : ''),
+  upload: (d) => outcome(d, d.files ? `put ${d.files.join(', ')} into the page` : `pressed ${thing(d.pressed)}, but no file is uploaded yet; call browser_upload again after that`) + (d.note ? `\nNote: ${d.note}.` : ''),
 };
 
 export function renderResult(op, data, args = {}) {

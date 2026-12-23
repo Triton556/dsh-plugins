@@ -114,6 +114,7 @@ function update() {
   if (dry) { say('Dry run: nothing was changed.'); return 0; }
   git('merge', '--ff-only', '--quiet', target);
   remember({ previous: before, applied: state.applied || before });
+  markDue(before, target);
   // Files that came by hand meanwhile were never applied either.
   return handOver(state.applied);
 }
@@ -134,18 +135,29 @@ async function rollback() {
   if (dry) { say('Dry run: nothing was changed.'); return 0; }
   const knowsThisScript = run('git', ['cat-file', '-e', `${previous}:bootstrap/dsh-plugins.mjs`], { quiet: true }).ok;
   git('reset', '--keep', previous);
+  markDue(before, previous);
   if (knowsThisScript) return handOver(state.applied || before);
   remember({ applied: previous, restartSince: undefined, reloadDue: undefined });
   return backToVersionOne();
 }
 
+// Which running parts have older files now. Kept until DSH and Chrome really run the
+// new ones, however often this script runs.
+function markDue(from, to) {
+  const files = git('diff', '--name-only', from, to).split('\n');
+  remember({
+    ...(files.some((file) => PLUGIN_FOLDERS.some((folder) => file.startsWith(folder))) ? { restartSince: Date.now() } : {}),
+    ...(files.some((file) => CHROME_PARTS.test(file)) ? { reloadDue: Date.now() } : {}),
+  });
+}
+
 // The version before this script existed had another host. Its registration is the
 // same file, whose text was kept when the new host took over.
 function backToVersionOne() {
-  for (const { file, text } of [state.oldManifest, ...(state.oldSkills || [])].filter(Boolean)) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, text);
-  }
+  if (state.oldManifest) fs.writeFileSync(state.oldManifest.file, state.oldManifest.text);
+  // The user may have written a skill of their own there meanwhile.
+  for (const { file, text } of state.oldSkills || []) if (!fs.existsSync(file)) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
+  remember({ oldSkills: undefined });
   say('The files of the earlier version are back. It has no installer, so the rest is by hand.');
   forUser('Press Reload on DSH Browser Bridge in chrome://extensions.');
   forUser('Restart DeepSeek Harness.');
@@ -170,7 +182,6 @@ async function apply(from, { register = false } = {}) {
   const head = git('rev-parse', 'HEAD');
   const moved = from && from !== head;
   if (moved) say('The new version is in place. Nothing below undoes that.');
-  const files = moved ? git('diff', '--name-only', from, head).split('\n') : [];
   if (dry) say('Would write the files Chrome needs, and the update skill.');
   else {
     keepOldManifest(setup.layout());
@@ -181,10 +192,8 @@ async function apply(from, { register = false } = {}) {
       applied: head,
       // A rollback moves to an older version and keeps the way back as it is.
       ...(moved && isAncestor(from, head) ? { previous: from } : {}),
-      // Both are kept until DSH and Chrome really run the new files, however often this runs.
-      ...(files.some((file) => PLUGIN_FOLDERS.some((folder) => file.startsWith(folder))) ? { restartSince: Date.now() } : {}),
-      ...(files.some((file) => CHROME_PARTS.test(file)) ? { reloadDue: Date.now() } : {}),
     });
+    if (moved) markDue(from, head);
     if (state.reloadDue) await reloadExtension(setup);
   }
   return report();

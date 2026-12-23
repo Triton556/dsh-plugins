@@ -81,10 +81,10 @@ export async function fillField(tab, target, field, sending) {
 // The field is often hidden behind a button, and the button is what the agent sees.
 // Pressing it makes the page ask for a file, which names the right field.
 const ASKS_MS = 5000;
-export async function fileFieldFor(tab, target, sending) {
+export async function fileFieldFor(tab, target, sending, pressed) {
   if (await callOnObject(tab, target.frame, target.objectId, inPage.isFileField)) return target;
   tab.fileChooser = null;
-  await clickTarget(tab, target, {}, sending);
+  await clickTarget(tab, target, {}, () => { sending(); pressed(target); });
   for (const until = Date.now() + ASKS_MS; !tab.fileChooser && Date.now() < until;) await sleep(50);
   if (tab.fileChooser) return { ...tab.fileChooser };
   throw new BridgeError('UNCERTAIN', `${target.ref} ${target.role} ${said(target.name)} was pressed, but the page did not ask for a file`, {

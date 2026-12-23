@@ -48,22 +48,23 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 6. **Both sides check the protocol version first.** After an update DSH, the host and the
    extension restart at different times; old and new parts must not act on a page together.
    Raise `PROTOCOL_VERSION` in `broker.mjs` and `commands.js` when a message changes meaning.
-7. **An element is recognised, not assumed.** Before input the bridge compares role, name and
+7. **An element is recognised, not guessed.** Before input the bridge compares role, name and
    the row or card around the element with what the agent saw. Lists reuse their nodes: when
-   an invoice is paid, the same Pay button stands beside the next one. No rule about texts can
-   tell that from a harmless change, and guessing paid the wrong invoice in a test. So every
-   change is shown to the agent once, with a new reference. Two changes do not ask again: a
-   number that the bridge itself saw running, as long as it is where it should be by now, and
-   what a form adds up in its own row while it is filled (`same.js`). Compare only texts from
-   the same source: `innerText` and the drawn text differ on a page that did not change. When
-   a busy page cannot be compared, the answer is a refusal, not a click.
+   an invoice is paid, the same Pay button stands beside the next one. Rules that infer from
+   the texts which change is harmless (running clocks, "most words are the same", a unique
+   rest) were written and tested here, and every one of them pressed a wrong button in some
+   ordinary page. So any change is shown to the agent with a new reference, and for a text
+   that never stands still the agent names the words that count (`row`). Compare only texts
+   from the same source: `innerText` and the drawn text differ on a page that did not change.
+   When a busy page cannot be compared, the answer is a refusal, not a click.
 8. **Numbers never repeat.** Snapshots, requests to the extension and Chrome profiles have ids
    that survive or differ after a restart of any part, and only `nextNumber()` hands out
    snapshot numbers. Otherwise an old reference or a late answer meets something new.
 9. **Site rules hold for everything the user sees as that site**: every frame, the address a
    redirect or the history ends at, other spellings of the name, and titles in lists.
-   Keys follow the focus, so the frame that holds it is checked before every key; a closed
-   frame is in no list of frames and has to be looked for.
+   Keys follow the focus, so the frame that holds it is checked again before every key and
+   every letter as soon as there is more than one; a closed frame is in no list of frames and
+   has to be looked for.
    A setting that protects fails loudly when it cannot be read.
 10. **Page text is quoted or framed.** The frame around it has a new number every time, so a
     page cannot continue in the voice of the tool.
@@ -73,8 +74,12 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
     notice carries a code, so nobody agrees in the same breath in which they learn of it.
 13. **A click presses what the agent named, or nothing.** A point counts only when the element
     itself takes the click there. A part inside takes its place only when it fills the whole
-    element and nothing lies over it.
-14. **A refusal must have a way on.** A check that never passes is as bad as none: the agent
+    element and nothing lies over it. An entry of a menu, a tree or a row of tabs is pressed on
+    its name, as a person does it; its box also holds buttons and other entries. A button that
+    the page draws anew under the mouse must have the same role, name and surroundings.
+14. **What nobody saw is not known.** How a page came is noted only from the request itself.
+    An assumption ("the agent gave the address, so it was a GET") sent an order twice.
+15. **A refusal must have a way on.** A check that never passes is as bad as none: the agent
     can neither act nor leave. Each one names the next step, and the tests take that step.
 
 ## Facts about Chrome behind the code

@@ -198,6 +198,14 @@ test('rollback: never drops commits, and reaches a version without an installer'
   assert.equal(old.head(), versionOne);
   assert.equal(fs.readFileSync(manifest, 'utf8'), '{"path":"NativeHost.exe"}');
   assert.equal(fs.readFileSync(oldCopy, 'utf8'), 'the skill as it was shipped\n', 'version one brings no skill of its own');
+  // A skill the user wrote there meanwhile is theirs.
+  git(old.clone, 'merge', '-q', '--ff-only', now);
+  old.run('apply', `--from=${versionOne}`);
+  fs.mkdirSync(path.dirname(oldCopy), { recursive: true });
+  fs.writeFileSync(oldCopy, 'my own rules\n');
+  old.run('rollback');
+  assert.equal(fs.readFileSync(oldCopy, 'utf8'), 'my own rules\n');
+  fs.rmSync(oldCopy);
   // Forward again: everything has to be started anew.
   old.profile(old.all);
   git(old.clone, 'merge', '-q', '--ff-only', now);
@@ -210,6 +218,10 @@ test('rollback: never drops commits, and reaches a version without an installer'
     old.run('rollback');
     assert.equal(old.head(), now, applied ? 'after an update' : 'before one');
   }
+  // Brought by hand and in use since: going back has to be noticed by DSH and Chrome.
+  release('a fault', (at) => { for (const file of ['artifact-panes/SKILL.md', 'dsh-browser-bridge/extension/src/util.js']) fs.appendFileSync(path.join(at, file), '\n'); });
+  git(old.clone, 'pull', '-q', '--ff-only');
+  assert.match(old.run('rollback').text, /press Reload[\s\S]*Restart DeepSeek Harness/);
   // What came by hand counts as new for the update after it.
   release('panel by hand', (at) => fs.appendFileSync(path.join(at, 'artifact-panes', 'SKILL.md'), '\nmore\n'));
   old.run('update');

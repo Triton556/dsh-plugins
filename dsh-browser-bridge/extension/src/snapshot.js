@@ -9,8 +9,8 @@ import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
 import { callOnObject, listFrames, objectOf } from './frames.js';
 import * as inPage from './in-page.js';
-import { identical, onlyNumbers, ownDoing, runs, still } from './same.js';
-import { clip, quietly, sleep } from './util.js';
+import { hintsOnly, identical, names, onlyNumbers } from './same.js';
+import { clip, quietly, said } from './util.js';
 
 // Remembered per agent and tab. Every answer adds one, most of them small, and an
 // agent may work through a long form with the references of its first look.
@@ -356,7 +356,7 @@ async function pageLayout(tab, frame) {
     return '';
   };
   // An element and its row: { text, words, others() } each. Null when it is not drawn.
-  const about = (index) => ({ text: textOf(index, 200), words: wordsOf(index), others: beside(index) });
+  const about = (index) => ({ text: textOf(index, 200), whole: () => textOf(index, 5000), words: wordsOf(index), others: beside(index) });
   const around = (backendNodeId) => {
     const at = order.get(backendNodeId);
     if (at === undefined || !cursor.has(at)) return null;
@@ -420,12 +420,11 @@ function find(owner, tabId, ref) {
   return entry;
 }
 
-const WATCH_MS = 1100; // most counters run once a second
-
 // Checks that the reference still means what the agent saw, and returns the
 // element ready for use. A changed element comes back with a new reference.
-// `filling`: an earlier field of the same call was just set.
-export async function resolveRef(tab, owner, ref, { filling = false } = {}) {
+// `row`: words the agent named; then only these have to be there. `filling`: an
+// earlier field of the same call was just set.
+export async function resolveRef(tab, owner, ref, { row, filling = false } = {}) {
   const entry = find(owner, tab.tabId, ref);
   if (!entry.backendNodeId) throw new BridgeError('INVALID_REF', `${ref} has no element behind it`, { next: 'Use the element next to it.' });
   const { frames } = await listFrames(tab);
@@ -435,66 +434,54 @@ export async function resolveRef(tab, owner, ref, { filling = false } = {}) {
   const objectId = await objectOf(tab, frame, entry.backendNodeId);
   // Chrome still knows an element that the page has thrown away.
   if (!objectId || !(await callOnObject(tab, frame, objectId, inPage.isThere))) throw gone();
+  const target = { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
 
-  // The parts that are compared: the name, for a clickable its own words, and the row.
-  const nameNow = async () => {
-    if (entry.axRole === 'clickable') return { entry: {} };
-    const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId: entry.backendNodeId, fetchRelatives: false }, frame);
-    const node = nodes.find((item) => item.backendDOMNodeId === entry.backendNodeId) || nodes[0] || {};
-    return { entry: describe(node, roleOf(node), frame, 0, 'interactive'), called: { parts: [nameOf(node)], cut: false } };
-  };
-  const look = async () => {
-    const [{ entry: now, called }, layout] = await Promise.all([nameNow(), pageLayout(tab, frame)]);
-    const drawn = layout && layout.around(entry.backendNodeId);
-    return { now, called, layout, drawn, at: Date.now(), itself: drawn && drawn.own.words, inRow: drawn && drawn.row && drawn.row.words };
-  };
-  const { entry: named, called } = await nameNow();
-  const sameName = !called || (named.axRole === entry.axRole
-    && (SPOKEN.has(entry.axRole) || named.name === entry.name || Boolean(entry.running && onlyNumbers({ parts: [entry.name] }, called))));
-  let sameWords = !entry.rowUnknown;
-  if (entry.itself || entry.inRow) {
+  const clickable = entry.axRole === 'clickable';
+  const now = clickable ? {} : await described(tab, frame, entry.backendNodeId);
+  const sameRole = clickable || now.axRole === entry.axRole;
+  const sameName = sameRole && (clickable || SPOKEN.has(entry.axRole) || now.name === entry.name);
+  if (!row && sameName && !entry.rowUnknown) {
+    if (!entry.itself && !entry.inRow) return target;
     const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround);
     const squeezed = (text) => text.replace(/\s+/g, '').toLowerCase();
     const asBefore = ({ parts, cut }, text) => (cut ? text.startsWith(squeezed(parts.join(''))) : text === squeezed(parts.join('')));
-    sameWords = (!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || asBefore(entry.inRow, seen.row));
+    if ((!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || asBefore(entry.inRow, seen.row))) return target;
   }
-  const target = { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
-  if (sameName && sameWords) return target;
 
   // The quick look differs. Hidden words, slots and lists make it differ on a page that
   // did not change, so now compare what Chrome draws with what it drew before.
-  const first = await look();
+  const layout = await pageLayout(tab, frame);
   // Not being able to check is no permission.
-  if (!first.layout) throw new BridgeError('PAGE_NOT_RESPONDING', `the page is too busy to make sure that ${ref} is still what you saw; nothing was sent to it`, { next: 'Wait a little and repeat the call.' });
-  if (!first.drawn) throw new BridgeError('TARGET_HIDDEN', `${ref} (${entry.role} ${JSON.stringify(entry.name)}) is not visible now, and what stood around it has changed`, { next: 'It may sit in a closed menu or panel. Open that first, then read the tab again.' });
-  const agrees = (before, now, side) => {
-    if (!before) return true;
-    if (!now) return false;
-    const others = first.drawn[side].others();
-    return identical(before, now) || still(before, now, others) || (filling && ownDoing(before, now, others));
-  };
-  if (sameName && !entry.rowUnknown && agrees(entry.itself, first.itself, 'own') && agrees(entry.inRow, first.inRow, 'row')) return target;
+  if (!layout) throw new BridgeError('PAGE_NOT_RESPONDING', `the page is too busy to make sure that ${ref} is still what you saw; nothing was sent to it`, { next: 'Wait a little and repeat the call.' });
+  const drawn = layout.around(entry.backendNodeId);
+  if (!drawn) throw new BridgeError('TARGET_HIDDEN', `${ref} (${entry.role} ${JSON.stringify(entry.name)}) is not visible now, and what stood around it has changed`, { next: 'It may sit in a closed menu or panel. Open that first, then read the tab again.' });
+  const agrees = (before, side) => !before || Boolean(side && (identical(before, side.words) || (filling && hintsOnly(before, side.words, side.others()))));
+  if (!row && sameName && !entry.rowUnknown && agrees(entry.itself, drawn.own) && agrees(entry.inRow, drawn.row)) return target;
 
-  // Tell the agent what it is now. Where only numbers changed, watch them for a moment:
-  // if they run by themselves, the new reference allows for it.
-  let last = first;
-  const running = {};
-  const numbersOnly = (before, now) => !before || (now && (identical(before, now) || onlyNumbers(before, now)));
-  if ((!called || named.axRole === entry.axRole) && numbersOnly(called && { parts: [entry.name] }, first.called) && numbersOnly(entry.itself, first.itself) && numbersOnly(entry.inRow, first.inRow)) {
-    await sleep(WATCH_MS);
-    last = await look();
-    for (const side of ['called', 'itself', 'inRow']) if (first[side] && last[side]) running[side] = runs(first[side], last[side], last.at - first.at, last.at);
+  let missing = '';
+  if (row && sameRole) {
+    const place = drawn.row || drawn.own;
+    const named = names(row, `${now.name || ''} ${place.whole()}`);
+    const alike = named ? place.others().filter((other) => names(row, other.join(' '))).length : 0;
+    if (named && !alike) return { ...target, name: clickable ? clip(drawn.own.text, 80) : now.name };
+    missing = named ? ` ${said(row)} stands in ${alike + 1} rows here, so it does not tell them apart.` : ` ${said(row)} is not there now.`;
   }
-  const { drawn, now } = last;
+
   const present = {
-    ...entry, ...now, near: undefined, rowUnknown: !drawn, frame, backendNodeId: entry.backendNodeId,
-    ...(entry.itself && drawn ? { name: clip(drawn.own.text, 80), itself: { ...last.itself, running: running.itself } } : {}),
-    running: running.called, row: drawn && drawn.row ? drawn.row.text : undefined, inRow: last.inRow ? { ...last.inRow, running: running.inRow } : undefined,
+    ...entry, ...now, frame, backendNodeId: entry.backendNodeId, rowUnknown: undefined, asked: true,
+    ...(clickable ? { name: clip(drawn.own.text, 80), itself: drawn.own.words } : {}),
+    row: drawn.row ? drawn.row.text : undefined, near: drawn.row ? clip(drawn.row.text, 80) : undefined, inRow: drawn.row ? drawn.row.words : undefined,
   };
-  if (present.row) present.near = clip(present.row, 80);
-  const snapshot = await keepSnapshot(`${owner.id}|${tab.tabId}`, [present]);
-  const [shown] = snapshot.entries;
-  throw new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}`, {
-    next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.`,
+  // A clock or a price goes on changing; then a new reference alone would not help.
+  const restless = entry.asked || Boolean(entry.inRow && present.inRow && onlyNumbers(entry.inRow, present.inRow)) || (entry.name !== present.name && onlyNumbers({ parts: [entry.name] }, { parts: [present.name || ''] }));
+  const { entries: [shown] } = await keepSnapshot(`${owner.id}|${tab.tabId}`, [present]);
+  throw new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}.${missing}`, {
+    next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.${restless ? ' If its text never stands still, pass "row" as well: the words that tell it from the others, such as the name in its row. Then only they have to be there.' : ''}`,
   });
+}
+
+export async function described(tab, frame, backendNodeId) {
+  const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false }, frame);
+  const node = nodes.find((item) => item.backendDOMNodeId === backendNodeId) || nodes[0] || {};
+  return describe(node, roleOf(node), frame, 0, 'interactive');
 }

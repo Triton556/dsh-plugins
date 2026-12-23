@@ -115,6 +115,9 @@ export async function assertReachable(tab) {
 export async function navigate(tab, { url, action }, job, sending) {
   if (url) {
     sending();
+    // The same address with a "#" would only be a jump inside the old page.
+    const { frameTree: { frame: page } } = await send(tab, 'Page.getFrameTree');
+    if (url.includes('#') && url === page.url + (page.urlFragment || '')) await send(tab, 'Page.navigate', { url: 'about:blank' });
     const result = await send(tab, 'Page.navigate', { url }, { timeoutMs: 30000 });
     if (result.errorText) {
       throw new BridgeError('NAVIGATION_FAILED', `Chrome could not open ${url.slice(0, 200)}: ${result.errorText}`, {
@@ -157,7 +160,7 @@ async function assertSafeReload(tab) {
 
 export function wouldResend(url, perhaps = false) {
   return new BridgeError('RELOAD_WOULD_RESEND', perhaps ? 'this page may have come from a sent form, and then reloading sends the form again' : 'this page came from a sent form, and reloading would send the form again', {
-    next: `To see the current state open the address itself: browser_navigate with url ${url ? JSON.stringify(url.slice(0, 300)) : 'of the page'}.`,
+    next: `To see the current state open the address itself: browser_navigate with url ${JSON.stringify(url)}.`,
   });
 }
 

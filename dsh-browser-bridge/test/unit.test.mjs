@@ -18,7 +18,7 @@ import { bridgeAddress } from '../plugin/pipe.mjs';
 import { createStatusReader } from '../plugin/status.mjs';
 import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from '../plugin/tools.mjs';
 import { findNode, launcherText, layout } from '../setup.mjs';
-import { identical, ownDoing, runs, still } from '../extension/src/same.js';
+import { hintsOnly, identical, names } from '../extension/src/same.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -413,37 +413,27 @@ test('line in DSH: one entry per agent, plain words for every state', async () =
   assert.match(await shown({ state: 'outdated', tabs: [] }, 'en'), /^Browser: needs a restart/);
 });
 
-test('same row: every change is asked about, except what runs by itself', () => {
+test('same row: nothing is guessed', () => {
   const text = (parts, cut = false) => ({ parts, cut });
   assert.ok(identical(text(['Anna', 'Delete']), text(['anna', 'Delete'])));
-  assert.ok(!identical(text(['Anna', 'Delete']), text(['Anna', 'Delete', 'new'])));
+  for (const now of [['Anna', 'Delete', 'new'], ['Boris', 'Delete'], ['Anna']]) assert.ok(!identical(text(['Anna', 'Delete']), text(now)));
   assert.ok(identical(text(['Anna', 'long'], true), text(['Anna', 'long', 'text'], true)), 'only the known beginning counts');
   assert.ok(!identical(text(['Anna', 'long'], true), text(['Boris', 'long'], true)));
-
-  // One second later 9998 became 9997, so it runs down by one a second.
-  const lamp = text(['Lamp, ends in', '9997', 's', 'Bid']);
-  lamp.running = runs(text(['Lamp, ends in', '9998', 's', 'Bid']), lamp, 1000, 0);
-  const at = (number, name = 'Lamp, ends in') => text([name, String(number), 's', 'Bid']);
-  const twin = [['Lamp, ends in', '500', 's', 'Bid']];
-  assert.ok(still(lamp, at(9987), twin, 10000));
-  assert.ok(!still(lamp, at(490), twin, 10000), 'the other lamp');
-  assert.ok(still(lamp, at(12000), [['Chair, ends in', '7', 's', 'Bid']], 10000), 'prolonged, and nothing else is like it');
-  assert.ok(!still(lamp, at(9987, 'Chair, ends in'), [], 10000));
-  const clock = text(['Sale 1:59:58']);
-  clock.running = runs(text(['Sale 1:59:59']), clock, 1000, 0);
-  assert.ok(still(clock, text(['Sale 1:58:58']), [['Sale 0:10:00']], 60000));
-  assert.ok(!still(clock, text(['Sale 0:09:00']), [['Sale 1:58:58']], 60000));
-
-  // Nothing moved while it was watched: the number is part of the name.
-  assert.equal(runs(text(['Order 1002', 'Approve']), text(['Order 1002', 'Approve']), 1000, 0), null);
-  assert.ok(!still(text(['Order 1002', 'Approve']), text(['Order 1003', 'Approve']), []));
 });
 
-test('same row: what a form adds up while it is filled', () => {
+test('same row: hints come and go while a form is filled, nothing else', () => {
   const text = (...parts) => ({ parts, cut: false });
-  const nut = ['Nut', 'Total', '3'];
-  assert.ok(ownDoing(text('Bolt', 'Total', '0'), text('Bolt', 'Total', '15'), [nut]));
-  assert.ok(ownDoing(text('Bolt', 'Required', 'Total', '0'), text('Bolt', 'Total', '15'), [nut]), 'a hint went');
-  assert.ok(!ownDoing(text('Bolt', 'Total', '0'), text('Nut', 'Total', '3'), [['Bolt', 'Total', '15']]), 'sorted anew');
-  assert.ok(!ownDoing(text('INV-1001', 'Acme'), text('INV-1002', 'Acme'), [['INV-1001', 'Acme']]), 'sorted anew, same customer');
+  assert.ok(hintsOnly(text('Name', 'Required', 'Phone'), text('Name', 'Phone'), []));
+  assert.ok(hintsOnly(text('Name', 'Phone'), text('Name', 'Looks good', 'Phone'), [['Address']]));
+  assert.ok(!hintsOnly(text('Order 1001', 'Status'), text('Order 1002', 'Status'), []), 'the next order');
+  assert.ok(!hintsOnly(text('Order', '1001'), text('Order', '1002'), []));
+  assert.ok(!hintsOnly(text('Bolt', 'M5'), text('Bolt', 'M5', 'new'), [['Bolt', 'M5']]), 'the old row stands beside it');
+});
+
+test('same row: words the agent names are whole words', () => {
+  assert.ok(names('Lamp', 'Lamp, ends in 9998 s Bid'));
+  assert.ok(names('lot 1', 'Bid on LOT 1, 38 s left'));
+  assert.ok(!names('lot 1', 'Bid on lot 12, 38 s left'));
+  assert.ok(names('Анна', 'Письмо: Анна, 10:05'));
+  assert.ok(!names('…', 'anything'), 'signs alone name nothing');
 });

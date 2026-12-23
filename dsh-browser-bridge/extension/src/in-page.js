@@ -126,42 +126,61 @@ export function reaches(hit) {
   return 'no';
 }
 
-// Where the element's own words stand, as a share of its box: an entry of a tree or a
-// menu holds the entries below it, and a person clicks on its name. With a `hit`:
-// does a click there land on those words?
-export function ownWords(hit) {
+// Where the element's own name stands, as a share of its box: an entry of a tree or a
+// menu holds the entries below it and buttons of its own, and a person clicks on its
+// name. With a `hit`: does a click there land on the name and on nothing else?
+// `bring`: scroll the name away from the edges, where pages like to pin their headers.
+export function ownName(name, hit, bring) {
   const target = this instanceof Element ? this : this.parentElement;
+  // The link or label that holds the name is the way to use an entry; in a card it is
+  // something of its own.
   const entry = target.matches('[role="treeitem"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], [role="option"]');
+  const holds = 'a[href], label, [role="link"]';
+  const other = (node) => (node.matches(holds) ? !entry : node.matches('ul, ol, button, input, select, textarea, summary, [onclick], [aria-hidden="true"], [role="group"], [role="menu"], [role="tree"], [role="listbox"], [role="treeitem"], [role="menuitem"], [role="option"], [role="button"], [role="checkbox"], [role="radio"], [role="switch"]'));
+  const plain = (text) => text.replace(/\s+/g, ' ').trim().toLowerCase();
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
-    if (node.nodeType === 3) return node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-    if (node.matches('ul, ol, [role="group"], [role="menu"], [role="tree"], [role="listbox"], [role="treeitem"], [role="menuitem"], [role="option"]')) return NodeFilter.FILTER_REJECT;
-    return !entry && node.matches('a[href], button, input, select, textarea, label, [onclick], [role="button"], [role="link"]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    if (node.nodeType === 3) return plain(node.data) && plain(name).includes(plain(node.data)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    return other(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
   });
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
     const range = document.createRange();
     range.selectNodeContents(text);
     const [words] = range.getClientRects();
     if (!words || words.width < 2 || words.height < 2) continue;
-    if (hit) return text.parentElement.contains(hit) || hit === text;
+    if (hit) {
+      if (!text.parentElement.contains(hit)) return false;
+      for (let node = hit; node && node !== target; node = node.parentNode) if (node instanceof Element && other(node)) return false;
+      return true;
+    }
+    if (bring) window.scrollBy({ top: words.y + words.height / 2 - innerHeight / 2, behavior: 'instant' });
+    const [now] = range.getClientRects();
     const box = target.getBoundingClientRect();
-    return [(words.x + words.width / 2 - box.x) / box.width, (words.y + words.height / 2 - box.y) / box.height];
+    return [(now.x + now.width / 2 - box.x) / box.width, (now.y + now.height / 2 - box.y) / box.height];
   }
   return hit ? false : null;
 }
 
-// The page drew the element anew under the mouse. Is `hit`, or something around it,
-// the same thing again, in the same surroundings?
-export function redrawnAs(hit, rowLetters) {
-  const old = this instanceof Element ? this : this.parentElement;
-  const same = (node) => node.tagName === old.tagName && node.textContent.trim() === old.textContent.trim()
-    && ['role', 'type', 'name', 'href', 'aria-label', 'title', 'value'].every((name) => node.getAttribute(name) === old.getAttribute(name));
-  for (let node = hit instanceof Element ? hit : hit.parentElement; node; node = node.parentElement) {
-    if (!same(node)) continue;
-    if (!rowLetters) return true;
-    const row = node.parentElement && node.parentElement.closest('li, tr, article, [role="row"], [role="listitem"], [role="option"], [role="article"]');
-    return Boolean(row) && row.innerText.replace(/\s+/g, '').toLowerCase().startsWith(rowLetters);
+// What stands around an element, to recognise its place when the page draws it anew.
+export function surroundings() {
+  const own = (this.textContent || '').replace(/\s+/g, '');
+  for (let node = this.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+    const text = node.textContent.replace(/\s+/g, '');
+    if (text.length > own.length) return text.slice(0, 1000);
   }
-  return false;
+  return own;
+}
+
+// The element of the same kind at `hit`, if what stands around it is unchanged.
+export function sameAgain(hit, around) {
+  for (let node = hit instanceof Element ? hit : hit.parentElement; node; node = node.parentElement) {
+    if (node.tagName !== this.tagName) continue;
+    const own = node.textContent.replace(/\s+/g, '');
+    let outer = node.parentElement;
+    while (outer && outer !== document.documentElement && outer.textContent.replace(/\s+/g, '').length <= own.length) outer = outer.parentElement;
+    const now = outer && outer !== document.documentElement ? outer.textContent.replace(/\s+/g, '').slice(0, 1000) : own;
+    return now === around ? node : null;
+  }
+  return null;
 }
 
 // The words of an element and of the row it stands in, without spaces.

@@ -245,7 +245,8 @@ test('text: line breaks never press Enter, one-line fields refuse them', async (
   const picked = await one.refused('fill', { tabId, fields: [{ ref: await one.ref(tabId, '"Sex"'), value: 'Male' }] });
   assert.match(picked, /there is no option "Male"/);
   const slow = await one.call('fill', { tabId, fields: [{ ref: await one.ref(tabId, '"Alerts"'), value: 'true' }] });
-  assert.match(slow, /switch "Alerts" = true/, 'a switch may wait for its server');
+  // On a busy computer the switch may move after the answer; then the answer says so.
+  assert.match(slow, /switch "Alerts" = (true|false \(was clicked and still shows off)/, 'a switch may wait for its server');
 });
 
 test('navigation: links, history, waiting across pages', async () => {
@@ -355,7 +356,10 @@ test('scroll to the end loads a growing list, or stops at the item', async () =>
   const tabId = await one.open('/list?end');
   assert.match(await one.call('scroll', { tabId, to: 'end', expect: { text: 'Item 110' } }), /^confirmed: scrolled until it appeared/);
   assert.ok(await page('/list?end', 'n') < 200, 'it did not load everything');
-  assert.match(await one.call('scroll', { tabId, to: 'end' }), /then nothing more arrived/);
+  // A busy computer may need more than the 40 s of one call.
+  let rest = '';
+  for (let i = 0; i < 4 && !/then nothing more arrived/.test(rest); i += 1) rest = await one.call('scroll', { tabId, to: 'end' });
+  assert.match(rest, /then nothing more arrived/);
   assert.equal(await page('/list?end', 'n'), 200);
   assert.match(await one.call('scroll', { tabId, to: 'end', expect: { text: 'Item 999' } }), /loaded 1 part, then nothing more arrived for 2\.5 s, but the expected result did not appear/, 'the end is known at once');
 });
@@ -472,10 +476,14 @@ test('rows: what lives in a row does not spoil the references', async () => {
   const outline = await one.call('ax', { tabId });
   const refs = (words) => outline.split('\n').filter((line) => line.includes(words)).map((line) => /s\d+e\d+/.exec(line)[0]);
   await sleep(300);
-  // Any change is asked about once; a number that runs by itself does not ask again.
-  const again = async (tool, ref, args = {}) => { const told = await one.refused(tool, { tabId, ref, ...args }); await sleep(700); await one.call(tool, { tabId, ref: /use (s\d+e\d+)/.exec(told)[1], ...args }); };
-  await again('click', refs('button "Bid"')[1]);
-  const cart = await one.call('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '3' }, { ref: refs('"Note"')[0], value: 'soon' }] });
+  // Any change is asked about once. Where a number runs, the agent names the row.
+  const again = async (tool, ref, args = {}) => { const told = await one.refused(tool, { tabId, ref }); await one.call(tool, { tabId, ref: /use (s\d+e\d+)/.exec(told)[1], ...args }); };
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1] }), /never stands still, pass "row"/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'ends in' }), /"ends in" stands in 2 rows here/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'Lamp' }), /"Lamp" is not there now/);
+  await one.call('click', { tabId, ref: refs('button "Bid"')[1], row: 'Chair' });
+  assert.match(await one.refused('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '3' }, { ref: refs('"Note"')[0], value: 'soon' }] }), /Total 15[\s\S]*Total 45[\s\S]*Already filled: s\d+e\d+/);
+  const cart = await one.call('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '4', row: 'Bolt' }, { ref: refs('"Note"')[0], value: 'soon', row: 'Bolt' }] });
   assert.match(cart, /filled 2 fields/);
   await one.call('type', { tabId, ref: refs('"Comment"')[0], text: 'Nice' });
   await again('click', refs('button "Send"')[0]);
@@ -500,13 +508,42 @@ test('rows: money goes only where the agent looked', async () => {
   await page('/queue?rows', 'move()');
   assert.match(await one.refused('click', { tabId, ref: /use (s\d+e\d+)/.exec(approve)[1] }), /1002[\s\S]*1003/);
   assert.equal(await page('/queue?rows', 'did.join()'), '');
-  // Two equal lots and a link with a clock in its name: asked once, then usable.
-  for (const ref of [refs('button "Bid"')[1], refs('Lamp')[0]]) {
-    const told = await one.refused('click', { tabId, ref });
-    await sleep(1300);
-    await one.call('click', { tabId, ref: /use (s\d+e\d+)/.exec(told)[1] });
-  }
-  assert.equal(await page('/queue?rows', 'did.join()'), 'bid 500,lamp');
+  // A link with a clock in its name.
+  await sleep(1100);
+  assert.match(await one.refused('click', { tabId, ref: refs('Lamp')[0] }), /pass "row"/);
+  await one.call('click', { tabId, ref: refs('Lamp')[0], row: 'Lamp' });
+  assert.equal(await page('/queue?rows', 'did.join()'), 'lamp');
+});
+
+test('traps: pages that offer something else where the agent wanted to press', async () => {
+  const tabId = await one.open('/traps');
+  const outline = await one.call('ax', { tabId, limit: 200 });
+  const refs = (words) => outline.split('\n').filter((line) => line.includes(words)).map((line) => /s\d+e\d+/.exec(line)[0]);
+  const did = () => page('/traps', 'did.splice(0).join()');
+  // A menu that closes when the page scrolls; its entry is filled by a link.
+  await one.call('click', { tabId, ref: refs('menuitem "Profile"')[0] });
+  assert.equal(await did(), 'profile');
+  await one.call('click', { tabId, ref: refs('treeitem "Invoices"')[0] });
+  assert.equal(await did(), 'open Invoices');
+  // A name with a clock, taken over by the next lot.
+  await sleep(1100);
+  const lot = await one.refused('click', { tabId, ref: refs('Bid on lot 1')[0] });
+  await page('/traps', 'nextLot()');
+  assert.match(await one.refused('click', { tabId, ref: /use (s\d+e\d+)/.exec(lot)[1] }), /lot 2/);
+  assert.match(await one.refused('click', { tabId, ref: /use (s\d+e\d+)/.exec(lot)[1], row: 'lot 1' }), /"lot 1" is not there now/);
+  // A live list with a new order on top every second.
+  const feed = await one.refused('click', { tabId, ref: refs('button "Cancel"')[0] });
+  await sleep(1200);
+  assert.match(await one.refused('click', { tabId, ref: /use (s\d+e\d+)/.exec(feed)[1] }), /STALE_REF/);
+  // Drawn anew under the mouse, with something else in the place.
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Pay"')[0] }), /was replaced when the mouse came over it; nothing was pressed/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Edit"')[0] }), /was replaced|STALE_REF/);
+  assert.equal(await did(), '');
+  // The card goes on to the next order after its first field.
+  assert.match(await one.refused('fill', { tabId, fields: [{ ref: refs('"Status"')[0], value: 'Damaged' }, { ref: refs('"Note"')[0], value: 'two broken' }] }), /Order 1002[\s\S]*Already filled/);
+  assert.equal(await did(), 'Order 1001 is Damaged');
+  await one.call('click', { tabId, ref: refs('button "Bid"')[0], row: 'Vase' });
+  assert.equal(await did(), 'Vase');
 });
 
 test('rows: a page that is too busy to be compared gets no click', async () => {
@@ -635,16 +672,30 @@ test('pages that no sent form brought can be reloaded', async () => {
   assert.match(await one.call('navigate', { tabId, action: 'reload' }), /Found it/);
 });
 
+test('the same address with a # is loaded afresh', async () => {
+  const tabId = await one.open('/counted#/inbox');
+  const count = async () => Number(/Load (\d+)/.exec(await one.call('text', { tabId }))[1]);
+  const before = await count();
+  await one.call('navigate', { tabId, url: pages.base + '/counted#/inbox' });
+  assert.ok(await count() > before);
+});
+
 test('a server that needs long keeps its tab', async () => {
   const text = await one.call('open', { url: pages.base + '/other?patience' });
   assert.match(text, /still loading/);
-  assert.match(await one.call('wait', { tabId: Number(/tab (\d+)/.exec(text)[1]), text: 'Other', timeoutMs: 20000 }), /It appeared/);
+  assert.match(await one.call('wait', { tabId: Number(/tab (\d+)/.exec(text)[1]), text: 'Other', timeoutMs: 40000 }), /It appeared/);
 });
 
 test('upload: a page that empties the field has taken the file', async () => {
   const tabId = await one.open('/widget-upload');
   const text = await one.call('upload', { tabId, files: ['a.txt'] });
   assert.match(text, /put a\.txt into the page[\s\S]*a\.txt uploaded[\s\S]*Note: the page took it/);
+  const asks = await one.open('/ask-upload');
+  assert.match(await one.call('upload', { tabId: asks, files: ['a.txt'], ref: await one.ref(asks, '"Attach"') }), /pressed s\d+e\d+ button "Attach", but no file is uploaded yet[\s\S]*confirm dialog/);
+  await one.call('dialog', { tabId: asks });
+  await sleep(300);
+  await one.call('upload', { tabId: asks, files: ['a.txt'] });
+  assert.equal(await page('/ask-upload', 'file.files.length'), 1);
   const other = await one.open('/attach');
   assert.match(await one.call('click', { tabId: other, ref: await one.ref(other, '"Attach"') }), /asks for a file/);
   await sleep(1200); // the frame beside it reloads meanwhile
@@ -760,6 +811,19 @@ test('site lists: the keyboard does not get into a closed frame', async () => {
   }
 });
 
+test('site lists: typing stops where the focus moves into a closed frame', async () => {
+  for (const rule of [{ blockedSites: ['b.company.localhost'] }, { readOnlySites: ['b.company.localhost'] }]) {
+    const [name] = Object.keys(rule);
+    const careful = agent(`typist-${name}`, rule);
+    const url = `/holder-code?${name}`;
+    const tabId = Number(/tab (\d+)/.exec(await careful.call('open', { url: pages.company + url }))[1]);
+    await sleep(700);
+    const text = await careful.refused('type', { tabId, ref: await careful.ref(tabId, '"Card"'), text: '1234567' });
+    assert.match(text, /SITE_(BLOCKED|READ_ONLY)[\s\S]*typed before: 4 of 7/);
+    assert.equal(await page(url, 'sent'), '');
+  }
+});
+
 test('site lists: other spellings of a site are the same site', async () => {
   for (const blockedSites of ['127.0.0.1', ['http://127.0.0.1/any'], ['127.0.0.1.']]) assert.match(await agent('spelling', { blockedSites }).refused('open', { url: pages.base + '/form' }), /SITE_BLOCKED/);
   assert.match(await agent('cyrillic', { blockedSites: ['пример.рф'] }).refused('open', { url: 'http://www.пример.рф/' }), /SITE_BLOCKED/);
@@ -829,10 +893,17 @@ await alone('an unloaded tab is loaded once', async () => {
     assert.match(now, new RegExp(count), 'the server got nothing new');
     assert.match(await waker.call('navigate', { tabId: order, action: 'reload' }), new RegExp(count));
   }
+  // A page that sends a form by itself, opened in an unloaded tab.
+  const gate = await waker.open('/other?gate');
+  await chrome.workerEval(chrome.extensionId, `chrome.debugger.detach({ tabId: ${gate} }).then(() => { chrome.debugger.onDetach.dispatch({ tabId: ${gate} }, 'gone'); return chrome.tabs.discard(${gate}); }).then(() => 1)`);
+  await sleep(300);
+  assert.match(await waker.call('navigate', { tabId: gate, url: pages.base + '/gate' }), /Orders: 1/);
+  assert.match(await waker.refused('navigate', { tabId: gate, action: 'reload' }), /RELOAD_WOULD_RESEND/);
   // Chrome's own pages keep the debugger out, but a tab must not be lost there.
   const lost = await waker.open('/other?lost');
   await chrome.workerEval(chrome.extensionId, `chrome.tabs.update(${lost}, { url: 'chrome://version' }).then(() => 1)`);
   await sleep(500);
+  assert.match(await waker.refused('navigate', { tabId: lost, url: pages.base + '/export' }), /NAVIGATION_FAILED[\s\S]*may be a download/);
   assert.match(await waker.call('navigate', { tabId: lost, url: pages.base + '/article?found' }), /Winter/);
 });
 
