@@ -17,21 +17,24 @@ to update the DSH plugins". DSH asks the user once. In a session with full acces
 both out.
 
 It gets the newest version from GitHub, refreshes what Chrome needs, reloads the browser
-extension and checks everything. It ends with `Ready.` or with a numbered list `Left to do`.
+extension and checks everything. "The new version is in place" means the update is done; what
+follows is only what is left.
 
 1. Run the command.
-2. Do the steps marked "(the agent)" yourself, such as `plugin_manager` calls.
-3. Run `check` in place of `update`.
-4. Tell the user what is new, in a few plain sentences from the list of changes, and which
-   steps are left for them. Usually that is one: restart DeepSeek Harness. You run inside it,
-   so the user does that when it suits them.
+2. Do what stands under "Left for you, the agent", such as `plugin_manager` calls. If there is
+   nothing, no further look into the files is needed.
+3. Tell the user in a few plain sentences what is new, taken from the list of changes, and pass
+   on what stands under "Left for the user". Usually that is one thing: restart DeepSeek Harness.
+   You run inside it, so the user does that when it suits them.
+
+To look again later, use `check` in place of `update`.
 
 | The answer says | What it means |
 | --- | --- |
-| files were changed on this computer | Nothing was overwritten. Show the user the list and ask what to do with it |
+| files were changed on this computer | Nothing was overwritten. Show the user the list and ask |
 | this shell runs in the DSH sandbox | Nothing was changed. Run it again with the permission above |
-| GitHub could not be reached | The installed version still works; try later |
-| commits that GitHub does not have | Someone worked in the clone; ask the user |
+| the newest version could not be fetched | The installed version still works. The line below names the reason, such as no network |
+| this clone has its own commits | Someone worked in the clone; ask the user |
 
 Something got worse after an update: `rollback` in place of `update` returns the version
 before it. `--dry-run` shows what an update would bring without changing anything.

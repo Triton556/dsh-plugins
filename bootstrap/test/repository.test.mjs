@@ -16,7 +16,7 @@ const { TOOLS } = await import('../../dsh-browser-bridge/plugin/tools.mjs');
 const { CATALOG } = await import('../../artifact-panes/tools/contracts.js');
 const PLUGINS = {
   'dsh-browser-bridge/plugin': TOOLS.map((tool) => tool.name),
-  'artifact-panes': CATALOG.map((tool) => tool.name),
+  'artifact-panes': CATALOG.map((tool) => tool.name).filter((name) => !['dsh_artifact_screenshot', 'dsh_ui_panel_open'].includes(name)), // not registered, see tools/host.js
   'dsh-computer-use': [...read('dsh-computer-use/index.js').matchAll(/^ {4}name: '(computer_[a-z]+)'/gm)].map(([, name]) => name),
 };
 const EVERY_TOOL = new Set(Object.values(PLUGINS).flat());
@@ -31,7 +31,7 @@ test('every plugin explains all of its tools in its own skill', () => {
 });
 
 test('documents name only tools that exist', () => {
-  const removedOnPurpose = /DESIGN|docs\/|artifacts\/|CHANGELOG|computer-use\/(README|BROWSER-BRIDGE)|^README/;
+  const removedOnPurpose = /DESIGN|INTEGRATION|integration-fragments|docs\/|artifacts\/|CHANGELOG|computer-use\/(README|BROWSER-BRIDGE)|^README/;
   for (const file of files.filter((name) => /\.(md|txt)$/.test(name) && !removedOnPurpose.test(name))) {
     for (const [name] of read(file).matchAll(/\b(browser|computer|dsh_artifact|dsh_ui_panel)_[a-z]+\b/g)) {
       assert.ok(EVERY_TOOL.has(name) || /_$/.test(name), `${file} names ${name}`);

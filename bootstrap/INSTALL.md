@@ -23,12 +23,13 @@ Run it outside the sandbox of the shell: add `sandbox_permissions: "danger-full-
 justification such as "The user asked to install the DSH plugins". DSH asks the user once.
 
 It writes the files for Chrome, registers the native host for this user, installs the skill
-`dsh-plugins-update`, and prints `Left to do`.
+`dsh-plugins-update`, and prints what is left for you and for the user.
 
 ## 3. Add the plugins
 
-`Left to do` contains one `plugin_manager` call for every missing plugin. Make those marked
-"(the agent)". Existing settings, skills and `AGENTS.md` of this computer stay untouched.
+"Left for you, the agent" has one `plugin_manager` call for every missing plugin. Make them.
+Ask first whether the user wants the Claude-style skin; what they do not want goes into
+`--without=<plugin>` and is not offered again. Existing settings, skills and `AGENTS.md` of this computer stay untouched.
 
 If a company registry serves npm packages, use its address for the npm line.
 
@@ -51,7 +52,7 @@ repository" is all they need to say later.
 | What you see | What to do |
 | --- | --- |
 | `BROWSER_NOT_RUNNING` | Chrome is closed, or the extension is off or not loaded |
-| `Chrome uses the host of another copy` | The user decides which clone to use, then run `install` in that one |
+| `Chrome already uses the bridge of another copy` | The user decides which clone to keep. To switch to this one: `install --take-over` |
 | `PROTOCOL_MISMATCH` | An old part is still running: Reload in `chrome://extensions`, then restart DSH |
 | macOS asks whether Chrome may start "node" or "sh" | It starts the host of this bridge; the user allows it |
 | A plugin does not load, `Unexpected token` | A `package.json` was saved with a byte order mark; restore it with git |

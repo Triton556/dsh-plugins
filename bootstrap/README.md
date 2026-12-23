@@ -36,6 +36,8 @@ By hand it is one command: `node bootstrap/dsh-plugins.mjs update`.
 | Computer use complements | yes | no: the built-in computer use of DSH does the work |
 | Claude-style skin | yes | yes |
 
+Say what you do not want, such as the skin, and the agent leaves it out for good.
+
 Accounts, keys, models, your own `AGENTS.md`, skills and chats stay as they are.
 
 `personal-layer.ps1` and `personal-skills/` carry the owner's own instructions and settings to

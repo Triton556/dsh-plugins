@@ -6,7 +6,7 @@
   What it does:
     - writes $DSH_HOME/AGENTS.md from bootstrap/AGENTS.template.md with the two
       machine paths filled in (__MEMORY_ROOT__ and __DSH_HOME__);
-    - with -WithSkills copies the custom skills into $DSH_HOME/.dsh/skills;
+    - with -WithSkills copies the custom skills into $DSH_HOME/skills;
     - adds the UI, skin and locale sections to the profile's cordis.patch.yml,
       only ids that are absent, with a backup.
 
@@ -47,22 +47,33 @@ function Warn([string]$message) {
   [void]$problems.Add($message)
 }
 
+# Windows PowerShell reads and writes text in the system code page unless told
+# otherwise, which ruins every letter outside English.
+function Read-Text([string]$file) { return [System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8) }
+function Write-Text([string]$file, [string]$text) { [System.IO.File]::WriteAllText($file, $text, (New-Object System.Text.UTF8Encoding($false))) }
+
 function Normalize([string]$path) {
   return ($path -replace '\\', '/').TrimEnd('/')
 }
 
 function Copy-Merge([string]$source, [string]$destination, [string]$label) {
   if (-not (Test-Path $source)) { Warn ($label + ': source missing: ' + $source); return }
-  $files = Get-ChildItem $source -Recurse -File
-  if ($DryRun) { Note ('[dry] merge ' + $files.Count + ' files into ' + $destination); return }
-  New-Item -ItemType Directory -Force -Path $destination | Out-Null
+  $files = @(Get-ChildItem $source -Recurse -File)
+  $written = 0
   foreach ($file in $files) {
     $target = Join-Path $destination $file.FullName.Substring($source.Length).TrimStart('\', '/')
+    $text = (Read-Text $file.FullName).Replace('__MEMORY_ROOT__', (Normalize $MemoryRoot))
+    if (Test-Path $target) {
+      if ((Read-Text $target) -eq $text) { continue }
+      if (-not $Force) { Warn ($target + ' differs from the shipped text and was kept; -Force replaces it after a backup'); continue }
+      if (-not $DryRun) { Copy-Item $target ($target + '.' + $stamp + '.bak') }
+    }
+    $written++
+    if ($DryRun) { Note ('[dry] ' + $target); continue }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
-    $text = [System.IO.File]::ReadAllText($file.FullName).Replace('__MEMORY_ROOT__', (Normalize $MemoryRoot))
-    [System.IO.File]::WriteAllText($target, $text, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Text $target $text
   }
-  Note ('merged ' + $files.Count + ' files into ' + $destination)
+  Note ('written ' + $written + ' of ' + $files.Count + ' files into ' + $destination)
 }
 
 # ---- resolve and check the environment -------------------------------------
@@ -94,11 +105,11 @@ if ($DryRun) { Note 'mode       : DRY RUN, nothing is written' }
 # ---- agent instructions ----------------------------------------------------
 
 Step 'harness instructions ($DSH_HOME/AGENTS.md)'
-$template = Get-Content $instructionsTemplate -Raw
+$template = Read-Text $instructionsTemplate
 $rendered = $template.Replace('__MEMORY_ROOT__', (Normalize $MemoryRoot)).Replace('__DSH_HOME__', (Normalize $DshHome))
 $instructions = Join-Path $DshHome 'AGENTS.md'
 if (Test-Path $instructions) {
-  $existing = Get-Content $instructions -Raw
+  $existing = Read-Text $instructions
   if ($existing -eq $rendered) {
     Note 'already identical, nothing to do'
   } elseif ($DryRun) {
@@ -108,14 +119,14 @@ if (Test-Path $instructions) {
   } else {
     $backup = $instructions + '.' + $stamp + '.bak'
     Copy-Item $instructions $backup
-    Set-Content -Path $instructions -Value $rendered -NoNewline -Encoding utf8
+    Write-Text $instructions $rendered
     Note ('backup: ' + $backup)
     Note 'replaced with the bootstrap version'
   }
 } elseif ($DryRun) {
   Note ('[dry] would write ' + $rendered.Length + ' chars')
 } else {
-  Set-Content -Path $instructions -Value $rendered -NoNewline -Encoding utf8
+  Write-Text $instructions $rendered
   Note ('written: ' + $instructions)
 }
 
@@ -125,7 +136,7 @@ Step 'custom skills'
 if (-not $WithSkills) {
   Note 'skipped (pass -WithSkills to install them; they need the knowledge-base vault)'
 } else {
-  $skillsTarget = Join-Path $DshHome '.dsh/skills'
+  $skillsTarget = Join-Path $DshHome 'skills'
   $skillsSource = Join-Path $bootstrap 'personal-skills'
   if (-not (Test-Path $skillsSource)) {
     Warn 'bootstrap/personal-skills is missing'
@@ -142,7 +153,7 @@ if ($NoProfile) {
   Note 'skipped (-NoProfile)'
 } else {
   $patchPath = Join-Path $profileDir 'cordis.patch.yml'
-  $source = Get-Content (Join-Path $bootstrap 'profile/cordis.patch.yml')
+  $source = (Read-Text (Join-Path $bootstrap 'profile/cordis.patch.yml')) -split "`r?`n"
   # Split the source into top-level entries; comments are dropped here.
   $sourceBlocks = New-Object System.Collections.ArrayList
   $current = $null
@@ -159,7 +170,7 @@ if ($NoProfile) {
   $existingIds = @()
   $existingText = ''
   if (Test-Path $patchPath) {
-    $existingText = Get-Content $patchPath -Raw
+    $existingText = Read-Text $patchPath
     $existingIds = [regex]::Matches($existingText, '(?m)^- id:\s*(\S+)\s*$') | ForEach-Object { $_.Groups[1].Value }
   }
   $missing = @()
@@ -187,7 +198,7 @@ if ($NoProfile) {
     $header = '# UI, skin and locale layer copied by bootstrap/personal-layer.ps1.' + "`n" + '# Bundles are installed separately (bootstrap/profile/plugins.txt).' + "`n`n"
     if ($trimmed) { $appended = $trimmed + "`n`n" + $body + "`n" }
     else { $appended = $header + $body + "`n" }
-    [System.IO.File]::WriteAllText($patchPath, $appended, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Text $patchPath $appended
     Note ('appended: ' + ($missing -join ', '))
   }
 }

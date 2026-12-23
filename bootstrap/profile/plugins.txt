@@ -1,14 +1,10 @@
-# Plugins of this setup, one per line: <kind> <target> [system]
+# Plugins of this repository's setup, one per line: <kind> <target> [system]
 #
 # local    a folder of this repository
 # npm      a package from the configured registry
-# official a bundle that ships with DSH and only has to be switched on
 #
 # system limits a line to win32 or darwin. bootstrap/dsh-plugins.mjs reads this file.
 local artifact-panes
 local dsh-browser-bridge/plugin
 local dsh-computer-use win32
 npm dsh-claude-style@0.23.2
-official @deepseek-ai/dsh-experimental-tool-worktree
-official @deepseek-ai/dsh-experimental-forge-bundle
-official @deepseek-ai/dsh-experimental-inspector-profile
