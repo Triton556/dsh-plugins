@@ -1,7 +1,7 @@
 {
   "name": "dsh-computer-use",
   "version": "0.1.0",
-  "description": "Computer use for DeepSeek Harness: window listing, occlusion-proof screenshots, mouse/keyboard control, Chrome tabs, clipboard, OCR and frame recording.",
+  "description": "Windows complements to the built-in computer use of DeepSeek Harness: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control, and real input as a fallback.",
   "license": "MIT",
   "type": "module",
   "keywords": ["deepseek-harness", "dsh", "cordis", "computer-use", "cua", "automation"],
@@ -12,6 +12,7 @@
   },
   "files": [
     "index.js",
+    "skill.mjs",
     "tools",
     "cordis.patch.yml",
     "SKILL.md",

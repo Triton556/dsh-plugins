@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { extname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { registerSkill } from './skill.mjs';
 import { createFrameStore, guardedPointer, pointerLine, pointerReceipt, readCapture } from './tools/frame-receipt.mjs';
 
 export const inject = [];
@@ -272,21 +273,16 @@ let activeInputToken;
 
 // ------------------------------------------------------------------ system prompt
 const CUA_PROMPT = [
-  'Computer use: the built-in `cua_run_code` (DSH Settings -> Computer use) is the PRIMARY',
-  'desktop stack. The computer_* tools from dsh-computer-use only complement it.',
+  'Computer use: the built-in `cua_run_code` (DSH Settings -> Computer use) is the first choice for',
+  'desktop apps. The computer_* tools add what it lacks. Skill computer-use-complements has recipes.',
   '',
-  'Choose the tool by target:',
-  '1. Native apps -> `cua_run_code` (background accessibility tree, invoke/setValue,',
-  '   PostMessage input, per-app consent).',
-  '2. Web pages in the user\'s browser -> `browser_*` tools (dsh-browser-bridge). Never',
-  '   restart Chrome with --remote-debugging-port: it drops sessions and tabs.',
-  '3. OCR, video/frame recording, clipboard read, parked (off-screen) launch, occlusion-proof',
-  '   window screenshots, window move/park, waiting for a window -> computer_* tools',
-  '   (computer_ocr, computer_video, computer_record, computer_clipboard, computer_launch,',
-  '   computer_shot, computer_window, computer_wait, computer_windows).',
-  '4. Real mouse/keyboard (computer_click, computer_type, computer_key, computer_scroll,',
-  '   computer_drag) -> FALLBACK ONLY: when cua_run_code input had no effect (WPF/UWP/WinUI)',
-  '   or the user asked for whole-screen control.',
+  'Choose by target:',
+  '1. Native apps -> `cua_run_code` (background accessibility tree, invoke, setValue).',
+  '2. Web pages in the user\'s Chrome -> `browser_*` tools.',
+  '3. OCR, recording, clipboard, off-screen launch, pictures of covered windows, moving a window,',
+  '   waiting for a window -> computer_* tools.',
+  '4. Real mouse and keyboard (computer_click, computer_type, computer_key, computer_scroll,',
+  '   computer_drag) -> when cua_run_code input had no effect, or the user asked for the whole screen.',
   '',
   'Prefer shell/file tools whenever they can do the job. If the only way is the GUI, say so',
   'briefly and offer to do it instead of silently refusing.',
@@ -487,6 +483,10 @@ export function apply(ctx, config = {}) {
     console.warn('[dsh-computer-use] ctx.inject unavailable; nothing registered');
     return () => {};
   }
+  // The engine is PowerShell over Windows APIs. Elsewhere the built-in
+  // cua_run_code does the work, and tools that cannot run would only mislead.
+  if (process.platform !== 'win32') return () => {};
+  registerSkill(ctx, 'dsh-computer-use');
   // Tell every new session what these tools are for, and when to ask first.
   if (typeof ctx.inject === 'function') {
     try {
