@@ -9,7 +9,7 @@ import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
 import { callOnObject, listFrames, objectOf } from './frames.js';
 import * as inPage from './in-page.js';
-import { hintsOnly, identical, names, onlyNumbers } from './same.js';
+import { hintsOnly, identical, letters, onlyNumbers, rowProblem } from './same.js';
 import { clip, quietly, said } from './util.js';
 
 // Remembered per agent and tab. Every answer adds one, most of them small, and an
@@ -22,6 +22,11 @@ const DEFAULT_LIMIT = 250;
 const MAX_LIMIT = 1500;
 const OPTIONS_SHOWN = 12;
 const LAYOUT_MS = 15000;
+const ROW_TAGS = new Set(['LI', 'TR', 'ARTICLE']);
+const ROW_ROLES = new Set(['row', 'listitem', 'option', 'article']);
+const CONTROL_TAGS = new Map([['A', 'link'], ['BUTTON', 'button'], ['SUMMARY', 'button'], ['INPUT', 'field'], ['SELECT', 'field'], ['TEXTAREA', 'field']]);
+const CONTROL_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem']);
+const plainLength = ({ parts, labels }) => [...parts, ...labels].join('').length;
 
 const ACTIONABLE = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'Date', 'DateTime', 'InputTime', 'ColorWell', 'PopUpButton', 'DisclosureTriangle']);
 const LANDMARK = new Set(['heading', 'dialog', 'alertdialog', 'alert', 'status', 'Iframe', 'IframePresentational']);
@@ -71,7 +76,7 @@ export async function takeSnapshot(tab, owner, { mode = 'interactive', limit, cu
   const key = `${owner.id}|${tab.tabId}`;
   const size = Math.min(Math.max(Number(limit) || DEFAULT_LIMIT, 1), MAX_LIMIT);
   if (cursor) return nextPage(key, cursor, size);
-  const root = ref ? await resolveRef(tab, owner, ref) : null;
+  const root = ref ? await resolveRef(tab, owner, ref, { looking: true }) : null;
   const { entries, skipped } = await readTab(tab, mode, root);
   if (!root) views.set(key, known(mode === 'content' ? entries : (await readTab(tab, 'content', null)).entries));
   const snapshot = await keepSnapshot(key, query ? search(entries, query) : entries);
@@ -321,49 +326,92 @@ async function pageLayout(tab, frame) {
     }
     return clip(words.filter(Boolean).join(' '), max);
   };
-  // The same as a list, one item per piece of text: what same.js compares. One
-  // object per element, shared by everything that stands in it.
+  const attribute = (index, name) => {
+    const pairs = nodes.attributes[index] || [];
+    for (let i = 0; i < pairs.length; i += 2) if (strings[pairs[i]] === name) return strings[pairs[i + 1]] || '';
+    return '';
+  };
+  // The same as lists: what same.js compares. One object per element, shared by
+  // everything that stands in it.
   const words = new Map();
-  const wordsOf = (root) => {
-    if (words.has(root)) return words.get(root);
-    const found = { parts: [], cut: false };
+  const wordsOf = (root, max = 600) => {
+    if (max === 600 && words.has(root)) return words.get(root);
+    const found = { parts: [], labels: [], cut: false, node: nodes.backendNodeId[root] };
     let length = 0;
     for (let i = root + 1; i < parentOf.length && parentOf[i] >= root; i += 1) {
-      if (nodes.nodeType[i] !== 3 || !cursor.has(i)) continue;
-      const text = clip(strings[nodes.nodeValue[i]] || '', 200);
+      if (!cursor.has(i)) continue;
+      if (nodes.nodeType[i] === 1) for (const name of ['alt', 'aria-label']) { const label = clip(attribute(i, name), 200); if (label) found.labels.push(label); }
+      const text = nodes.nodeType[i] === 3 ? clip(strings[nodes.nodeValue[i]] || '', 200) : '';
       if (!text) continue;
-      if (length > 600) { found.cut = true; break; }
+      if (length > max) { found.cut = true; break; }
       found.parts.push(text);
       length += text.length;
     }
-    words.set(root, found);
+    if (max === 600) words.set(root, found);
     return found;
   };
-  const beside = (index) => () => {
-    const list = [];
-    for (let i = parentOf[index] + 1; i < parentOf.length && parentOf[i] >= parentOf[index]; i += 1) {
-      if (i !== index && parentOf[i] === parentOf[index] && nodes.nodeName[i] === nodes.nodeName[index]) list.push(wordsOf(i).parts);
-    }
-    return list;
-  };
   const isLabel = (index) => strings[nodes.nodeName[index]] === 'LABEL';
-  // The row, list item or card around an element, as text.
-  const rowTags = new Set(['LI', 'TR', 'ARTICLE']);
-  const rowRoles = new Set(['row', 'listitem', 'option', 'article']);
-  const roleAt = (index) => {
-    const pairs = nodes.attributes[index] || [];
-    for (let i = 0; i < pairs.length; i += 2) if (strings[pairs[i]] === 'role') return strings[pairs[i + 1]];
-    return '';
+  // What stands around a control and tells it from the others of its kind.
+  const tagOf = (index) => strings[nodes.nodeName[index]];
+  const last = parentOf.map((_, i) => i); // the end of each subtree
+  for (let i = parentOf.length - 1; i > 0; i -= 1) if (parentOf[i] >= 0) last[parentOf[i]] = Math.max(last[parentOf[i]], last[i]);
+  const up = function* (index) { for (let i = parentOf[index]; i >= 0; i = parentOf[i]) yield i; };
+  const labelFor = new Map();
+  for (let i = 0; i < parentOf.length; i += 1) if (tagOf(i) === 'LABEL' && attribute(i, 'for')) labelFor.set(attribute(i, 'for'), i);
+  const nameOfControl = (index) => {
+    const label = [...up(index)].find((i) => tagOf(i) === 'LABEL') ?? labelFor.get(attribute(index, 'id'));
+    return attribute(index, 'aria-label') || (CONTROL_TAGS.get(tagOf(index)) === 'field' && label !== undefined && textOf(label)) || textOf(index)
+      || wordsOf(index).labels[0] || attribute(index, 'placeholder') || attribute(index, 'title') || attribute(index, 'name');
   };
-  // An element and its row: { text, words, others() } each. Null when it is not drawn.
-  const about = (index) => ({ text: textOf(index, 200), whole: () => textOf(index, 5000), words: wordsOf(index), others: beside(index) });
+  const kindOf = (index) => [tagOf(index), attribute(index, 'role'), attribute(index, 'type'), letters(nameOfControl(index))].join('|');
+  let kinds = null; // kind -> the controls of this kind, in the order of the page
+  const alike = (index) => {
+    if (!kinds) {
+      kinds = new Map();
+      const hands = new Set(candidates);
+      for (let i = 0; i < parentOf.length; i += 1) {
+        if (nodes.nodeType[i] !== 1 || !cursor.has(i) || !(CONTROL_TAGS.has(tagOf(i)) || CONTROL_ROLES.has(attribute(i, 'role')) || hands.has(i))) continue;
+        const kind = kindOf(i);
+        if (!kinds.has(kind)) kinds.set(kind, []);
+        kinds.get(kind).push(i);
+      }
+    }
+    return kinds.get(kindOf(index)) || [];
+  };
+  // The largest block around it that holds no second control of its kind: the card with
+  // its one "Buy". Where it is the only one, or stands alone in a long text, the row,
+  // list item or article counts.
+  const surround = (index, { naming = false } = {}) => {
+    const says = (i) => wordsOf(i).parts.length + wordsOf(i).labels.length > 0;
+    const row = [...up(index)].find((i) => (ROW_TAGS.has(tagOf(i)) || ROW_ROLES.has(attribute(i, 'role'))) && says(i));
+    // The nearest one before and after it, apart from those it holds or stands in.
+    const group = alike(index);
+    let at = group.length;
+    for (let low = 0; low < at;) { const middle = (low + at) >> 1; if (group[middle] < index) low = middle + 1; else at = middle; }
+    let [before, after] = [at - 1, at];
+    while (before >= 0 && last[group[before]] >= index) before -= 1;
+    while (after < group.length && group[after] <= last[index]) after += 1;
+    let block;
+    if (before >= 0 || after < group.length) for (const i of up(index)) {
+      if (tagOf(i) === 'BODY' || group[before] >= i || group[after] <= last[i]) break;
+      block = i;
+    }
+    // A long block changes for many reasons; it still serves to name something in it.
+    if (block !== undefined && ((wordsOf(block).cut && !naming) || plainLength(wordsOf(block)) <= plainLength(wordsOf(index)))) block = undefined;
+    const found = Math.max(row ?? -1, block ?? -1); // of two blocks around it the inner one
+    return found < 0 ? null : found;
+  };
+  const about = (index) => ({ text: textOf(index, 200) || wordsOf(index).labels.join(' '), words: wordsOf(index) });
+  // An element and what stands around it. Null when it is not drawn.
   const around = (backendNodeId) => {
     const at = order.get(backendNodeId);
     if (at === undefined || !cursor.has(at)) return null;
-    for (let i = parentOf[at]; i >= 0; i = parentOf[i]) {
-      if ((rowTags.has(strings[nodes.nodeName[i]]) || rowRoles.has(roleAt(i))) && wordsOf(i).parts.length) return { own: about(at), row: about(i) };
-    }
-    return { own: about(at), row: null };
+    const place = surround(at);
+    return {
+      own: about(at), row: place === null ? null : about(place),
+      naming: () => wordsOf(surround(at, { naming: true }) ?? at, 5000),
+      others: () => alike(at).filter((i) => i !== at).slice(0, 500).map((i) => { return wordsOf(surround(i, { naming: true }) ?? i, 5000); }),
+    };
   };
   return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, wordsOf, isLabel, around };
 }
@@ -422,9 +470,10 @@ function find(owner, tabId, ref) {
 
 // Checks that the reference still means what the agent saw, and returns the
 // element ready for use. A changed element comes back with a new reference.
-// `row`: words the agent named; then only these have to be there. `filling`: an
-// earlier field of the same call was just set.
-export async function resolveRef(tab, owner, ref, { row, filling = false } = {}) {
+// `row`: words the agent named; then the rest of the row may change. `filling`: an
+// earlier field of the same call was just set. `looking`: nothing will be sent, so what
+// stands there now is as good as what stood there before.
+export async function resolveRef(tab, owner, ref, { row, filling = false, looking = false } = {}) {
   const entry = find(owner, tab.tabId, ref);
   if (!entry.backendNodeId) throw new BridgeError('INVALID_REF', `${ref} has no element behind it`, { next: 'Use the element next to it.' });
   const { frames } = await listFrames(tab);
@@ -435,6 +484,7 @@ export async function resolveRef(tab, owner, ref, { row, filling = false } = {})
   // Chrome still knows an element that the page has thrown away.
   if (!objectId || !(await callOnObject(tab, frame, objectId, inPage.isThere))) throw gone();
   const target = { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
+  if (looking) return target;
 
   const clickable = entry.axRole === 'clickable';
   const now = clickable ? {} : await described(tab, frame, entry.backendNodeId);
@@ -442,10 +492,13 @@ export async function resolveRef(tab, owner, ref, { row, filling = false } = {})
   const sameName = sameRole && (clickable || SPOKEN.has(entry.axRole) || now.name === entry.name);
   if (!row && sameName && !entry.rowUnknown) {
     if (!entry.itself && !entry.inRow) return target;
-    const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround);
-    const squeezed = (text) => text.replace(/\s+/g, '').toLowerCase();
-    const asBefore = ({ parts, cut }, text) => (cut ? text.startsWith(squeezed(parts.join(''))) : text === squeezed(parts.join('')));
-    if ((!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || asBefore(entry.inRow, seen.row))) return target;
+    const rowObject = entry.inRow && await objectOf(tab, frame, entry.inRow.node);
+    if (!entry.inRow || rowObject) {
+      const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround, ...(rowObject ? [{ objectId: rowObject }] : []));
+      const squeezed = (list) => list.join('').replace(/\s+/g, '').toLowerCase();
+      const asBefore = ({ parts, labels, cut }, text) => (cut ? text.words.startsWith(squeezed(parts)) : text.words === squeezed(parts) && text.labels === squeezed(labels));
+      if ((!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || (seen.row && asBefore(entry.inRow, seen.row)))) return target;
+    }
   }
 
   // The quick look differs. Hidden words, slots and lists make it differ on a page that
@@ -455,16 +508,21 @@ export async function resolveRef(tab, owner, ref, { row, filling = false } = {})
   if (!layout) throw new BridgeError('PAGE_NOT_RESPONDING', `the page is too busy to make sure that ${ref} is still what you saw; nothing was sent to it`, { next: 'Wait a little and repeat the call.' });
   const drawn = layout.around(entry.backendNodeId);
   if (!drawn) throw new BridgeError('TARGET_HIDDEN', `${ref} (${entry.role} ${JSON.stringify(entry.name)}) is not visible now, and what stood around it has changed`, { next: 'It may sit in a closed menu or panel. Open that first, then read the tab again.' });
-  const agrees = (before, side) => !before || Boolean(side && (identical(before, side.words) || (filling && hintsOnly(before, side.words, side.others()))));
+  const agrees = (before, side) => !before || Boolean(side && (identical(before, side.words) || (filling && hintsOnly(before, side.words, drawn.others()))));
   if (!row && sameName && !entry.rowUnknown && agrees(entry.itself, drawn.own) && agrees(entry.inRow, drawn.row)) return target;
 
-  let missing = '';
-  if (row && sameRole) {
-    const place = drawn.row || drawn.own;
-    const named = names(row, `${now.name || ''} ${place.whole()}`);
-    const alike = named ? place.others().filter((other) => names(row, other.join(' '))).length : 0;
-    if (named && !alike) return { ...target, name: clickable ? clip(drawn.own.text, 80) : now.name };
-    missing = named ? ` ${said(row)} stands in ${alike + 1} rows here, so it does not tell them apart.` : ` ${said(row)} is not there now.`;
+  let wrong = '';
+  if (row) {
+    // The words speak for the row. What the button does has to be what the agent saw.
+    const sameButton = clickable ? onlyNumbers(entry.itself.parts, drawn.own.words.parts) : sameRole && (now.name === entry.name || onlyNumbers([entry.name], [now.name]));
+    const andName = (words, name) => ({ ...words, parts: [...words.parts, name || ''] });
+    const before = entry.inRow || entry.itself;
+    const problem = rowProblem(row, before ? andName(before, entry.name) : null, andName(drawn.naming(), now.name), drawn.others());
+    if (sameButton && !problem) return { ...target, name: clickable ? clip(drawn.own.text, 80) : now.name };
+    wrong = !problem ? '' : ' ' + {
+      missing: `${said(row)} is not there now.`, unseen: `${said(row)} was not in the row you saw.`,
+      other: `${said(row)} is part of another name now.`, several: `${said(row)} fits several rows here, so it does not tell them apart.`,
+    }[problem];
   }
 
   const present = {
@@ -473,10 +531,10 @@ export async function resolveRef(tab, owner, ref, { row, filling = false } = {})
     row: drawn.row ? drawn.row.text : undefined, near: drawn.row ? clip(drawn.row.text, 80) : undefined, inRow: drawn.row ? drawn.row.words : undefined,
   };
   // A clock or a price goes on changing; then a new reference alone would not help.
-  const restless = entry.asked || Boolean(entry.inRow && present.inRow && onlyNumbers(entry.inRow, present.inRow)) || (entry.name !== present.name && onlyNumbers({ parts: [entry.name] }, { parts: [present.name || ''] }));
+  const restless = entry.asked || Boolean(entry.inRow && present.inRow && onlyNumbers(entry.inRow.parts, present.inRow.parts)) || (entry.name !== present.name && onlyNumbers([entry.name], [present.name || '']));
   const { entries: [shown] } = await keepSnapshot(`${owner.id}|${tab.tabId}`, [present]);
-  throw new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}.${missing}`, {
-    next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.${restless ? ' If its text never stands still, pass "row" as well: the words that tell it from the others, such as the name in its row. Then only they have to be there.' : ''}`,
+  throw new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}.${wrong}`, {
+    next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.${restless ? ' If its text never stands still, pass "row" as well: the words that tell it from the others, such as the name beside it. Then the rest may change.' : ''}`,
   });
 }
 

@@ -18,7 +18,7 @@ import { bridgeAddress } from '../plugin/pipe.mjs';
 import { createStatusReader } from '../plugin/status.mjs';
 import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from '../plugin/tools.mjs';
 import { findNode, launcherText, layout } from '../setup.mjs';
-import { hintsOnly, identical, names } from '../extension/src/same.js';
+import { hintsOnly, identical, rowProblem } from '../extension/src/same.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -424,16 +424,25 @@ test('same row: nothing is guessed', () => {
 test('same row: hints come and go while a form is filled, nothing else', () => {
   const text = (...parts) => ({ parts, cut: false });
   assert.ok(hintsOnly(text('Name', 'Required', 'Phone'), text('Name', 'Phone'), []));
-  assert.ok(hintsOnly(text('Name', 'Phone'), text('Name', 'Looks good', 'Phone'), [['Address']]));
+  assert.ok(hintsOnly(text('Name', 'Phone'), text('Name', 'Looks good', 'Phone'), [text('Address')]));
   assert.ok(!hintsOnly(text('Order 1001', 'Status'), text('Order 1002', 'Status'), []), 'the next order');
   assert.ok(!hintsOnly(text('Order', '1001'), text('Order', '1002'), []));
-  assert.ok(!hintsOnly(text('Bolt', 'M5'), text('Bolt', 'M5', 'new'), [['Bolt', 'M5']]), 'the old row stands beside it');
+  assert.ok(!hintsOnly(text('Bolt', 'M5'), text('Bolt', 'M5', 'new'), [text('Bolt', 'M5')]), 'the old row stands beside it');
 });
 
-test('same row: words the agent names are whole words', () => {
-  assert.ok(names('Lamp', 'Lamp, ends in 9998 s Bid'));
-  assert.ok(names('lot 1', 'Bid on LOT 1, 38 s left'));
-  assert.ok(!names('lot 1', 'Bid on lot 12, 38 s left'));
-  assert.ok(names('Анна', 'Письмо: Анна, 10:05'));
-  assert.ok(!names('…', 'anything'), 'signs alone name nothing');
+test('same row: the words the agent names mean this row and no other', () => {
+  const row = (...parts) => ({ parts, labels: [] });
+  const [lamp, vase] = [row('Lamp', '9', 's', 'Bid'), row('Vase', '7', 's', 'Bid')];
+  assert.equal(rowProblem('Lamp', lamp, row('Lamp', '8', 's', 'Bid'), [vase]), null);
+  assert.equal(rowProblem('Lamp', lamp, vase, [row('Lamp', '8', 's', 'Bid')]), 'missing');
+  assert.equal(rowProblem('Bid', lamp, lamp, [vase]), 'several');
+  assert.equal(rowProblem('Vase', lamp, vase, []), 'unseen', 'the agent saw another row under this reference');
+  // One name can be the beginning of another.
+  assert.equal(rowProblem('Lamp', lamp, row('Lamp XL', '8', 's', 'Bid'), []), 'other');
+  assert.equal(rowProblem('Bitcoin', row('Bitcoin', '1'), row('Bitcoin', '2'), [row('Bitcoin Cash', '5')]), null);
+  assert.equal(rowProblem('Lamp', row('Lamp, 9 s left'), row('Lamp, 8 s left'), [row('Lamp XL, 7 s left')]), null);
+  assert.equal(rowProblem('Lamp', row('Lamp, 9 s left'), row('Lamp XL, 7 s left'), []), 'other');
+  assert.equal(rowProblem('lot 1', row('Bid on lot 1, 9 s left'), row('Bid on lot 12, 8 s left'), []), 'missing');
+  assert.equal(rowProblem('Lamp', { parts: ['9'], labels: ['Lamp'] }, { parts: ['8'], labels: ['Lamp'] }, []), null, 'a picture names it');
+  assert.equal(rowProblem('…', lamp, lamp, []), 'missing', 'signs alone name nothing');
 });

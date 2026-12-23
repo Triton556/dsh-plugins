@@ -49,14 +49,18 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
    extension restart at different times; old and new parts must not act on a page together.
    Raise `PROTOCOL_VERSION` in `broker.mjs` and `commands.js` when a message changes meaning.
 7. **An element is recognised, not guessed.** Before input the bridge compares role, name and
-   the row or card around the element with what the agent saw. Lists reuse their nodes: when
-   an invoice is paid, the same Pay button stands beside the next one. Rules that infer from
-   the texts which change is harmless (running clocks, "most words are the same", a unique
-   rest) were written and tested here, and every one of them pressed a wrong button in some
-   ordinary page. So any change is shown to the agent with a new reference, and for a text
-   that never stands still the agent names the words that count (`row`). Compare only texts
-   from the same source: `innerText` and the drawn text differ on a page that did not change.
-   When a busy page cannot be compared, the answer is a refusal, not a click.
+   surroundings of the element with what the agent saw. The surroundings are the largest block
+   that holds no second control of the same kind: the card with its one "Buy", whatever tags it
+   is made of. Lists reuse their nodes: when an invoice is paid, the same Pay button stands
+   beside the next one. Rules that infer from the texts which change is harmless (running
+   clocks, "most words are the same", a unique rest) were written and tested here, and every
+   one of them pressed a wrong button in some ordinary page. So any change is shown to the
+   agent with a new reference. For a text that never stands still the agent names words
+   (`row`): they must stand in the surroundings as they did before, must fit no other control
+   of the kind, and the button itself must still say the same. Compare only texts from the
+   same source: `innerText` and the drawn text differ on a page that did not change. When a
+   busy page cannot be compared, the answer is a refusal, not a click. Reading, scrolling and
+   pictures send nothing and need no comparison.
 8. **Numbers never repeat.** Snapshots, requests to the extension and Chrome profiles have ids
    that survive or differ after a restart of any part, and only `nextNumber()` hands out
    snapshot numbers. Otherwise an old reference or a late answer meets something new.
@@ -74,8 +78,9 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
     notice carries a code, so nobody agrees in the same breath in which they learn of it.
 13. **A click presses what the agent named, or nothing.** A point counts only when the element
     itself takes the click there. A part inside takes its place only when it fills the whole
-    element and nothing lies over it. An entry of a menu, a tree or a row of tabs is pressed on
-    its name, as a person does it; its box also holds buttons and other entries. A button that
+    element and nothing lies over it. An entry of a menu, a tree or a row of tabs whose
+    middle is taken by a button or another entry is pressed on its name, as a person does it.
+    After the mouse has arrived everything is compared once more, since pages react to it. A button that
     the page draws anew under the mouse must have the same role, name and surroundings.
 14. **What nobody saw is not known.** How a page came is noted only from the request itself.
     An assumption ("the agent gave the address, so it was a GET") sent an order twice.

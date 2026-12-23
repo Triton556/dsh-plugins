@@ -15,7 +15,7 @@ const FALSE = /^(false|off|no|0|unchecked)$/i;
 const normal = (value) => String(value).replace(/\r\n?/g, '\n');
 
 // Returns the value the field shows afterwards.
-export async function fillField(tab, target, field, sending) {
+export async function fillField(tab, target, field, sending, lookAgain) {
   const on = (fn, ...args) => callOnObject(tab, target.frame, target.objectId, fn, ...args);
   await on(inPage.checkTarget);
   const about = await on(inPage.describeField);
@@ -27,7 +27,7 @@ export async function fillField(tab, target, field, sending) {
     if (want === null) throw new BridgeError('VALUE_NOT_APPLIED', `${target.ref} is a ${target.role}: it takes "true" or "false", not ${JSON.stringify(value)}`, { next: 'Pass "true" to switch it on.' });
     if (about.checked === want) return { value: want, unchanged: true };
     if (about.radio && !want) throw new BridgeError('VALUE_NOT_APPLIED', 'a radio button is switched off by choosing another one', { next: 'Set the other radio button to "true".' });
-    if (about.aria) await clickTarget(tab, target, {}, sending);
+    if (about.aria) await clickTarget(tab, target, {}, sending, lookAgain);
     else { sending(); await on(inPage.clickElement); }
     let now = await on(inPage.toggleState);
     for (const until = Date.now() + SWITCH_MS; now !== want && Date.now() < until;) { await sleep(100); now = await on(inPage.toggleState); }
@@ -81,10 +81,10 @@ export async function fillField(tab, target, field, sending) {
 // The field is often hidden behind a button, and the button is what the agent sees.
 // Pressing it makes the page ask for a file, which names the right field.
 const ASKS_MS = 5000;
-export async function fileFieldFor(tab, target, sending, pressed) {
+export async function fileFieldFor(tab, target, sending, pressed, lookAgain) {
   if (await callOnObject(tab, target.frame, target.objectId, inPage.isFileField)) return target;
   tab.fileChooser = null;
-  await clickTarget(tab, target, {}, () => { sending(); pressed(target); });
+  await clickTarget(tab, target, {}, () => { sending(); pressed(target); }, lookAgain);
   for (const until = Date.now() + ASKS_MS; !tab.fileChooser && Date.now() < until;) await sleep(50);
   if (tab.fileChooser) return { ...tab.fileChooser };
   throw new BridgeError('UNCERTAIN', `${target.ref} ${target.role} ${said(target.name)} was pressed, but the page did not ask for a file`, {
@@ -96,13 +96,15 @@ const fileAccessOff = () => new BridgeError('FILE_ACCESS_OFF', 'Chrome does not 
   next: 'Ask the user to switch on "Allow access to file URLs" for DSH Browser Bridge in chrome://extensions.', data: { settled: true },
 });
 
-export async function uploadFiles(tab, target, files, sending) {
+export async function uploadFiles(tab, target, files, sending, given) {
   const about = target.objectId
     ? await callOnObject(tab, target.frame, target.objectId, inPage.checkFileField)
     : { multiple: target.multiple };
   if (files.length > 1 && !about.multiple) throw new BridgeError('VALUE_NOT_APPLIED', 'this field takes one file', { next: 'Upload the files one at a time.' });
   if (!(await chrome.extension.isAllowedFileSchemeAccess())) throw fileAccessOff();
   sending();
+  // The page has them from here on, also when it answers with a dialog.
+  given(files.map((file) => file.split(/[\\/]/).pop()));
   try { await send(tab, 'DOM.setFileInputFiles', { files, backendNodeId: target.backendNodeId }, target.frame); }
   catch (error) {
     if (error.code === 'CHROME_ERROR' && /not allowed/i.test(error.message)) throw fileAccessOff();

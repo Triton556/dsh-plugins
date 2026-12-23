@@ -126,70 +126,76 @@ export function reaches(hit) {
   return 'no';
 }
 
-// Where the element's own name stands, as a share of its box: an entry of a tree or a
-// menu holds the entries below it and buttons of its own, and a person clicks on its
-// name. With a `hit`: does a click there land on the name and on nothing else?
-// `bring`: scroll the name away from the edges, where pages like to pin their headers.
-export function ownName(name, hit, bring) {
+// Where the element's own name stands, as a share of its box: an entry of a menu or a
+// tree holds links, buttons and other entries, and a person clicks on its name.
+// `linked`: only when a link holds the name, since then the space beside it does
+// nothing. `bring`: scroll it away from the edges, where pages pin their headers. With a
+// `hit`: does a click there land on the name and on nothing else?
+export function ownName(name, { linked = false, bring = false } = {}, hit) {
   const target = this instanceof Element ? this : this.parentElement;
-  // The link or label that holds the name is the way to use an entry; in a card it is
-  // something of its own.
   const entry = target.matches('[role="treeitem"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], [role="option"]');
   const holds = 'a[href], label, [role="link"]';
   const other = (node) => (node.matches(holds) ? !entry : node.matches('ul, ol, button, input, select, textarea, summary, [onclick], [aria-hidden="true"], [role="group"], [role="menu"], [role="tree"], [role="listbox"], [role="treeitem"], [role="menuitem"], [role="option"], [role="button"], [role="checkbox"], [role="radio"], [role="switch"]'));
   const plain = (text) => text.replace(/\s+/g, ' ').trim().toLowerCase();
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
-    if (node.nodeType === 3) return plain(node.data) && plain(name).includes(plain(node.data)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    if (node.nodeType === 3) return /[\p{L}\p{N}]/u.test(node.data) && plain(name).includes(plain(node.data)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     return other(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
   });
+  // The longest piece carries the name; a cross, an arrow or a letter in a circle stands
+  // beside it.
+  let best = null;
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
     const range = document.createRange();
     range.selectNodeContents(text);
-    const [words] = range.getClientRects();
-    if (!words || words.width < 2 || words.height < 2) continue;
-    if (hit) {
-      if (!text.parentElement.contains(hit)) return false;
-      for (let node = hit; node && node !== target; node = node.parentNode) if (node instanceof Element && other(node)) return false;
-      return true;
-    }
-    if (bring) window.scrollBy({ top: words.y + words.height / 2 - innerHeight / 2, behavior: 'instant' });
-    const [now] = range.getClientRects();
-    const box = target.getBoundingClientRect();
-    return [(now.x + now.width / 2 - box.x) / box.width, (now.y + now.height / 2 - box.y) / box.height];
+    const [box] = range.getClientRects();
+    if (box && box.width >= 2 && box.height >= 2 && (!best || plain(text.data).length > plain(best.text.data).length)) best = { text, range };
   }
-  return hit ? false : null;
+  if (!best || (linked && !best.text.parentElement.closest(holds))) return hit ? false : null;
+  if (hit) {
+    if (!best.text.parentElement.contains(hit)) return false;
+    for (let node = hit; node && node !== target; node = node.parentNode) if (node instanceof Element && other(node)) return false;
+    return true;
+  }
+  const [first] = best.range.getClientRects();
+  if (bring) window.scrollBy({ top: first.y + first.height / 2 - innerHeight / 2, behavior: 'instant' });
+  const [now] = best.range.getClientRects();
+  const box = target.getBoundingClientRect();
+  return [(now.x + now.width / 2 - box.x) / box.width, (now.y + now.height / 2 - box.y) / box.height];
 }
 
 // What stands around an element, to recognise its place when the page draws it anew.
 export function surroundings() {
   const own = (this.textContent || '').replace(/\s+/g, '');
-  for (let node = this.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+  for (let node = this.parentElement || this.getRootNode().host; node && node !== document.documentElement; node = node.parentElement || node.getRootNode().host) {
     const text = node.textContent.replace(/\s+/g, '');
     if (text.length > own.length) return text.slice(0, 1000);
   }
-  return own;
+  return ''; // nothing to recognise it by
 }
 
 // The element of the same kind at `hit`, if what stands around it is unchanged.
 export function sameAgain(hit, around) {
-  for (let node = hit instanceof Element ? hit : hit.parentElement; node; node = node.parentElement) {
+  const up = (node) => node.parentElement || node.getRootNode().host;
+  for (let node = hit instanceof Element ? hit : up(hit); node; node = up(node)) {
     if (node.tagName !== this.tagName) continue;
     const own = node.textContent.replace(/\s+/g, '');
-    let outer = node.parentElement;
-    while (outer && outer !== document.documentElement && outer.textContent.replace(/\s+/g, '').length <= own.length) outer = outer.parentElement;
-    const now = outer && outer !== document.documentElement ? outer.textContent.replace(/\s+/g, '').slice(0, 1000) : own;
-    return now === around ? node : null;
+    let outer = up(node);
+    while (outer && outer !== document.documentElement && outer.textContent.replace(/\s+/g, '').length <= own.length) outer = up(outer);
+    return around && outer && outer !== document.documentElement && outer.textContent.replace(/\s+/g, '').slice(0, 1000) === around ? node : null;
   }
   return null;
 }
 
-// The words of an element and of the row it stands in, without spaces.
-export function lettersAround() {
+// The words of an element and of the block around it, without spaces.
+export function lettersAround(row) {
   const element = this instanceof Element ? this : this.parentElement;
-  const letters = (node) => (node ? (node.innerText || node.textContent || '').replace(/\s+/g, '').toLowerCase().slice(0, 2000) : '');
-  let row = element;
-  do row = row.parentElement || row.getRootNode().host; while (row && !row.matches('li, tr, article, [role="row"], [role="listitem"], [role="option"], [role="article"]'));
-  return { own: letters(element), row: letters(row) };
+  const squeezed = (text) => text.replace(/\s+/g, '').toLowerCase();
+  const read = (node) => ({
+    words: squeezed(node.innerText || node.textContent || '').slice(0, 2000),
+    labels: squeezed([...node.querySelectorAll('[alt], [aria-label]')].filter((item) => item.checkVisibility()).flatMap((item) => [item.getAttribute('alt'), item.getAttribute('aria-label')]).filter(Boolean).join('')),
+  });
+  const inside = (node) => { for (let i = node; i; i = i.assignedSlot || i.parentNode || i.host) if (i === row) return true; return false; };
+  return { own: read(element), ...(row && inside(element) ? { row: read(row) } : {}) };
 }
 
 // --- typing --------------------------------------------------------------

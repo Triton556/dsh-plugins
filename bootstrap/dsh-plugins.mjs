@@ -72,6 +72,7 @@ function run(file, args, { quiet = false } = {}) {
 const git = (...args) => run('git', args).text;
 const commits = (range, format = '%h %s', ...more) => git('log', `--format=${format}`, range, ...more).split('\n').map((line) => `  ${line}`).join('\n');
 
+const readText = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const state = readJson(STATE) || {};
 function remember(changes) {
@@ -105,7 +106,7 @@ function update() {
   const fetched = run('git', ['fetch', '--quiet', 'origin', BRANCH], { quiet: true });
   if (!fetched.ok) throw new Stop(`The update stopped: the newest version could not be fetched. The installed version stays as it is.\n${fetched.errors.split('\n').slice(0, 3).join('\n')}`);
   const target = git('rev-parse', 'FETCH_HEAD');
-  if (target === before) { say(`Already the newest version (${short(before)}).`); return apply(state.applied || null); }
+  if (target === before) { say(`Already the newest version (${short(before)}).`); return apply(state.applied || versionBefore()); }
   if (!isAncestor(before, target)) {
     throw new Stop(`The update stopped: this clone has its own commits, and nothing was overwritten:\n${commits(`${target}..${before}`)}\nAsk the user what to do with them.`);
   }
@@ -117,6 +118,16 @@ function update() {
   markDue(before, target);
   // Files that came by hand meanwhile were never applied either.
   return handOver(state.applied);
+}
+
+// The first files of this script came by hand, and version one, which knew no state, is
+// still running: its host is registered. Then the version before this script is the one
+// in use.
+function versionBefore() {
+  const manifest = path.join(ROOT, 'dsh-browser-bridge/host/com.dsh.browser.json');
+  if (!/NativeHost\.exe/.test(readText(manifest))) return null;
+  const [added] = git('log', '--diff-filter=A', '--format=%H', '--', 'bootstrap/dsh-plugins.mjs').split('\n').reverse();
+  return added ? git('rev-parse', `${added}^`) : null;
 }
 
 async function rollback() {

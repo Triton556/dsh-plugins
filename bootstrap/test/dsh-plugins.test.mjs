@@ -206,6 +206,13 @@ test('rollback: never drops commits, and reaches a version without an installer'
   old.run('rollback');
   assert.equal(fs.readFileSync(oldCopy, 'utf8'), 'my own rules\n');
   fs.rmSync(oldCopy);
+  // The same with "update" after a pull by hand, as the README says it.
+  fs.rmSync(path.join(old.clone, '.dsh-plugins-state.json'));
+  git(old.clone, 'merge', '-q', '--ff-only', now);
+  old.profile(old.all);
+  assert.match(old.run('update').text, /The new version is in place[\s\S]*Restart DeepSeek Harness/);
+  old.run('rollback');
+  assert.equal(old.head(), versionOne);
   // Forward again: everything has to be started anew.
   old.profile(old.all);
   git(old.clone, 'merge', '-q', '--ff-only', now);

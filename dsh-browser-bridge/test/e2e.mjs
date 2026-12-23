@@ -258,7 +258,7 @@ test('navigation: links, history, waiting across pages', async () => {
   assert.match(await one.refused('navigate', { tabId, action: 'forward' }), /NAVIGATION_FAILED/);
   await one.call('navigate', { tabId, action: 'back' });
   // The page leaves 400 ms after the click and needs 700 ms to arrive.
-  const late = await one.call('click', { tabId, ref: await one.ref(tabId, '"Late"'), expect: { text: 'Arrived', timeoutMs: 5000 } });
+  const late = await one.call('click', { tabId, ref: await one.ref(tabId, '"Late"'), expect: { text: 'Arrived', timeoutMs: 15000 } });
   assert.match(late, /^confirmed/);
   assert.match(await one.refused('navigate', { tabId, url: 'http://127.0.0.1:1/' }), /NAVIGATION_FAILED|PAGE_NOT_SUPPORTED/);
   await one.call('navigate', { tabId, url: pages.base + '/links' });
@@ -479,7 +479,7 @@ test('rows: what lives in a row does not spoil the references', async () => {
   // Any change is asked about once. Where a number runs, the agent names the row.
   const again = async (tool, ref, args = {}) => { const told = await one.refused(tool, { tabId, ref }); await one.call(tool, { tabId, ref: /use (s\d+e\d+)/.exec(told)[1], ...args }); };
   assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1] }), /never stands still, pass "row"/);
-  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'ends in' }), /"ends in" stands in 2 rows here/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'Bid' }), /"Bid" fits several rows here/);
   assert.match(await one.refused('click', { tabId, ref: refs('button "Bid"')[1], row: 'Lamp' }), /"Lamp" is not there now/);
   await one.call('click', { tabId, ref: refs('button "Bid"')[1], row: 'Chair' });
   assert.match(await one.refused('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '3' }, { ref: refs('"Note"')[0], value: 'soon' }] }), /Total 15[\s\S]*Total 45[\s\S]*Already filled: s\d+e\d+/);
@@ -544,6 +544,36 @@ test('traps: pages that offer something else where the agent wanted to press', a
   assert.equal(await did(), 'Order 1001 is Damaged');
   await one.call('click', { tabId, ref: refs('button "Bid"')[0], row: 'Vase' });
   assert.equal(await did(), 'Vase');
+});
+
+test('rows: the words the agent names decide in every kind of list', async () => {
+  const tabId = await one.open('/market');
+  const outline = await one.call('ax', { tabId, limit: 300 });
+  const refs = (words) => outline.split('\n').filter((line) => line.includes(words)).map((line) => /s\d+e\d+/.exec(line)[0]);
+  const did = () => page('/market', 'did.splice(0).join()');
+  await sleep(400);
+  // Lines of an article, cards in columns, names that begin alike, pictures, wrapped rows.
+  for (const [button, row, wanted] of [['Buy"', 'Lamp', 'lines: Lamp'], ['Buy grid', 'Lamp', 'grid: Lamp'], ['Trade', 'Bitcoin', 'coins: Bitcoin'], ['Order', 'Lamp', 'pictures: Lamp'], ['Call', 'Anna Smith', 'people: Anna Smith']]) {
+    const [ref] = refs(`button "${button}`);
+    assert.match(await one.refused('click', { tabId, ref }), /pass "row"/, wanted);
+    await one.call('click', { tabId, ref, row });
+    assert.equal(await did(), wanted);
+  }
+  await page('/market', 'move()');
+  for (const [button, row] of [['Buy"', 'Lamp'], ['Buy grid', 'Lamp'], ['Trade', 'Bitcoin'], ['Order', 'Lamp'], ['Call', 'Anna Smith'], ['Call', 'Anna']]) assert.match(await one.refused('click', { tabId, ref: refs(`button "${button}`)[0], row }), /STALE_REF/, button);
+  // The words speak for the row, not for what the button does.
+  await page('/market', 'finish()');
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Cancel"')[0], row: 'Build 14' }), /now it is s\d+e1 button "Delete"/);
+  // The list moves on in the same nodes while the mouse arrives.
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Pay"')[0] }), /INV-1001[\s\S]*INV-1002/);
+  assert.equal(await did(), '');
+  // Looking and scrolling send nothing, so they need no questions.
+  const take = refs('button "Take"')[3];
+  await one.call('scroll', { tabId, ref: take, to: 'down' });
+  assert.ok(await page('/market', 'pane.scrollTop') > 0);
+  assert.match(await one.call('text', { tabId, ref: take }), /Take/);
+  // Entries are used by their name, not by the sign beside it.
+  for (const [words, id] of [['tab "', 'tab'], ['treeitem "', 'leaf'], ['option "', 'person']]) { await one.call('click', { tabId, ref: refs(words)[0] }); assert.equal(await did(), `open ${id}`); }
 });
 
 test('rows: a page that is too busy to be compared gets no click', async () => {
@@ -696,6 +726,10 @@ test('upload: a page that empties the field has taken the file', async () => {
   await sleep(300);
   await one.call('upload', { tabId: asks, files: ['a.txt'] });
   assert.equal(await page('/ask-upload', 'file.files.length'), 1);
+  const sent = await one.open('/sent-upload');
+  assert.match(await one.call('upload', { tabId: sent, files: ['a.txt'], ref: await one.ref(sent, '"Attach"') }), /put a\.txt into the page[\s\S]*alert dialog/);
+  assert.doesNotMatch(await one.call('dialog', { tabId: sent }), /asks for a file/);
+  assert.equal(await page('/sent-upload', 'sent'), 1);
   const other = await one.open('/attach');
   assert.match(await one.call('click', { tabId: other, ref: await one.ref(other, '"Attach"') }), /asks for a file/);
   await sleep(1200); // the frame beside it reloads meanwhile

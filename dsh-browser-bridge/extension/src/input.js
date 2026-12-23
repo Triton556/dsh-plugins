@@ -183,7 +183,7 @@ export async function pressOne(tab, name, sessionId) {
 
 // --- mouse ---------------------------------------------------------------
 
-export async function clickTarget(tab, target, { button = 'left', count = 1, modifiers = '' } = {}, sending) {
+export async function clickTarget(tab, target, { button = 'left', count = 1, modifiers = '' } = {}, sending, lookAgain = async () => {}) {
   const mask = String(modifiers).split('+').filter(Boolean).reduce((bits, name) => {
     const bit = name.trim().toUpperCase() === 'MOD' ? (isMac ? 4 : 2) : MODIFIERS[name.trim().toUpperCase()];
     if (!bit) throw new BridgeError('UNSUPPORTED_INPUT', `unknown modifier ${JSON.stringify(name)}`, { next: 'Modifiers: MOD, CTRL, ALT, SHIFT, META.' });
@@ -200,6 +200,8 @@ export async function clickTarget(tab, target, { button = 'left', count = 1, mod
   for (let i = 0; i < 3; i += 1) {
     await drawUntil(tab, send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mask }, { sessionId }));
     if (await redrawnInPlace(tab, target, x, y, around)) break;
+    // The row may have got another content in the same place.
+    await lookAgain().catch((error) => { throw notPressed(error); });
     const again = await pointOn(tab, target).catch((error) => { throw notPressed(error); });
     if (again.x === x && again.y === y) break;
     ({ x, y } = again);
@@ -227,7 +229,7 @@ async function redrawnInPlace(tab, target, x, y, around) {
 
 // Only the mouse has moved so far, so this is still a refusal, not an unknown outcome.
 function notPressed(error) {
-  if (error instanceof BridgeError && ['TARGET_COVERED', 'TARGET_HIDDEN', 'STALE_REF'].includes(error.code)) error.data = { ...error.data, applied: false };
+  if (error instanceof BridgeError && ['TARGET_COVERED', 'TARGET_HIDDEN', 'STALE_REF', 'PAGE_NOT_RESPONDING'].includes(error.code)) error.data = { ...error.data, applied: false };
   return error;
 }
 
@@ -257,7 +259,7 @@ export async function pointOn(tab, target) {
 }
 
 async function tryPoints(tab, target, last = false) {
-  const named = NAMED_ENTRIES.has(target.entry.axRole) && await onItsName(tab, target, false);
+  const named = NAMED_ENTRIES.has(target.entry.axRole) && await onItsName(tab, target, { linked: true });
   if (named) return { point: named, seen: true };
   const quads = await stableQuads(tab, target);
   const { cssLayoutViewport: view, cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, target.frame);
@@ -294,7 +296,7 @@ async function tryPoints(tab, target, last = false) {
   // first look every point has to say so.
   if (inner.length && !blocked && (last || inner.length === tried) && inner.every(({ by }) => by === inner[0].by) && !(await coveredFrame(tab, target.frame, inner[0].point))) return { point: inner[0].point, seen };
   if (!last) return { point: null, seen, cover };
-  const point = await onItsName(tab, target, true);
+  const point = await onItsName(tab, target, { bring: true });
   return point ? { point, seen } : { point: null, seen, cover };
 }
 
@@ -302,9 +304,9 @@ async function tryPoints(tab, target, last = false) {
 // A person uses such an entry by its name.
 const NAMED_ENTRIES = new Set(['tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem']);
 
-async function onItsName(tab, target, bring) {
+async function onItsName(tab, target, how) {
   const ask = (...args) => callOnObject(tab, target.frame, target.objectId, inPage.ownName, target.name, ...args);
-  const spot = await ask(false, bring);
+  const spot = await ask(how);
   const [quad, ...more] = spot ? await stableQuads(tab, target) : [];
   if (!quad || more.length) return null;
   const { cssLayoutViewport: view, cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, target.frame);
@@ -313,7 +315,7 @@ async function onItsName(tab, target, bring) {
   const point = { x: Math.floor(left + (right - left) * spot[0]), y: Math.floor(top + (bottom - top) * spot[1]) };
   if (point.x < 0 || point.y < 0 || point.x >= view.clientWidth || point.y >= view.clientHeight) return null;
   const node = await nodeAt(tab, target, point.x + visual.pageX, point.y + visual.pageY);
-  if (!node || !node.objectId || !(await ask({ objectId: node.objectId }))) return null;
+  if (!node || !node.objectId || !(await ask({ linked: Boolean(how.linked) }, { objectId: node.objectId }))) return null;
   return await coveredFrame(tab, target.frame, point) ? null : point;
 }
 

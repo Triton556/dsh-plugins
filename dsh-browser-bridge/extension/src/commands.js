@@ -90,7 +90,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
     const info = await tabInfo(tabId);
     if (reachable) assertAllowed(info.url, policy, true);
     await owners.requireControl(tabId, owner);
-    if (isUnloaded(info) || (request.args.url && isChromePage(info.url))) request.awake = await wakeUp(tabId, request);
+    if (isUnloaded(info) || (request.args.url && isChromePage(info.url))) { request.awake = await wakeUp(tabId, request); request.emptied = !request.awake; }
     actionStarts(tabId);
     return withSession(tabId, async (tab) => {
       tab.policy = policy;
@@ -125,7 +125,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       // The page was asked for already, so a failure from here on is no refusal.
       if (!request.awake || !['TAB_UNAVAILABLE', 'PAGE_NOT_RESPONDING', 'SESSION_LOST'].includes(error.code)) throw error;
       const now = await quietly(() => chrome.tabs.get(tabId));
-      throw new BridgeError('UNCERTAIN', `the page was requested, but nothing to work with has come${now ? `; the tab shows ${clip(now.pendingUrl || now.url, 200)}${now.status === 'loading' ? ' and is still loading' : ''}` : ''}`, { next: 'It may be a download or a slow server. Look with browser_tabs before you ask for it again.' });
+      throw new BridgeError('UNCERTAIN', `the page was requested, but nothing to work with has come${now ? `; the tab shows ${shown(now, policy).url || 'a site the user closed to agents'}${now.status === 'loading' ? ' and is still loading' : ''}` : ''}`, { next: 'It may be a download or a slow server. Look with browser_tabs before you ask for it again.' });
     }).finally(() => { actionEnds(tabId); releaseFileDialogs(tabId, owner); });
   });
 }
@@ -142,7 +142,7 @@ const isChromePage = (url) => Boolean(url) && !/^(https?|about|data|blob):/i.tes
 // cannot talk to it. For an address an empty page takes its place first, so that the
 // address itself is asked for once and under observation. Returns true when Chrome has
 // loaded the page again by itself, which is all that "reload" asks for.
-async function wakeUp(tabId, { op, args, job }) {
+async function wakeUp(tabId, { op, args, job, policy }) {
   if (op !== 'navigate') throw new BridgeError('TAB_UNLOADED', 'the page in this tab is not loaded', { next: 'Load it with browser_navigate {"action": "reload"}.' });
   const until = Math.min(job.deadline - 8000, Date.now() + 40000);
   if (args.url) {
@@ -151,7 +151,7 @@ async function wakeUp(tabId, { op, args, job }) {
     return false;
   }
   if (args.action !== 'reload') throw new BridgeError('TAB_UNLOADED', `the page in this tab is not loaded, so it is not known where "${args.action}" leads`, { next: 'Load it first with browser_navigate {"action": "reload"}, or pass the url you need.' });
-  if (await methodOf(tabId) === 'POST') throw wouldResend((await chrome.tabs.get(tabId)).url);
+  if (await methodOf(tabId) === 'POST') throw wouldResend((await chrome.tabs.get(tabId)).url, policy);
   await chrome.tabs.reload(tabId);
   while (Date.now() < until && (await chrome.tabs.get(tabId)).status !== 'complete') await sleep(100);
   return true;
@@ -235,6 +235,8 @@ async function aftermath(tab, navigations, policy) {
   }
   return after;
 }
+
+const LOOKING = { looking: true };
 
 const targetOf = async (tab, owner, ref, { row, filling } = {}) => {
   if (!ref) throw new BridgeError('INVALID_REF', 'ref is missing', { next: 'Take it from browser_ax.' });
@@ -362,12 +364,12 @@ export const commands = {
   ax: (request) => readTab(request, async (tab, info) => ({ ...brief(info), ...(await takeSnapshot(tab, request.owner, request.args)) })),
 
   text: (request) => readTab(request, async (tab, info) => {
-    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref) : null;
+    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref, LOOKING) : null;
     return { ...brief(info), ...(await readPageText(tab, target, request.args)) };
   }),
 
   shot: (request) => readTab(request, async (tab, info) => {
-    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref) : null;
+    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref, LOOKING) : null;
     return { ...brief(info), ...(await screenshot(tab, target, request.args, owners.ownerOf(request.tabId) === request.owner.id)) };
   }),
 
@@ -389,7 +391,7 @@ export const commands = {
 
   scroll: (request) => actOnTab(request, async (tab) => {
     await emulateFocus(tab);
-    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref) : null;
+    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref, LOOKING) : null;
     const result = await scroll(tab, target, request.args, request.job);
     // Looking for something and reaching the end without it is an answer already.
     if (result.stopped === 'end') request.args = { ...request.args, expect: request.args.expect && { ...request.args.expect, timeoutMs: 300 } };
@@ -401,7 +403,7 @@ export const commands = {
     const target = await targetOf(tab, owner, args.ref, args);
     request.note({ target: named(target) });
     tab.fileChooser = null;
-    await clickTarget(tab, target, { button: args.button, count: args.double ? 2 : 1, modifiers: args.modifiers }, sending);
+    await clickTarget(tab, target, { button: args.button, count: args.double ? 2 : 1, modifiers: args.modifiers }, sending, () => targetOf(tab, owner, args.ref, args));
     return { target: named(target) };
   }),
 
@@ -422,7 +424,7 @@ export const commands = {
       try {
         const target = await targetOf(tab, request.owner, field.ref, { row: field.row, filling: filled.length > 0 });
         const entry = named(target);
-        const done = await fillField(tab, target, field, () => { sending(); request.note({ working: entry }); });
+        const done = await fillField(tab, target, field, () => { sending(); request.note({ working: entry }); }, () => targetOf(tab, request.owner, field.ref, { row: field.row, filling: filled.length > 0 }));
         filled.push({ ...entry, ...done });
         request.note({ working: undefined });
       } catch (error) {
@@ -455,7 +457,10 @@ export const commands = {
       await emulateFocus(tab);
       request.note({ opened: false });
       if (request.awake) sending();
-      const result = request.awake ? { loaded: await waitLoaded(tab, request.job) } : await navigate(tab, args, request.job, sending);
+      const result = request.awake ? { loaded: await waitLoaded(tab, request.job) } : await navigate(tab, args, request.job, sending).catch((error) => {
+        if (request.emptied && error.code === 'NAVIGATION_FAILED') error.next = `${error.next} The tab is empty now; browser_navigate {"action": "back"} brings its page back.`;
+        throw error;
+      });
       await assertReachable(tab).catch((error) => { throw new BridgeError(error.code, error.message, { next: error.next, data: { settled: true } }); });
       return { ...result, opened: true };
     }, { reachable: false });
@@ -490,11 +495,10 @@ export const commands = {
   upload: (request) => actOnTab(request, async (tab, sending) => {
     const { args, owner } = request;
     let target;
-    if (args.ref) target = await fileFieldFor(tab, await targetOf(tab, owner, args.ref, args), sending, (target) => request.note({ pressed: named(target) }));
+    if (args.ref) target = await fileFieldFor(tab, await targetOf(tab, owner, args.ref, args), sending, (button) => request.note({ pressed: named(button) }), () => targetOf(tab, owner, args.ref, args));
     else if (tab.fileChooser) target = { ...tab.fileChooser };
     else target = await theOnlyFileField(tab);
-    const result = await uploadFiles(tab, target, args.files, sending);
-    tab.fileChooser = null;
+    const result = await uploadFiles(tab, target, args.files, sending, (files) => { request.note({ files }); tab.fileChooser = null; });
     return result;
   }),
 

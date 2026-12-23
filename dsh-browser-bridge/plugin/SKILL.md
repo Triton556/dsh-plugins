@@ -29,7 +29,8 @@ browser_click {"tabId": 77, "ref": "s1e12", "expect": {"text": "Order saved"}}
 A reference works as long as its element and the row around it stay as they were, so older ones
 stay usable. After a change the answer shows what stands there now: compare it with what you
 meant, then use the new reference it gives you. Where a clock or a price never stands still,
-add the words that tell the row from the others: `{"ref": "s3e14", "row": "Lamp"}`.
+add the words that tell the row from the others: `{"ref": "s3e14", "row": "Lamp"}`. They speak
+for the row only; the button still has to say what it said.
 
 ## Whose tab
 

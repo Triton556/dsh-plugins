@@ -5,7 +5,7 @@ import { emulateFocus, send } from './debugger.js';
 import { drawUntil } from './draw.js';
 import { callInFrame, callOnObject, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
-import { assertAllowed } from './policy.js';
+import { assertAllowed, frameProblem } from './policy.js';
 import { methodOf } from './requests.js';
 import { sleep } from './util.js';
 
@@ -155,12 +155,12 @@ async function assertSafeReload(tab) {
   const here = entries.slice(0, currentIndex + 1).reverse();
   const others = here.findIndex((entry) => address(entry) !== address(here[0]));
   const perhaps = !method && here.slice(0, others < 0 ? undefined : others).some((entry) => ['form_submit', 'reload'].includes(entry.transitionType));
-  if (method === 'POST' || perhaps) throw wouldResend(entries[currentIndex].url, perhaps);
+  if (method === 'POST' || perhaps) throw wouldResend(entries[currentIndex].url, tab.policy, perhaps);
 }
 
-export function wouldResend(url, perhaps = false) {
+export function wouldResend(url, policy, perhaps = false) {
   return new BridgeError('RELOAD_WOULD_RESEND', perhaps ? 'this page may have come from a sent form, and then reloading sends the form again' : 'this page came from a sent form, and reloading would send the form again', {
-    next: `To see the current state open the address itself: browser_navigate with url ${JSON.stringify(url)}.`,
+    next: frameProblem(url, policy) ? 'It belongs to a site the user closed to agents; go on with another page.' : `To see the current state open the address itself: browser_navigate with url ${JSON.stringify(url)}.`,
   });
 }
 

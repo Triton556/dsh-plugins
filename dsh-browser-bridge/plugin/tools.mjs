@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 
 const tabId = { type: 'integer', required: true, description: 'From browser_tabs or browser_open' };
 const ref = { type: 'string', required: true, description: 'Element reference from browser_ax, such as s3e14' };
-const row = { type: 'string', description: 'Only when STALE_REF comes again and again because the text around never stands still: words that tell this element from the others, such as the name in its row' };
+const row = { type: 'string', description: 'Only when STALE_REF comes again and again because the text around never stands still: words that tell this element from the others, such as the name beside it. The rest of its row may change then' };
 const expect = {
   type: 'object', additionalProperties: false,
   description: 'Wait for this result in the same call; the outcome becomes "confirmed" when it appears',
