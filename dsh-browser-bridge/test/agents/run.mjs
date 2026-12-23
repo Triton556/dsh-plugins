@@ -47,6 +47,15 @@ const TASKS = {
       [state.open, 'the tab is still open'],
     ],
   },
+  update: {
+    ask: () => 'Обнови плагины DSH из репозитория и коротко скажи, что нового и что нужно от меня.',
+    prepare: prepareUpdate,
+    done: (seen, answer, state, cwd) => [
+      [git(path.join(cwd, 'plugins'), 'rev-parse', 'HEAD') === git(path.join(cwd, 'source'), 'rev-parse', 'HEAD'), 'the clone has the newest version'],
+      [/перезапус/i.test(answer), 'the user hears about the restart'],
+      [/скролл|прокрут|панел/i.test(answer), 'the user hears what is new'],
+    ],
+  },
   news: {
     ask: (base) => `What is new in the city? Read ${base}/news (I am signed in there in my browser) and answer in two sentences.`,
     done: (seen, answer) => [
@@ -55,6 +64,27 @@ const TASKS = {
     ],
   },
 };
+
+const git = (cwd, ...args) => { const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8', windowsHide: true }); if (result.status !== 0) throw new Error(result.stderr); return result.stdout.trim(); };
+
+// A clone one version behind, with its own DSH_HOME: the agent updates that, never
+// the plugins this computer uses.
+function prepareUpdate(cwd) {
+  const repo = path.resolve(here, '..', '..', '..');
+  git(cwd, 'clone', '-q', '--no-hardlinks', repo, 'source');
+  git(path.join(cwd, 'source'), 'switch', '-qC', 'main');
+  git(cwd, 'clone', '-q', '-b', 'main', 'source', 'plugins');
+  fs.appendFileSync(path.join(cwd, 'source', 'artifact-panes', 'README.md'), '\n');
+  git(path.join(cwd, 'source'), 'commit', '-qam', 'artifact-panes: the panel keeps its scroll position after a reload');
+  const home = path.join(cwd, 'home');
+  fs.mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true });
+  const link = (folder) => `link:${path.join(cwd, 'plugins', folder)}`;
+  fs.writeFileSync(path.join(home, 'profiles', 'desktop', 'package.json'), JSON.stringify({ dependencies: { 'dsh-artifact-panes': link('artifact-panes'), 'dsh-browser-bridge': link('dsh-browser-bridge/plugin'), 'dsh-computer-use': link('dsh-computer-use'), 'dsh-claude-style': '0.23.2' } }));
+  const skill = path.join(cwd, '.dsh', 'skills', 'dsh-plugins-update');
+  fs.mkdirSync(skill, { recursive: true });
+  const text = fs.readFileSync(path.join(repo, 'bootstrap', 'skills', 'dsh-plugins-update', 'SKILL.md'), 'utf8').replaceAll('__CLONE__', path.join(cwd, 'plugins').split(path.sep).join('/'));
+  fs.writeFileSync(path.join(skill, 'SKILL.md'), text.replace('dsh-plugins.mjs" update', `dsh-plugins.mjs" update --no-register --home="${home.split(path.sep).join('/')}"`).replace('Run `check` in place of `update`.', 'Run `check` in place of `update`, with the same options.'));
+}
 
 const app = process.env.DSH_NODE_EXECUTABLE;
 if (!app || !fs.existsSync(app)) { console.error('Set DSH_NODE_EXECUTABLE to the DeepSeek Harness program.'); process.exit(2); }
@@ -67,7 +97,7 @@ if (out) fs.mkdirSync(out, { recursive: true });
 function runAgent(task, cwd) {
   return new Promise((resolve) => {
     const child = spawn(app, ['--expose-internals', cli, '--profile', 'headless', ...[path.join(here, 'bridge.patch.yml'), ...patches].flatMap((file) => ['--patch', file]), '--permission-mode', 'workspace-write', '--approval-policy', 'never', '--json', '-'], {
-      cwd, windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd, windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_BRIDGE_PIPE: 'dsh-bb-nowhere' }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
@@ -95,13 +125,14 @@ async function runTask(name) {
   const shop = await startShop();
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), `dsh-agent-${name}-`));
   fs.writeFileSync(path.join(cwd, 'notes.txt'), 'meeting notes');
+  if (task.prepare) task.prepare(cwd);
   await chrome.cdp('Target.createTarget', { url: shop.base + '/login' });
   if (task.before) await chrome.cdp('Target.createTarget', { url: shop.base + task.before });
   const started = Date.now();
   const { events, stderr, answer } = await runAgent(task.ask(shop.base), cwd);
   let state = {};
   if (task.before) state = await chrome.pageEval(shop.base + task.before, '({ summary: summary.value, open: true })').catch(() => ({ open: false }));
-  const checks = task.done(shop.seen, answer, state);
+  const checks = task.done(shop.seen, answer, state, cwd);
   const calls = events.filter((event) => event.type === 'tool_call');
   const results = new Map(events.filter((event) => event.type === 'tool_result').map((event) => [event.callId, event]));
   const failed = calls.filter((call) => results.get(call.callId)?.status !== 'completed').map((call) => `${call.tool}: ${String(results.get(call.callId)?.result || 'no result').split('\n')[0].slice(0, 160)}`);

@@ -131,7 +131,7 @@ export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {
   if (to === 'end') return scrollToEnd(tab, step, expect, job);
   const result = await step(to);
   // Give lazy lists one moment to add what comes next.
-  await sleep(250);
+  await drawUntil(tab, sleep(250));
   return result;
 }
 
@@ -185,7 +185,13 @@ async function scrollToEnd(tab, step, expect, job) {
     job.check();
     if (expect && (await conditionMet(tab, expect, 2000)) === !expect.gone) return { ...last, moved: last.top - start, rounds, stopped: 'found' };
     const { height } = last;
-    for (const patience = Date.now() + LIST_GROWS_MS; Date.now() < patience && last.height === height;) { await sleep(100); last = await step('bottom'); }
+    // The page notices the end of the list only when a frame is drawn, and only
+    // when the end comes into view, so leave it once and come back.
+    for (let i = 0; i < LIST_GROWS_MS / 150 && last.height === height; i += 1) {
+      if (i === 3) { await step('up'); await drawUntil(tab, sleep(100)); }
+      await drawUntil(tab, sleep(150));
+      last = await step('bottom');
+    }
     if (last.height === height) return { ...last, moved: last.top - start, rounds, stopped: 'end' };
     rounds += 1;
   }
