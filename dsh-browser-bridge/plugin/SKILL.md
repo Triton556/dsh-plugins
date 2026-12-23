@@ -26,8 +26,9 @@ browser_click {"tabId": 77, "ref": "s1e12", "expect": {"text": "Order saved"}}
   s4e1 status "Order saved, number 4801" (new)
 ```
 
-A reference works until its element becomes something else, so older ones stay usable, also
-when numbers in its row go on changing.
+A reference works as long as its element and the row around it stay as they were, so older ones
+stay usable. After a change the answer shows what stands there now: compare it with what you
+meant, then use the new reference it gives you.
 
 ## Whose tab
 

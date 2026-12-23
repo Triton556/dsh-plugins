@@ -3,21 +3,25 @@
 // A reference such as s3e14 belongs to snapshot 3 of this tab for this agent. It
 // stays valid while the document, the element, its role and its name are the same,
 // and while it stands in the same row (same.js), so a whole form can be filled from
-// one snapshot.
+// one snapshot. After any change the agent gets a new reference with the present text.
 
 import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
 import { callOnObject, listFrames, objectOf } from './frames.js';
 import * as inPage from './in-page.js';
-import { sameThing } from './same.js';
-import { clip, quietly } from './util.js';
+import { identical, onlyNumbers, ownDoing, runs, still } from './same.js';
+import { clip, quietly, sleep } from './util.js';
 
-const KEEP = 12;           // snapshots remembered per agent and tab; each action adds one
+// Remembered per agent and tab. Every answer adds one, most of them small, and an
+// agent may work through a long form with the references of its first look.
+const KEEP = 60;
+const KEEP_ENTRIES = 20000;
 const CHANGES_SHOWN = 30;
 const NEW_PAGE_SHOWN = 40; // a page with no more than this is shown with its texts
 const DEFAULT_LIMIT = 250;
 const MAX_LIMIT = 1500;
 const OPTIONS_SHOWN = 12;
+const LAYOUT_MS = 15000;
 
 const ACTIONABLE = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'Date', 'DateTime', 'InputTime', 'ColorWell', 'PopUpButton', 'DisclosureTriangle']);
 const LANDMARK = new Set(['heading', 'dialog', 'alertdialog', 'alert', 'status', 'Iframe', 'IframePresentational']);
@@ -85,7 +89,10 @@ async function readTab(tab, mode, root) {
 async function keepSnapshot(key, entries) {
   const snapshot = { n: await nextNumber(), entries };
   entries.forEach((entry, i) => { entry.ref = `s${snapshot.n}e${i + 1}`; });
-  store.set(key, [...(store.get(key) || []), snapshot].slice(-KEEP));
+  const kept = [...(store.get(key) || []), snapshot].slice(-KEEP);
+  let size = kept.reduce((sum, item) => sum + item.entries.length, 0);
+  while (kept.length > 3 && size > KEEP_ENTRIES) size -= kept.shift().entries.length;
+  store.set(key, kept);
   return snapshot;
 }
 
@@ -195,7 +202,12 @@ async function readFrame(tab, frame, context) {
 
   const top = from ? nodes.find((node) => node.backendDOMNodeId === from) : nodes.find((node) => !node.parentId) || nodes[0];
   if (top) await visit(top, depth, false);
-  if (!layout) return;
+  if (!layout) {
+    // A page that is too busy for this still gets its outline, but the rows are not
+    // known, and resolveRef has to find out before anything is pressed.
+    for (const entry of entries.slice(start)) if (entry.frame === frame) entry.rowUnknown = true;
+    return;
+  }
   if (mode !== 'full' && !from) mergeClickable(entries, start, layout, frame, mode);
   const own = entries.slice(start).filter((entry) => entry.frame === frame);
   for (const entry of own) {
@@ -282,7 +294,7 @@ async function childFrames(tab, frame, frames) {
 // announce. Chrome knows which elements listen for clicks or show a hand cursor.
 async function pageLayout(tab, frame) {
   let captured;
-  try { captured = await send(tab, 'DOMSnapshot.captureSnapshot', { computedStyles: ['cursor'] }, { sessionId: frame.sessionId, timeoutMs: 8000 }); }
+  try { captured = await send(tab, 'DOMSnapshot.captureSnapshot', { computedStyles: ['cursor'] }, { sessionId: frame.sessionId, timeoutMs: LAYOUT_MS }); }
   catch (error) { if (error.code === 'CHROME_ERROR' || error.code === 'PAGE_NOT_RESPONDING') return null; throw error; }
   const { strings, documents } = captured;
   const document = documents.find((item) => strings[item.frameId] === frame.frameId) || null;
@@ -408,9 +420,12 @@ function find(owner, tabId, ref) {
   return entry;
 }
 
+const WATCH_MS = 1100; // most counters run once a second
+
 // Checks that the reference still means what the agent saw, and returns the
 // element ready for use. A changed element comes back with a new reference.
-export async function resolveRef(tab, owner, ref, { told = false } = {}) {
+// `filling`: an earlier field of the same call was just set.
+export async function resolveRef(tab, owner, ref, { filling = false } = {}) {
   const entry = find(owner, tab.tabId, ref);
   if (!entry.backendNodeId) throw new BridgeError('INVALID_REF', `${ref} has no element behind it`, { next: 'Use the element next to it.' });
   const { frames } = await listFrames(tab);
@@ -418,43 +433,68 @@ export async function resolveRef(tab, owner, ref, { told = false } = {}) {
   const gone = () => new BridgeError('STALE_REF', `${ref} (${entry.role} ${JSON.stringify(entry.name)}) is no longer in the page`, { next: 'The page changed. Read it again with browser_ax.' });
   if (!frame) throw gone();
   const objectId = await objectOf(tab, frame, entry.backendNodeId);
-  if (!objectId) throw gone();
-  // `told`: the agent sees the present text now, so a number that goes on running
-  // does not make the new reference stale again.
-  const changed = async (now) => {
-    const snapshot = await keepSnapshot(`${owner.id}|${tab.tabId}`, [{ ...now, near: now.row && clip(now.row, 80), told: true }]);
-    const [shown] = snapshot.entries;
-    return new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}`, {
-      next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.`,
-    });
-  };
-  if (entry.axRole !== 'clickable') {
+  // Chrome still knows an element that the page has thrown away.
+  if (!objectId || !(await callOnObject(tab, frame, objectId, inPage.isThere))) throw gone();
+
+  // The parts that are compared: the name, for a clickable its own words, and the row.
+  const nameNow = async () => {
+    if (entry.axRole === 'clickable') return { entry: {} };
     const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId: entry.backendNodeId, fetchRelatives: false }, frame);
-    const now = nodes.find((node) => node.backendDOMNodeId === entry.backendNodeId) || nodes[0];
-    const role = now ? roleOf(now) : '';
-    const name = now ? nameOf(now) : '';
-    if (role !== entry.axRole || (!SPOKEN.has(entry.axRole) && name !== entry.name)) throw await changed({ ...describe(now || {}, role, frame, 0, 'interactive'), row: entry.row, inRow: entry.inRow });
-  }
+    const node = nodes.find((item) => item.backendDOMNodeId === entry.backendNodeId) || nodes[0] || {};
+    return { entry: describe(node, roleOf(node), frame, 0, 'interactive'), called: { parts: [nameOf(node)], cut: false } };
+  };
+  const look = async () => {
+    const [{ entry: now, called }, layout] = await Promise.all([nameNow(), pageLayout(tab, frame)]);
+    const drawn = layout && layout.around(entry.backendNodeId);
+    return { now, called, layout, drawn, at: Date.now(), itself: drawn && drawn.own.words, inRow: drawn && drawn.row && drawn.row.words };
+  };
+  const { entry: named, called } = await nameNow();
+  const sameName = !called || (named.axRole === entry.axRole
+    && (SPOKEN.has(entry.axRole) || named.name === entry.name || Boolean(entry.running && onlyNumbers({ parts: [entry.name] }, called))));
+  let sameWords = !entry.rowUnknown;
   if (entry.itself || entry.inRow) {
     const seen = await callOnObject(tab, frame, objectId, inPage.lettersAround);
-    const letters = (text) => text.replace(/\s+/g, '').toLowerCase();
-    const asBefore = ({ parts, cut }, text) => (cut ? text.startsWith(letters(parts.join(''))) : text === letters(parts.join('')));
-    // The quick look failed. Hidden words, slots and lists make it fail on a page that
-    // did not change, so now compare what Chrome draws with what it drew before.
-    if ((entry.itself && !asBefore(entry.itself, seen.own)) || (entry.inRow && !asBefore(entry.inRow, seen.row))) {
-      const layout = await pageLayout(tab, frame);
-      const now = layout && layout.around(entry.backendNodeId);
-      const same = (before, after) => after && sameThing(before.parts, after.words.parts, after.others(), { cut: before.cut || after.words.cut, told: told || entry.told });
-      if (now && ((entry.itself && !same(entry.itself, now.own)) || (entry.inRow && !same(entry.inRow, now.row)))) {
-        throw await changed({
-          ...entry, ...(entry.itself ? { name: clip(now.own.text, 80), itself: now.own.words } : {}),
-          row: now.row ? now.row.text : undefined, inRow: now.row ? now.row.words : undefined,
-        });
-      }
-      // The other references into this row start from its present text.
-      if (now && entry.itself) Object.assign(entry.itself, now.own.words);
-      if (now && entry.inRow && now.row) Object.assign(entry.inRow, now.row.words);
-    }
+    const squeezed = (text) => text.replace(/\s+/g, '').toLowerCase();
+    const asBefore = ({ parts, cut }, text) => (cut ? text.startsWith(squeezed(parts.join(''))) : text === squeezed(parts.join('')));
+    sameWords = (!entry.itself || asBefore(entry.itself, seen.own)) && (!entry.inRow || asBefore(entry.inRow, seen.row));
   }
-  return { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
+  const target = { ref, entry, frame, objectId, backendNodeId: entry.backendNodeId, role: entry.role, name: entry.name };
+  if (sameName && sameWords) return target;
+
+  // The quick look differs. Hidden words, slots and lists make it differ on a page that
+  // did not change, so now compare what Chrome draws with what it drew before.
+  const first = await look();
+  // Not being able to check is no permission.
+  if (!first.layout) throw new BridgeError('PAGE_NOT_RESPONDING', `the page is too busy to make sure that ${ref} is still what you saw; nothing was sent to it`, { next: 'Wait a little and repeat the call.' });
+  if (!first.drawn) throw new BridgeError('TARGET_HIDDEN', `${ref} (${entry.role} ${JSON.stringify(entry.name)}) is not visible now, and what stood around it has changed`, { next: 'It may sit in a closed menu or panel. Open that first, then read the tab again.' });
+  const agrees = (before, now, side) => {
+    if (!before) return true;
+    if (!now) return false;
+    const others = first.drawn[side].others();
+    return identical(before, now) || still(before, now, others) || (filling && ownDoing(before, now, others));
+  };
+  if (sameName && !entry.rowUnknown && agrees(entry.itself, first.itself, 'own') && agrees(entry.inRow, first.inRow, 'row')) return target;
+
+  // Tell the agent what it is now. Where only numbers changed, watch them for a moment:
+  // if they run by themselves, the new reference allows for it.
+  let last = first;
+  const running = {};
+  const numbersOnly = (before, now) => !before || (now && (identical(before, now) || onlyNumbers(before, now)));
+  if ((!called || named.axRole === entry.axRole) && numbersOnly(called && { parts: [entry.name] }, first.called) && numbersOnly(entry.itself, first.itself) && numbersOnly(entry.inRow, first.inRow)) {
+    await sleep(WATCH_MS);
+    last = await look();
+    for (const side of ['called', 'itself', 'inRow']) if (first[side] && last[side]) running[side] = runs(first[side], last[side], last.at - first.at, last.at);
+  }
+  const { drawn, now } = last;
+  const present = {
+    ...entry, ...now, near: undefined, rowUnknown: !drawn, frame, backendNodeId: entry.backendNodeId,
+    ...(entry.itself && drawn ? { name: clip(drawn.own.text, 80), itself: { ...last.itself, running: running.itself } } : {}),
+    running: running.called, row: drawn && drawn.row ? drawn.row.text : undefined, inRow: last.inRow ? { ...last.inRow, running: running.inRow } : undefined,
+  };
+  if (present.row) present.near = clip(present.row, 80);
+  const snapshot = await keepSnapshot(`${owner.id}|${tab.tabId}`, [present]);
+  const [shown] = snapshot.entries;
+  throw new BridgeError('STALE_REF', `${ref} changed: it was ${words(entry).trim()}${entry.row ? ` in ${JSON.stringify(clip(entry.row, 80))}` : ''}, now it is ${line(shown)}`, {
+    next: `If this is still the element you want, use ${shown.ref}; otherwise read the tab again.`,
+  });
 }

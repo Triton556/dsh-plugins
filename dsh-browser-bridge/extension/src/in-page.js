@@ -28,12 +28,14 @@ export function readText(limit, offset) {
       add(!raw || raw.endsWith('\n') ? text.replace(/^ /, '') : text);
       return;
     }
-    if (node.nodeType !== 1 || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(node.tagName)) return;
+    // In a drawing or a formula the names are written small.
+    if (node.nodeType !== 1 || ['script', 'style', 'noscript', 'template', 'title', 'desc', 'defs'].includes(node.localName)) return;
+    const drawing = !(node instanceof HTMLElement);
     if (node.tagName === 'BR') { add('\n'); return; }
     const { display } = getComputedStyle(node);
     // An element without a box of its own (a slot, for one) still shows its content.
     if (display !== 'contents' && !node.checkVisibility()) return;
-    const inline = /^(inline|contents)/.test(display);
+    const inline = drawing || /^(inline|contents)/.test(display);
     const cell = display === 'table-cell';
     if (!inline && !cell && raw && !raw.endsWith('\n')) add('\n');
     if (!mixed.has(node) && !inline) add(node.innerText);
@@ -87,13 +89,17 @@ export function checkTarget() {
   return true;
 }
 
+export function isThere() {
+  return this.isConnected;
+}
+
 export function centerTarget() {
   const element = this instanceof Element ? this : this.parentElement;
   element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 }
 
-// Would a click that lands on `hit` reach this element? 'yes', 'no', or, when
-// something inside the element takes the click first, a mark of that something. A card
+// Would a click that lands on `hit` reach this element? 'yes', 'no', 'behind' when the
+// element has a gap there, such as a round corner, or, when something inside the element takes the click first, a mark of that something. A card
 // has a button of its own that must not be pressed by accident; a tab or a menu entry
 // is often filled by its own link, and then that link is the way to use it.
 export function reaches(hit) {
@@ -101,21 +107,61 @@ export function reaches(hit) {
   const up = (node) => node.assignedSlot || node.parentNode || node.host || null;
   const acts = (node) => node instanceof Element && (node.tagName === 'LABEL' ? Boolean(node.control)
     : node.matches('a[href], button, input, select, textarea, summary, [onclick], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"], [role="treeitem"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'));
-  let part = null; // the outermost one: a label and its checkbox are one thing
+  let part = null; // the innermost one: it gets the click first
   for (let node = hit; node; node = up(node)) {
     if (node === target) {
       if (!part) return 'yes';
-      const box = part.getBoundingClientRect();
-      return [part.tagName, box.x, box.y, box.width, box.height].join(' ');
+      // A label and its field are one thing.
+      const label = part.labels && [...part.labels].find((item) => target.contains(item));
+      const box = (label || part).getBoundingClientRect();
+      return [(label || part).tagName, box.x, box.y, box.width, box.height].join(' ');
     }
-    if (acts(node) && !(node.tagName === 'LABEL' && node.control === target)) part = node;
+    if (!part && acts(node) && !(node.tagName === 'LABEL' && node.control === target)) part = node;
   }
   const label = hit instanceof Element ? hit.closest('label') : hit.parentElement && hit.parentElement.closest('label');
   if (label && label.control === target) return 'yes';
   // A picture or a caption inside a button lets the button take the click.
   const button = target.closest('a, button, label, summary, [role="button"], [role="link"], [role="tab"], [role="option"], [onclick]');
-  for (let node = target; node; node = up(node)) if (node === hit) return Boolean(button && button.contains(hit) || button === hit) ? 'yes' : 'no';
+  for (let node = target; node; node = up(node)) if (node === hit) return Boolean(button && button.contains(hit) || button === hit) ? 'yes' : 'behind';
   return 'no';
+}
+
+// Where the element's own words stand, as a share of its box: an entry of a tree or a
+// menu holds the entries below it, and a person clicks on its name. With a `hit`:
+// does a click there land on those words?
+export function ownWords(hit) {
+  const target = this instanceof Element ? this : this.parentElement;
+  const entry = target.matches('[role="treeitem"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], [role="option"]');
+  const walker = document.createTreeWalker(target, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+    if (node.nodeType === 3) return node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    if (node.matches('ul, ol, [role="group"], [role="menu"], [role="tree"], [role="listbox"], [role="treeitem"], [role="menuitem"], [role="option"]')) return NodeFilter.FILTER_REJECT;
+    return !entry && node.matches('a[href], button, input, select, textarea, label, [onclick], [role="button"], [role="link"]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+  });
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const [words] = range.getClientRects();
+    if (!words || words.width < 2 || words.height < 2) continue;
+    if (hit) return text.parentElement.contains(hit) || hit === text;
+    const box = target.getBoundingClientRect();
+    return [(words.x + words.width / 2 - box.x) / box.width, (words.y + words.height / 2 - box.y) / box.height];
+  }
+  return hit ? false : null;
+}
+
+// The page drew the element anew under the mouse. Is `hit`, or something around it,
+// the same thing again, in the same surroundings?
+export function redrawnAs(hit, rowLetters) {
+  const old = this instanceof Element ? this : this.parentElement;
+  const same = (node) => node.tagName === old.tagName && node.textContent.trim() === old.textContent.trim()
+    && ['role', 'type', 'name', 'href', 'aria-label', 'title', 'value'].every((name) => node.getAttribute(name) === old.getAttribute(name));
+  for (let node = hit instanceof Element ? hit : hit.parentElement; node; node = node.parentElement) {
+    if (!same(node)) continue;
+    if (!rowLetters) return true;
+    const row = node.parentElement && node.parentElement.closest('li, tr, article, [role="row"], [role="listitem"], [role="option"], [role="article"]');
+    return Boolean(row) && row.innerText.replace(/\s+/g, '').toLowerCase().startsWith(rowLetters);
+  }
+  return false;
 }
 
 // The words of an element and of the row it stands in, without spaces.
@@ -169,6 +215,12 @@ export function focusedEditable() {
   const typed = active.isContentEditable || active.tagName === 'TEXTAREA'
     || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color'].includes(active.type));
   return !typed || active.readOnly || active.disabled ? 'other' : active.tagName === 'INPUT' ? 'line' : active.isContentEditable ? 'rich' : 'text';
+}
+
+export function focusedFrameElement() {
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  return active;
 }
 
 export function selectAllText() {

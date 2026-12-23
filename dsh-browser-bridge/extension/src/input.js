@@ -5,7 +5,7 @@
 import { BridgeError } from './errors.js';
 import { emulateFocus, send } from './debugger.js';
 import { drawUntil } from './draw.js';
-import { assertFrameAllowed, callInFrame, callOnObject, listFrames } from './frames.js';
+import { assertFrameAllowed, callInFrame, callOnObject, findInFrame, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
 import { said, sleep } from './util.js';
 
@@ -82,13 +82,13 @@ async function press(tab, item, sessionId) {
 
 export async function pressKeys(tab, keys, sending, progress = () => {}) {
   const items = parseKeys(keys);
-  let { sessionId, frame } = await focusedFrame(tab);
+  let { sessionId, frame, single } = await focusedFrame(tab);
   await readyForInput(tab, frame);
   sending();
   const pressed = [];
   for (const [i, item] of items.entries()) {
-    // TAB may lead into another frame, which has rules and a session of its own.
-    if (i && items[i - 1].key === 'Tab') ({ sessionId } = await focusedFrame(tab));
+    // A key may lead into another frame, which has rules and a session of its own.
+    if (i && !single) ({ sessionId, single } = await focusedFrame(tab));
     pressed.push(item.combo);
     progress(pressed);
     await press(tab, item, sessionId);
@@ -100,12 +100,28 @@ export async function pressKeys(tab, keys, sending, progress = () => {}) {
 // session, and the top session does not pass keys on to it. The rules of the user
 // hold for every frame, also for those that share the session of the page.
 async function focusedFrame(tab) {
-  const { frames } = await listFrames(tab);
-  const states = await Promise.all(frames.map((frame) => callInFrame(tab, frame, inPage.focusedEditable).catch(() => 'none')));
+  const { frames, closed } = await listFrames(tab);
+  const states = await Promise.all(frames.map((frame) => callInFrame(tab, frame, inPage.focusedEditable).catch((error) => { if (error.code === 'DIALOG_OPEN' || error.code === 'TAB_CLOSED') throw error; return 'none'; })));
+  const single = frames.length === 1 && !closed.length;
+  const answer = (at, kind) => {
+    assertFrameAllowed(tab, frames[at]);
+    return { sessionId: frames[at].sessionId, kind, frame: frames[at], single };
+  };
   const at = states.findLastIndex((state) => state !== 'none' && state !== 'frame');
-  if (at < 0) return { sessionId: '', kind: 'none', frame: frames[0] };
-  assertFrameAllowed(tab, frames[at]);
-  return { sessionId: frames[at].sessionId, kind: states[at], frame: frames[at] };
+  if (at >= 0) return answer(at, states[at]);
+  const outer = states.lastIndexOf('frame');
+  if (outer < 0) return { sessionId: '', kind: 'none', frame: frames[0], single };
+  // The focus is in a frame that names no element: nothing in it is chosen, it did not
+  // answer, or it is closed to agents and therefore in no list. Keys would reach it.
+  const { sessionId, frameId } = frames[outer];
+  const focused = await findInFrame(tab, frames[outer], inPage.focusedFrameElement);
+  for (const inner of [...closed.filter((item) => item.sessionId === sessionId), ...frames.filter((item) => item.parent === frameId)]) {
+    const owner = await send(tab, 'DOM.getFrameOwner', { frameId: inner.frameId }, { sessionId }).catch((error) => { if (error.code !== 'CHROME_ERROR') throw error; return {}; });
+    if (!focused || owner.backendNodeId !== focused.backendNodeId) continue;
+    if (inner.problem) throw inner.problem;
+    return answer(frames.indexOf(inner), 'none');
+  }
+  return { sessionId, kind: 'none', frame: frames[outer], single };
 }
 
 // Types like a person: every character is a key press, so suggestions, masks and
@@ -166,6 +182,7 @@ export async function clickTarget(tab, target, { button = 'left', count = 1, mod
   // slides up. So look again before pressing.
   for (let i = 0; i < 3; i += 1) {
     await drawUntil(tab, send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mask }, { sessionId }));
+    if (await redrawnInPlace(tab, target, x, y)) break;
     const again = await pointOn(tab, target).catch((error) => { throw notPressed(error); });
     if (again.x === x && again.y === y) break;
     ({ x, y } = again);
@@ -175,6 +192,17 @@ export async function clickTarget(tab, target, { button = 'left', count = 1, mod
     await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mousePressed', buttons: { left: 1, right: 2, middle: 4 }[button] }, { sessionId });
     await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mouseReleased', buttons: 0 }, { sessionId });
   }
+}
+
+// Some pages draw a button anew when the mouse comes over it. If the same button is in
+// the same place again, pressing there is what was asked for.
+async function redrawnInPlace(tab, target, x, y) {
+  if (await callOnObject(tab, target.frame, target.objectId, inPage.isThere)) return false;
+  const { cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, target.frame);
+  const { inRow } = target.entry || {};
+  const row = inRow ? inRow.parts.join('').replace(/\s+/g, '').toLowerCase() : ''; // chrome.debugger turns null into undefined
+  if ((await hitAt(tab, target, x + visual.pageX, y + visual.pageY, inPage.redrawnAs, row)).ok) return true;
+  throw notPressed(new BridgeError('STALE_REF', `${target.ref} (${target.role} ${JSON.stringify(target.name)}) was replaced when the mouse came over it; nothing was pressed`, { next: 'Read the tab again with browser_ax.' }));
 }
 
 // Only the mouse has moved so far, so this is still a refusal, not an unknown outcome.
@@ -199,7 +227,7 @@ export async function pointOn(tab, target) {
   if (!result.point) {
     // A sticky header may cover the edge the element was scrolled to.
     await callOnObject(tab, target.frame, target.objectId, inPage.centerTarget);
-    result = await tryPoints(tab, target);
+    result = await tryPoints(tab, target, true);
   }
   if (result.point) return result.point;
   if (!result.seen) {
@@ -208,12 +236,13 @@ export async function pointOn(tab, target) {
   throw new BridgeError('TARGET_COVERED', `${target.ref} (${target.role} ${JSON.stringify(target.name)}) is covered by ${result.cover}`, { next: 'Close or scroll away what covers it, then try again.' });
 }
 
-async function tryPoints(tab, target) {
+async function tryPoints(tab, target, last = false) {
   const quads = await stableQuads(tab, target);
   const { cssLayoutViewport: view, cssVisualViewport: visual } = await send(tab, 'Page.getLayoutMetrics', {}, target.frame);
   let cover = 'another element';
   let seen = false;
   const inner = []; // points where a part of the element takes the click
+  let blocked = false; // something that does not belong to the element lies over it
   for (const quad of quads) {
     const xs = [quad[0], quad[2], quad[4], quad[6]];
     const ys = [quad[1], quad[3], quad[5], quad[7]];
@@ -230,15 +259,27 @@ async function tryPoints(tab, target) {
         const above = await coveredFrame(tab, target.frame, point);
         if (!above) return { point, seen };
         cover = above;
-        inner.length = 0;
+        blocked = true;
         break;
       }
-      if (hit.inner) inner.push({ point, by: hit.inner });
+      if (hit.inner) inner.push({ point, by: hit.inner }); else if (!hit.behind) blocked = true;
       if (fx === 0.5 && fy === 0.5) cover = hit.cover;
     }
   }
+  if (!last) return { point: null, seen, cover };
   // One single part fills the whole element: then using it is using the element.
-  if (inner.length && inner.every(({ by }) => by === inner[0].by) && !(await coveredFrame(tab, target.frame, inner[0].point))) return { point: inner[0].point, seen };
+  if (inner.length && !blocked && inner.every(({ by }) => by === inner[0].by) && !(await coveredFrame(tab, target.frame, inner[0].point))) return { point: inner[0].point, seen };
+  // An entry that holds other entries is used by its own name.
+  const spot = quads.length === 1 && await callOnObject(tab, target.frame, target.objectId, inPage.ownWords);
+  if (spot) {
+    const [left, top] = [Math.min(quads[0][0], quads[0][6]), Math.min(quads[0][1], quads[0][3])];
+    const [right, bottom] = [Math.max(quads[0][2], quads[0][4]), Math.max(quads[0][5], quads[0][7])];
+    const point = { x: Math.floor(left + (right - left) * spot[0]), y: Math.floor(top + (bottom - top) * spot[1]) };
+    if (point.x >= 0 && point.y >= 0 && point.x < view.clientWidth && point.y < view.clientHeight) {
+      const hit = await hitAt(tab, target, point.x + visual.pageX, point.y + visual.pageY, inPage.ownWords);
+      if (hit.ok && !(await coveredFrame(tab, target.frame, point))) return { point, seen };
+    }
+  }
   return { point: null, seen, cover };
 }
 
@@ -256,7 +297,7 @@ async function stableQuads(tab, target) {
   return JSON.parse(last);
 }
 
-async function hitAt(tab, target, x, y) {
+async function hitAt(tab, target, x, y, question = inPage.reaches, ...more) {
   let node;
   try { node = await send(tab, 'DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false }, target.frame); }
   catch (error) { if (error.code !== 'CHROME_ERROR') throw error; return { ok: false, cover: 'something outside the page' }; }
@@ -266,9 +307,10 @@ async function hitAt(tab, target, x, y) {
     // another frame cannot be resolved there, and it is not our target either.
     const executionContextId = tab.worlds.get(`${target.frame.sessionId}:${target.frame.frameId}:${target.frame.loaderId}`);
     const { object } = await send(tab, 'DOM.resolveNode', { backendNodeId: node.backendNodeId, executionContextId }, target.frame);
-    answer = await callOnObject(tab, target.frame, target.objectId, inPage.reaches, { objectId: object.objectId });
+    answer = await callOnObject(tab, target.frame, target.objectId, question, { objectId: object.objectId }, ...more);
   } catch (error) { if (error.code !== 'CHROME_ERROR') throw error; }
-  return answer === 'yes' ? { ok: true } : { ok: false, ...(answer === 'no' ? {} : { inner: answer }), cover: await nameOfNode(tab, target.frame, node.backendNodeId) };
+  if (answer === 'yes' || answer === true) return { ok: true };
+  return { ok: false, ...(answer === 'behind' ? { behind: true } : typeof answer === 'string' && answer !== 'no' ? { inner: answer } : {}), cover: await nameOfNode(tab, target.frame, node.backendNodeId) };
 }
 
 async function nameOfNode(tab, frame, backendNodeId) {

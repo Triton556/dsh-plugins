@@ -114,15 +114,19 @@ function update() {
   if (dry) { say('Dry run: nothing was changed.'); return 0; }
   git('merge', '--ff-only', '--quiet', target);
   remember({ previous: before, applied: state.applied || before });
-  return handOver(before);
+  // Files that came by hand meanwhile were never applied either.
+  return handOver(state.applied);
 }
 
 async function rollback() {
   assertClean('The rollback');
   assertBranch('The rollback');
-  const { previous } = state;
-  if (!previous) throw new Stop('There is no earlier version to go back to: no update has run on this computer.');
   const before = git('rev-parse', 'HEAD');
+  // Files that were brought by hand and never applied: the version in use is the last
+  // applied one, and one step back leads there.
+  const inUse = state.applied && state.applied !== before && isAncestor(state.applied, before);
+  const previous = inUse ? state.applied : state.previous;
+  if (!previous) throw new Stop('There is no earlier version to go back to: no update has run on this computer.');
   if (previous === before) throw new Stop(`This already is the version before the last update (${short(before)}).`);
   const own = commits(`${previous}..${before}`, '%h %s', '--not', `origin/${BRANCH}`).trim();
   if (own) throw new Stop(`The rollback stopped: it would drop these commits, which exist only on this computer:\n  ${own}\nAsk the user what to do with them.`);
@@ -130,7 +134,7 @@ async function rollback() {
   if (dry) { say('Dry run: nothing was changed.'); return 0; }
   const knowsThisScript = run('git', ['cat-file', '-e', `${previous}:bootstrap/dsh-plugins.mjs`], { quiet: true }).ok;
   git('reset', '--keep', previous);
-  if (knowsThisScript) return handOver(before);
+  if (knowsThisScript) return handOver(state.applied || before);
   remember({ applied: previous, restartSince: undefined, reloadDue: undefined });
   return backToVersionOne();
 }
@@ -138,7 +142,10 @@ async function rollback() {
 // The version before this script existed had another host. Its registration is the
 // same file, whose text was kept when the new host took over.
 function backToVersionOne() {
-  if (state.oldManifest) fs.writeFileSync(state.oldManifest.file, state.oldManifest.text);
+  for (const { file, text } of [state.oldManifest, ...(state.oldSkills || [])].filter(Boolean)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  }
   say('The files of the earlier version are back. It has no installer, so the rest is by hand.');
   forUser('Press Reload on DSH Browser Bridge in chrome://extensions.');
   forUser('Restart DeepSeek Harness.');
@@ -218,13 +225,17 @@ async function reloadExtension(bridge) {
   if (!held?.ok || held.data.tabs.length) return;
   if (!(await bridge.askAcrossVersions('extension.reload'))?.ok) return;
   say('Chrome reloads the extension.');
-  for (let i = 0; i < 40 && !(await extensionIsReloaded(bridge)); i += 1) await new Promise((resolve) => setTimeout(resolve, 500));
+  for (let i = 1; i <= 40 && !(await extensionIsReloaded(bridge)); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // With two Chrome profiles the other one may have taken over, and needs it as well.
+    if (i % 8 === 0 && (await bridge.askAcrossVersions('overview'))?.data?.tabs.length === 0) await bridge.askAcrossVersions('extension.reload');
+  }
 }
 
 async function checkReload(bridge) {
   if (!state.reloadDue) return;
   if (await extensionIsReloaded(bridge)) { remember({ reloadDue: undefined }); return; }
-  if (!todo.user.some((text) => /press Reload/i.test(text))) forUser('When no agent works in Chrome, press Reload on DSH Browser Bridge in chrome://extensions: Chrome still runs its files from before the update.');
+  if (!todo.user.some((text) => /press Reload/i.test(text))) forUser('When no agent works in Chrome, press Reload on DSH Browser Bridge in chrome://extensions, in every Chrome profile that has it: Chrome may still run its files from before the update.');
 }
 
 const bridgeVersion = () => readJson(path.join(ROOT, 'dsh-browser-bridge/plugin/package.json')).version;
@@ -253,10 +264,12 @@ function removeOldSkillCopies() {
   for (const [name, source, folder] of Object.entries(OLD_COPIES).flatMap((copy) => [[...copy, 'skills'], [...copy, '.dsh/skills']])) {
     const file = path.join(home, folder, name, 'SKILL.md');
     if (!fs.existsSync(file)) continue;
-    const mine = hash(fs.readFileSync(file, 'utf8'));
+    const text = fs.readFileSync(file, 'utf8');
+    const mine = hash(text);
     const ours = run('git', ['log', '--format=%H', '--diff-filter=AM', '--', source], { quiet: true }).text.split('\n').filter(Boolean)
       .some((commit) => hash(run('git', ['show', `${commit}:${source}`], { quiet: true }).text) === mine);
     if (!ours) { forUser(`Skill "${name}" in ${path.dirname(path.dirname(file))} was edited by hand and may contradict the new plugin. Decide whether to keep it.`); continue; }
+    remember({ oldSkills: [...(state.oldSkills || []).filter((copy) => copy.file !== file), { file, text }] }); // for a rollback
     fs.rmSync(file);
     if (!fs.readdirSync(path.dirname(file)).length) fs.rmdirSync(path.dirname(file));
     say(`The old copy of skill "${name}" is removed; the plugin brings its own.`);

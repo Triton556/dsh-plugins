@@ -62,7 +62,8 @@ function fromChrome(error, method) {
   let text = String((error && error.message) || error);
   try { text = JSON.parse(text).message || text; } catch { /* already plain text */ }
   if (/no tab with (given )?id/i.test(text)) return closedError();
-  if (/detached|not attached|target closed|session with given id not found/i.test(text)) {
+  // Not "Node is detached from document", which is only about an element.
+  if (/^detached|debugger is not attached|detached while|target closed|session with given id not found/i.test(text)) {
     return new BridgeError('SESSION_LOST', 'the connection to the page was lost', { next: 'Repeat the call; the bridge reconnects by itself.' });
   }
   return new BridgeError('CHROME_ERROR', `${method}: ${text}`.slice(0, 300));
@@ -93,7 +94,7 @@ export async function send(tab, method, params = {}, { sessionId = '', timeoutMs
   catch (error) {
     const known = fromChrome(error, method);
     // Whatever ended the session, the next call has to open a new one.
-    if (known.code === 'SESSION_LOST' && !sessionId && !tab.gone) end(tab, known);
+    if (known.code === 'SESSION_LOST' && !sessionId && !tab.gone) { end(tab, known); chrome.debugger.detach({ tabId: tab.tabId }).catch(() => {}); }
     throw known;
   } finally { clearTimeout(timer); if (interrupt) tab.interrupts.delete(interrupt); }
 }
@@ -289,6 +290,6 @@ export function listenToChrome() {
 
 export function stoppedError() {
   return new BridgeError('STOPPED_BY_USER', 'the user stopped browser control in Chrome', {
-    next: 'Tell the user and ask before continuing. Once they agree, browser_claim on your tab, or on any tab from browser_tabs, lifts the stop.',
+    next: 'Tell the user and ask before continuing. Once they agree, go on with browser_claim on a tab, or with browser_open and "resume": true.',
   });
 }

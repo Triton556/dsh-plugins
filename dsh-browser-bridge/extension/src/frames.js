@@ -28,7 +28,7 @@ export async function listFrames(tab) {
     const walk = (node, parent) => {
       const { id, loaderId, url } = node.frame;
       const problem = frameProblem(url, tab.policy);
-      if (problem) { skipped.push(problem.message); closed.push({ frameId: id, message: problem.message, sessionId: node === frameTree ? above : sessionId }); return; }
+      if (problem) { skipped.push(problem.message); closed.push({ frameId: id, problem, sessionId: node === frameTree ? above : sessionId }); return; }
       if (!readable(url) || frames.length >= MAX_FRAMES) { skipped.push(url.slice(0, 80)); return; }
       frames.push({ sessionId, frameId: id, loaderId, url, parent });
       for (const child of node.childFrames || []) walk(child, id);

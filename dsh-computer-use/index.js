@@ -477,7 +477,7 @@ export const TOOLS = [
 
 // ---------------------------------------------------------------------- wiring
 export function apply(ctx, config = {}) {
-  import('../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ });
+  ctx.inject?.(['webServer'], () => { import('../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ }); });
   // The tools service may not exist yet when the bundle applies; cordis injects it
   // and calls us once it does (same pattern as dsh-artifact-panes).
   if (typeof ctx.inject !== 'function') {

@@ -18,7 +18,7 @@ import { bridgeAddress } from '../plugin/pipe.mjs';
 import { createStatusReader } from '../plugin/status.mjs';
 import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from '../plugin/tools.mjs';
 import { findNode, launcherText, layout } from '../setup.mjs';
-import { sameThing } from '../extension/src/same.js';
+import { identical, ownDoing, runs, still } from '../extension/src/same.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -217,22 +217,26 @@ test('broker: another Chrome profile is not used without asking, agent by agent'
   const personal = profileHost('personal');
   await ready(personal);
   assert.equal((await broker.request({ op: 'overview' })).at, 'personal', 'the line in DSH goes on');
-  // "a" looks at the status first: that is the notice, not the consent.
-  assert.equal((await a('status')).otherProfile, 'changed');
-  await assert.rejects(a('open'), { code: 'BROWSER_CHANGED' });
-  assert.equal((await a('status')).otherProfile, 'accepted');
+  const codeIn = (error) => /"accept": "(\w+)"/.exec(error.next)[1];
+  const refused = async (ask) => { try { await ask; } catch (error) { assert.equal(error.code, 'BROWSER_CHANGED'); return error; } return assert.fail('not refused'); };
+  // Asking for the status, even twice, is not a consent; the code from the answer is.
+  const [first, second] = await Promise.all([a('status'), a('status')]);
+  assert.equal(first.otherProfile.code, second.otherProfile.code);
+  const code = codeIn(await refused(a('open')));
+  assert.equal(code, first.otherProfile.code);
+  await refused(broker.request({ op: 'open', owner: { id: 'a' }, accept: 'guess' }));
+  assert.deepEqual((await broker.request({ op: 'status', owner: { id: 'a' }, accept: code })).otherProfile, { accepted: true });
   assert.equal((await a('open')).at, 'personal');
-  assert.equal((await a('status')).otherProfile, undefined);
   // The others were not asked.
-  await assert.rejects(b('open'), { code: 'BROWSER_CHANGED' });
-  await assert.rejects(b('open'), { code: 'BROWSER_CHANGED' });
-  assert.equal((await b('status')).otherProfile, 'accepted');
+  const other = codeIn(await refused(b('open')));
+  assert.notEqual(other, code);
+  await broker.request({ op: 'status', owner: { id: 'b' }, accept: other });
   assert.equal((await b('open')).at, 'personal');
-  await assert.rejects(c('ax'), { code: 'BROWSER_CHANGED' });
+  await refused(c('ax'));
   assert.equal((await late('open')).at, 'personal', 'an agent that starts now works where the user wants it');
   const text = (otherProfile) => renderStatus({ tabs: [], otherProfile }, { plugin: '2', extension: { version: '2' } }, { version: '2' });
-  assert.match(text('changed'), /ANOTHER CHROME PROFILE[\s\S]*Ask the user/);
-  assert.match(text('accepted'), /From now on/);
+  assert.match(text({ code: 'abc' }), /ANOTHER CHROME PROFILE[\s\S]*Ask the user[\s\S]*"accept": "abc"/);
+  assert.match(text({ accepted: true }), /From now on/);
   broker.close();
   await personal.end();
 });
@@ -409,20 +413,37 @@ test('line in DSH: one entry per agent, plain words for every state', async () =
   assert.match(await shown({ state: 'outdated', tabs: [] }, 'en'), /^Browser: needs a restart/);
 });
 
-test('same row: life in a row is fine, another row is not', () => {
-  const same = (before, now, others = [], options) => sameThing(before, now, others, options);
-  const chair = ['Chair, ends in', '7', 's', 'Bid'];
-  assert.ok(same(['Lamp, ends in', '9', 's', 'Bid'], ['Lamp, ends in', '8', 's', 'Bid'], [chair]), 'a countdown');
-  assert.ok(!same(['Lamp, 9 s left', 'Bid'], ['Lamp, 8 s left', 'Bid'], [['Chair, 7 s left', 'Bid']]), 'the number is part of the name: ask once');
-  assert.ok(same(['Lamp, 9 s left', 'Bid'], ['Lamp, 8 s left', 'Bid'], [['Chair, 7 s left', 'Bid']], { told: true }), 'and then go on');
-  assert.ok(same(['Item 1', 'Total', '1', 'Delete'], ['Item 1', 'Total', '21', 'Delete'], [['Item 2', 'Total', '1', 'Delete']]), 'a sum');
-  assert.ok(same(['Anna', '10:05', 'Delete'], ['Anna', '10:05', 'Saved', 'Delete'], [['Boris', '10:05', 'Delete']]), 'a note was added');
-  assert.ok(same(['File'], ['File', 'New', 'Open'], [['Edit'], ['View']]), 'a menu opened');
-  assert.ok(!same(['Anna', 'Berlin', 'Edit'], ['Boris', 'Berlin', 'Edit'], [['Anna', 'Berlin', 'Edit']]), 'the row moved');
-  assert.ok(!same(['Active', 'Anna', 'Edit'], ['Active', 'Boris', 'Edit']), 'a word in the middle');
-  assert.ok(!same(['Order 1001', 'Cancel'], ['Order 1002', 'Cancel'], [['Order 1003', 'Cancel']], { told: true }), 'numbers tell the rows apart');
-  assert.ok(!same(['Invoice', '1001', 'Pay'], ['Invoice', '1002', 'Pay']), 'one row: the number may be its name');
-  assert.ok(same(['Invoice', '1001', 'Pay'], ['Invoice', '1002', 'Pay'], [], { told: true }), 'unless the agent knows');
-  assert.ok(!same(['Delete', 'Order 1001'], ['Delete', 'Order 1002'], [['Delete', 'Receipt 7']]), 'a button is no name');
-  assert.ok(!same(['Letter from Anna'], ['Letter from Zed'], [['Letter from Anna']]));
+test('same row: every change is asked about, except what runs by itself', () => {
+  const text = (parts, cut = false) => ({ parts, cut });
+  assert.ok(identical(text(['Anna', 'Delete']), text(['anna', 'Delete'])));
+  assert.ok(!identical(text(['Anna', 'Delete']), text(['Anna', 'Delete', 'new'])));
+  assert.ok(identical(text(['Anna', 'long'], true), text(['Anna', 'long', 'text'], true)), 'only the known beginning counts');
+  assert.ok(!identical(text(['Anna', 'long'], true), text(['Boris', 'long'], true)));
+
+  // One second later 9998 became 9997, so it runs down by one a second.
+  const lamp = text(['Lamp, ends in', '9997', 's', 'Bid']);
+  lamp.running = runs(text(['Lamp, ends in', '9998', 's', 'Bid']), lamp, 1000, 0);
+  const at = (number, name = 'Lamp, ends in') => text([name, String(number), 's', 'Bid']);
+  const twin = [['Lamp, ends in', '500', 's', 'Bid']];
+  assert.ok(still(lamp, at(9987), twin, 10000));
+  assert.ok(!still(lamp, at(490), twin, 10000), 'the other lamp');
+  assert.ok(still(lamp, at(12000), [['Chair, ends in', '7', 's', 'Bid']], 10000), 'prolonged, and nothing else is like it');
+  assert.ok(!still(lamp, at(9987, 'Chair, ends in'), [], 10000));
+  const clock = text(['Sale 1:59:58']);
+  clock.running = runs(text(['Sale 1:59:59']), clock, 1000, 0);
+  assert.ok(still(clock, text(['Sale 1:58:58']), [['Sale 0:10:00']], 60000));
+  assert.ok(!still(clock, text(['Sale 0:09:00']), [['Sale 1:58:58']], 60000));
+
+  // Nothing moved while it was watched: the number is part of the name.
+  assert.equal(runs(text(['Order 1002', 'Approve']), text(['Order 1002', 'Approve']), 1000, 0), null);
+  assert.ok(!still(text(['Order 1002', 'Approve']), text(['Order 1003', 'Approve']), []));
+});
+
+test('same row: what a form adds up while it is filled', () => {
+  const text = (...parts) => ({ parts, cut: false });
+  const nut = ['Nut', 'Total', '3'];
+  assert.ok(ownDoing(text('Bolt', 'Total', '0'), text('Bolt', 'Total', '15'), [nut]));
+  assert.ok(ownDoing(text('Bolt', 'Required', 'Total', '0'), text('Bolt', 'Total', '15'), [nut]), 'a hint went');
+  assert.ok(!ownDoing(text('Bolt', 'Total', '0'), text('Nut', 'Total', '3'), [['Bolt', 'Total', '15']]), 'sorted anew');
+  assert.ok(!ownDoing(text('INV-1001', 'Acme'), text('INV-1002', 'Acme'), [['INV-1001', 'Acme']]), 'sorted anew, same customer');
 });

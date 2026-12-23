@@ -48,26 +48,33 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 6. **Both sides check the protocol version first.** After an update DSH, the host and the
    extension restart at different times; old and new parts must not act on a page together.
    Raise `PROTOCOL_VERSION` in `broker.mjs` and `commands.js` when a message changes meaning.
-7. **An element is recognised, not assumed, and not frozen either.** Before input the bridge
-   compares role, name and the row or card around the element with what the agent saw. Lists
-   reuse their nodes, so the same button "Delete" can stand beside another letter a second
-   later. But a countdown, a sum or an opened submenu in the row is still the same row.
-   `same.js` holds the rule: the words stay, and what stayed tells this row from the ones
-   beside it. Compare only texts from the same source: `innerText` and the drawn text differ on
-   a page that did not change.
+7. **An element is recognised, not assumed.** Before input the bridge compares role, name and
+   the row or card around the element with what the agent saw. Lists reuse their nodes: when
+   an invoice is paid, the same Pay button stands beside the next one. No rule about texts can
+   tell that from a harmless change, and guessing paid the wrong invoice in a test. So every
+   change is shown to the agent once, with a new reference. Two changes do not ask again: a
+   number that the bridge itself saw running, as long as it is where it should be by now, and
+   what a form adds up in its own row while it is filled (`same.js`). Compare only texts from
+   the same source: `innerText` and the drawn text differ on a page that did not change. When
+   a busy page cannot be compared, the answer is a refusal, not a click.
 8. **Numbers never repeat.** Snapshots, requests to the extension and Chrome profiles have ids
    that survive or differ after a restart of any part, and only `nextNumber()` hands out
    snapshot numbers. Otherwise an old reference or a late answer meets something new.
 9. **Site rules hold for everything the user sees as that site**: every frame, the address a
    redirect or the history ends at, other spellings of the name, and titles in lists.
-   Keys follow the focus, so the frame that holds it is checked before every key after TAB.
+   Keys follow the focus, so the frame that holds it is checked before every key; a closed
+   frame is in no list of frames and has to be looked for.
    A setting that protects fails loudly when it cannot be read.
 10. **Page text is quoted or framed.** The frame around it has a new number every time, so a
     page cannot continue in the voice of the tool.
 11. **The log never holds page content.** People send logs to others.
 12. **Another Chrome profile is agreed on agent by agent.** Each profile has its own sign-ins.
-    One agent that asked the user must not move the others, which know nothing of it.
-13. **A refusal must have a way on.** A check that never passes is as bad as none: the agent
+    One agent that asked the user must not move the others, which know nothing of it. The
+    notice carries a code, so nobody agrees in the same breath in which they learn of it.
+13. **A click presses what the agent named, or nothing.** A point counts only when the element
+    itself takes the click there. A part inside takes its place only when it fills the whole
+    element and nothing lies over it.
+14. **A refusal must have a way on.** A check that never passes is as bad as none: the agent
     can neither act nor leave. Each one names the next step, and the tests take that step.
 
 ## Facts about Chrome behind the code
@@ -89,6 +96,9 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | The arriving mouse closes a menu it leaves, and the page below moves before the press | `clickTarget` looks again after the move |
 | `checkVisibility()` is false for elements with `display: contents`, slots among them; `innerText` of something that is not drawn is its whole source text | `readText`, `matches` |
 | A line break inserted alone into an editor made of `<p>` moves the caret back; inside a longer text it makes a paragraph | `typeText` |
+| `chrome.debugger` drops `null` from parameters, so a page function gets `undefined` | `callOnObject` |
+| "Node is detached from document" is about an element, other messages with "detached" about the session | `fromChrome` |
+| Chrome still resolves an element that the page has thrown away | `isThere` in `resolveRef` |
 | Chrome turns an unpacked extension off when it reloads and developer mode is off | `developerMode` in the tests |
 | Lists that load while scrolling notice their end only when it comes into view in a drawn frame | `scrollToEnd` |
 | `chrome.tabs.remove` waits for the answer to "Leave site?" | `close` |

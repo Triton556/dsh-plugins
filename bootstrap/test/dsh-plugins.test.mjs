@@ -133,7 +133,7 @@ test('restart: asked for until DSH has loaded the plugins again', () => {
   assert.match(pc.run('update').text, /Already the newest[\s\S]*Restart DeepSeek Harness/);
   const marks = path.join(pc.clone, '.dsh-plugins-loaded');
   const mark = (pid, startedAt) => { fs.mkdirSync(marks, { recursive: true }); fs.writeFileSync(path.join(marks, `${pid}.json`), JSON.stringify({ startedAt })); };
-  mark(process.pid, 1);
+  mark(process.pid, Date.now() - process.uptime() * 1000);
   mark(999999, Date.now() + 1000);
   assert.match(pc.run('check').text, /Restart DeepSeek Harness/, 'another DSH that came and went changes nothing for the one that runs');
   mark(process.pid, Date.now() + 1000);
@@ -188,21 +188,37 @@ test('rollback: never drops commits, and reaches a version without an installer'
   fs.mkdirSync(path.dirname(manifest), { recursive: true });
   fs.writeFileSync(manifest, '{"path":"NativeHost.exe"}');
   git(old.clone, 'merge', '-q', '--ff-only', now);
+  const oldCopy = old.skill('computer-use', '.dsh/skills');
+  fs.mkdirSync(path.dirname(oldCopy), { recursive: true });
+  fs.writeFileSync(oldCopy, 'the skill as it was shipped\n');
   assert.match(old.run('apply', `--from=${versionOne}`).text, /The new version is in place/);
+  assert.ok(!fs.existsSync(oldCopy));
   assert.match(fs.readFileSync(manifest, 'utf8'), /launch/);
   assert.match(old.run('rollback').text, /earlier version are back[\s\S]*Reload[\s\S]*Restart/);
   assert.equal(old.head(), versionOne);
   assert.equal(fs.readFileSync(manifest, 'utf8'), '{"path":"NativeHost.exe"}');
+  assert.equal(fs.readFileSync(oldCopy, 'utf8'), 'the skill as it was shipped\n', 'version one brings no skill of its own');
   // Forward again: everything has to be started anew.
   old.profile(old.all);
   git(old.clone, 'merge', '-q', '--ff-only', now);
   assert.match(old.run('update').text, /Already the newest[\s\S]*The new version is in place[\s\S]*Restart DeepSeek Harness/);
   // The next version comes by hand as well: back means one step, not two.
-  release('yet another', (at) => fs.appendFileSync(path.join(at, 'README.md'), '\nmore\n'));
-  git(old.clone, 'pull', '-q', '--ff-only');
+  for (const applied of [true, false]) {
+    release('yet another', (at) => fs.appendFileSync(path.join(at, 'README.md'), '\nmore\n'));
+    git(old.clone, 'pull', '-q', '--ff-only');
+    if (applied) old.run('update');
+    old.run('rollback');
+    assert.equal(old.head(), now, applied ? 'after an update' : 'before one');
+  }
+  // What came by hand counts as new for the update after it.
+  release('panel by hand', (at) => fs.appendFileSync(path.join(at, 'artifact-panes', 'SKILL.md'), '\nmore\n'));
   old.run('update');
-  old.run('rollback');
-  assert.equal(old.head(), now);
+  fs.rmSync(path.join(old.clone, '.dsh-plugins-loaded'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(old.clone, '.dsh-plugins-state.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(old.clone, '.dsh-plugins-state.json'))), restartSince: undefined }));
+  release('panel again', (at) => fs.appendFileSync(path.join(at, 'artifact-panes', 'SKILL.md'), '\nmore\n'));
+  git(old.clone, 'pull', '-q', '--ff-only');
+  release('only words', (at) => fs.appendFileSync(path.join(at, 'README.md'), '\nmore\n'));
+  assert.match(old.run('update').text, /Restart DeepSeek Harness/);
 });
 
 test('update: the new version finishes the job, not the old one', () => {
@@ -320,11 +336,12 @@ test('install: another clone that Chrome uses is not replaced without asking', {
   assert.match(pc.run('install').text, /already uses the bridge of another copy: .*other clone/);
 });
 
-test('mark: one per process, the dead ones go', () => {
+test('mark: one per process, the dead ones go, and those from before a restart of the computer', () => {
   const folder = path.join(base, 'marks');
   fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, '999999.json'), '{"startedAt":1}');
-  assert.equal(loadedMarks(folder)[0].alive, false);
+  fs.writeFileSync(path.join(folder, '999999.json'), JSON.stringify({ startedAt: Date.now() }));
+  fs.writeFileSync(path.join(folder, `${process.ppid}.json`), '{"startedAt":1}');
+  assert.deepEqual(loadedMarks(folder).map(({ alive }) => alive), [false, false]);
   noteLoaded(folder);
   const [mark, ...more] = loadedMarks(folder);
   assert.deepEqual([mark.pid, mark.alive, more.length], [process.pid, true, 0]);

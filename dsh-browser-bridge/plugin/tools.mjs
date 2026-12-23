@@ -27,6 +27,7 @@ export const TOOLS = [
     parameters: {
       url: { type: 'string', required: true, description: 'http or https address' },
       label: { type: 'string', description: 'Two or three words about your task; the user sees them on your tab group' },
+      resume: { type: 'boolean', description: 'Only after STOPPED_BY_USER and the user\'s yes to go on' },
     },
   },
   {
@@ -179,7 +180,7 @@ export const TOOLS = [
   {
     name: 'browser_status', op: 'status', kind: 'read',
     description: 'Is the browser connection working, which versions run, and which agent holds which tab. For finding out why another browser tool failed.',
-    parameters: {},
+    parameters: { accept: { type: 'string', description: 'Only after BROWSER_CHANGED and the user\'s yes: the code from that answer' } },
   },
 ];
 
@@ -296,8 +297,8 @@ export function renderStatus(status, versions, host) {
   const lines = [`Chrome is connected. Plugin ${versions.plugin}, extension ${versions.extension.version}, host ${host.version}.`];
   if (versions.extension.version !== versions.plugin || host.version !== versions.plugin) lines.push('The versions differ: the user should press Reload on DSH Browser Bridge in chrome://extensions and restart DSH.');
   if (host.waitingHosts) lines.push('A second Chrome profile also has the extension; agents work in the first one that connected.');
-  if (status.otherProfile === 'changed') lines.push('ANOTHER CHROME PROFILE answers now, with other sign-ins and tabs than the one you worked in. Ask the user which profile to use. To go on in this one call browser_status again; for the earlier one the user opens that profile and closes the other.');
-  if (status.otherProfile === 'accepted') lines.push('From now on you work in this other Chrome profile. Your earlier tabs are not here.');
+  if (status.otherProfile?.code) lines.push(`ANOTHER CHROME PROFILE answers now, with other sign-ins and tabs than the one you worked in. Ask the user which profile to use. For this one: browser_status {"accept": "${status.otherProfile.code}"}. For the earlier one the user opens that profile and closes the other.`);
+  if (status.otherProfile?.accepted) lines.push('From now on you work in this other Chrome profile. Your earlier tabs are not here.');
   for (const tab of status.tabs) lines.push(`${tab.agent}: ${place(tab)}`);
   if (!status.tabs.length) lines.push('No agent holds a tab.');
   return lines.join('\n');

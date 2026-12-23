@@ -146,16 +146,17 @@ async function assertSafeReload(tab) {
   const [{ frameTree }, { currentIndex, entries }] = await Promise.all([send(tab, 'Page.getFrameTree'), send(tab, 'Page.getNavigationHistory')]);
   const method = await methodOf(tab.tabId, frameTree.frame.loaderId);
   // The page came while nobody was attached. The history knows that a form led here,
-  // but not which kind; a link to a place in the page is an entry of its own.
+  // but not which kind, and a reload or an unloaded tab hides even that. A link to a
+  // place in the page is an entry of its own.
   const address = (entry) => entry.url.split('#')[0];
   const here = entries.slice(0, currentIndex + 1).reverse();
   const others = here.findIndex((entry) => address(entry) !== address(here[0]));
-  const perhaps = !method && here.slice(0, others < 0 ? undefined : others).some((entry) => entry.transitionType === 'form_submit');
+  const perhaps = !method && here.slice(0, others < 0 ? undefined : others).some((entry) => ['form_submit', 'reload'].includes(entry.transitionType));
   if (method === 'POST' || perhaps) throw wouldResend(entries[currentIndex].url, perhaps);
 }
 
 export function wouldResend(url, perhaps = false) {
-  return new BridgeError('RELOAD_WOULD_RESEND', perhaps ? 'this page came from a form, and reloading may send that form again' : 'this page came from a sent form, and reloading would send the form again', {
+  return new BridgeError('RELOAD_WOULD_RESEND', perhaps ? 'this page may have come from a sent form, and then reloading sends the form again' : 'this page came from a sent form, and reloading would send the form again', {
     next: `To see the current state open the address itself: browser_navigate with url ${url ? JSON.stringify(url.slice(0, 300)) : 'of the page'}.`,
   });
 }
@@ -178,7 +179,7 @@ export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {
 export async function screenshot(tab, target, { format = 'png', fullPage = false } = {}, controlled) {
   if (controlled) await emulateFocus(tab);
   const { closed } = await listFrames(tab);
-  for (const frame of closed) if (await frameShows(tab, frame, fullPage || Boolean(target))) throw new BridgeError('SITE_BLOCKED', `the picture would show a part of a closed site (${frame.message})`, { next: 'Read the page with browser_ax, which leaves that part out.' });
+  for (const frame of closed) if (await frameShows(tab, frame, fullPage || Boolean(target))) throw new BridgeError('SITE_BLOCKED', `the picture would show a part of a closed site (${frame.problem.message})`, { next: 'Read the page with browser_ax, which leaves that part out.' });
   const params = { format, ...(format === 'jpeg' ? { quality: 80 } : {}) };
   if (target || fullPage) {
     const { cssContentSize: size, cssVisualViewport: view } = await send(tab, 'Page.getLayoutMetrics');

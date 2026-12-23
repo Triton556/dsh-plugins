@@ -1,25 +1,19 @@
-// Is this still the row or card the agent saw?
+// Is this still the row, card or button the agent saw?
 //
-// Pages reuse their elements: when a letter arrives, the row "Anna" becomes the row
-// "Zed", and the same Delete button would delete another letter. But rows also live:
-// a countdown runs, a total is added up, a hint or a submenu appears. So the text is
-// not compared as a whole. The words must be the same, apart from some that were
-// added or went; numbers may change; and what stayed must tell this row from the
-// ones beside it.
+// Pages reuse their elements: when an invoice is paid, the row "INV-1001" becomes the
+// row "INV-1002", and the same Pay button would pay another one. Nothing in the texts
+// says for sure which kind of change it was, and a wrong click is worse than one more
+// question. So every change is shown to the agent once, with a new reference.
+//
+// Two changes must not ask again and again. A number that runs by itself: the bridge
+// watches it for a moment and then knows how it goes on (runs, still). And what the
+// agent's own input adds up in the row while it fills a form (ownDoing).
+//
+// A text is a list of parts, one per piece of text in the element. `cut` means that
+// only its beginning is known.
 
 const lower = (parts) => parts.map((text) => text.toLowerCase());
-const lettersOf = (parts) => parts.map((text) => (text.toLowerCase().match(/\p{L}+/gu) || []).join(' ')).filter(Boolean);
-
-// The longest list of items that both have in the same order.
-function common(one, two) {
-  const rows = Array.from({ length: one.length + 1 }, () => new Array(two.length + 1).fill(0));
-  for (let i = one.length - 1; i >= 0; i -= 1) for (let k = two.length - 1; k >= 0; k -= 1) rows[i][k] = one[i] === two[k] ? rows[i + 1][k + 1] + 1 : Math.max(rows[i + 1][k], rows[i][k + 1]);
-  const kept = [];
-  for (let i = 0, k = 0; i < one.length && k < two.length;) {
-    if (one[i] === two[k]) { kept.push(one[i]); i += 1; k += 1; } else if (rows[i + 1][k] >= rows[i][k + 1]) i += 1; else k += 1;
-  }
-  return kept;
-}
+const letters = (text) => (text.toLowerCase().match(/\p{L}+/gu) || []).join(' ');
 
 function within(few, many) {
   let found = 0;
@@ -27,20 +21,69 @@ function within(few, many) {
   return found === few.length;
 }
 
-// `before` and `now` are lists of the texts inside, `others` those of the elements
-// beside it. `cut`: only the beginning of a long text is known. `told`: the agent was
-// already shown that a number here changes, or changes it by itself.
-export function sameThing(before, now, others = [], { cut = false, told = false } = {}) {
-  const [a, b] = [lower(before), lower(now)];
-  if (a.join('\n') === b.join('\n')) return true;
-  const [wordsA, wordsB] = [lettersOf(before), lettersOf(now)];
+export function identical(before, now) {
+  const [a, b] = [lower(before.parts), lower(now.parts)];
+  const length = before.cut && now.cut ? Math.min(a.length, b.length) : Math.max(a.length, b.length);
+  return a.slice(0, length).join('\n') === b.slice(0, length).join('\n');
+}
+
+// The same words in every part, other numbers.
+export function onlyNumbers(before, now) {
+  return before.parts.length === now.parts.length && before.parts.every((text, i) => letters(text) === letters(now.parts[i]));
+}
+
+// A clock counts in sixties, so "1:59:58" and "1 h 59 min 58 s" become seconds.
+function valueOf(text) {
+  const numbers = text.match(/\d+(?:[.,]\d+)?/g) || [];
+  if (!numbers.length || numbers.length > 3) return null;
+  return numbers.reduce((sum, number) => sum * 60 + Number(number.replace(',', '.')), 0);
+}
+
+// Two looks at the same element, with nothing done in between: which parts run by
+// themselves? { index: { value, rate, at } }, or null when something else changed.
+export function runs(first, second, ms, at) {
+  if (!onlyNumbers(first, second)) return null;
+  const found = {};
+  second.parts.forEach((text, i) => {
+    if (text === first.parts[i]) return;
+    const [from, to] = [valueOf(first.parts[i]), valueOf(text)];
+    found[i] = { value: to, rate: from === null || to === null ? null : (to - from) / ms, at };
+  });
+  return Object.keys(found).length ? found : null;
+}
+
+// Only the running parts differ, and they are where they should be by now. A price
+// goes up and down; then the other parts must be enough to know the row by.
+export function still(before, now, others, at = Date.now()) {
+  if (!before.running || !onlyNumbers(before, now)) return false;
+  let sure = true;
+  for (const [i, text] of now.parts.entries()) {
+    if (text === before.parts[i]) continue;
+    const run = before.running[i];
+    if (!run) return false;
+    const value = valueOf(text);
+    const passed = at - run.at;
+    if (run.rate === null || value === null || Math.abs(value - (run.value + run.rate * passed)) > Math.abs(run.rate) * (3000 + passed * 0.3)) sure = false;
+  }
+  if (sure) return true;
+  const rest = lower(now.parts.filter((_, i) => !before.running[i]));
+  return rest.some((text) => letters(text)) && !others.some((other) => within(rest, lower(other)));
+}
+
+// While a form is filled, its own row may add up a sum or drop a hint. The words stay
+// in order, and what stayed tells the row from the ones beside it: a table that sorts
+// itself anew puts another row here and this one beside it.
+export function ownDoing(before, now, others) {
+  const [wordsA, wordsB] = [before, now].map(({ parts }) => parts.map(letters).filter(Boolean));
   if (wordsA[0] !== wordsB[0]) return false;
-  const words = common(wordsA, wordsB);
-  if (words.length < Math.min(wordsA.length, wordsB.length) * (cut ? 0.7 : 1)) return false;
-  // "Order 1001" is not "Order 1002", but "Lamp, 9 s left" is "Lamp, 8 s left": it
-  // depends on whether the rest is enough to know the row by.
-  const kept = common(a, b);
-  if (!others.length) return told || kept.length === Math.min(a.length, b.length);
-  if (!others.some((other) => within(kept, lower(other)))) return true;
-  return told && !others.some((other) => within(words, lettersOf(other)));
+  if (!(wordsA.length <= wordsB.length ? within(wordsA, wordsB) : within(wordsB, wordsA))) return false;
+  const [a, b] = [lower(before.parts), lower(now.parts)];
+  const kept = [];
+  for (let i = 0, k = 0; i < a.length; i += 1) {
+    const at = b.indexOf(a[i], k);
+    if (at < 0) continue;
+    kept.push(a[i]);
+    k = at + 1;
+  }
+  return !others.some((other) => within(kept, lower(other)));
 }

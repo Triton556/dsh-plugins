@@ -66,7 +66,7 @@ export function createRunner(ctx, broker, config = {}) {
     try {
       const owner = agentOf(ctx, exec);
       if (tool.op === 'status') {
-        const [status, versions, host] = [await broker.request({ op: 'status', owner, policy }), await broker.versions(), await broker.hostInfo()];
+        const [status, versions, host] = [await broker.request({ op: 'status', owner, policy, accept: rest.accept }), await broker.versions(), await broker.hostInfo()];
         return { text: renderStatus(status, { plugin: VERSION, extension: versions.extension }, host) };
       }
       if (tool.op === 'upload') rest.files = await workspaceFiles(rest.files, exec.agent.session.header?.cwd);
@@ -103,7 +103,6 @@ async function loadToolsModule(ctx) {
 }
 
 export function apply(ctx, config = {}) {
-  import('../../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ });
   const broker = createBroker({ pipe: config.pipe });
   ctx.effect(() => () => broker.close(), 'dsh-browser-bridge: connection');
 
@@ -116,6 +115,7 @@ export function apply(ctx, config = {}) {
   registerSkill(ctx, 'dsh-browser-bridge');
 
   ctx.inject(['webServer'], (webCtx) => {
+    import('../../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ });
     const readStatus = createStatusReader(broker);
     webCtx.effect(() => webCtx.get('webServer').register({
       kind: 'exact', path: STATUS_PATH,

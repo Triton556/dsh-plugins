@@ -24,6 +24,15 @@ export async function methodOf(tabId, loaderId) {
   return hit ? hit[1] : null;
 }
 
+// Chrome gives an unloaded tab a new number.
+export async function moveRequests(from, to) {
+  await loaded;
+  if (!known[from]) return;
+  known[to] = known[from];
+  delete known[from];
+  await quietly(() => chrome.storage.session.set({ [KEY]: known }));
+}
+
 export async function forgetRequests(tabId) {
   await loaded;
   if (!known[tabId]) return;

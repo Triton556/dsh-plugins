@@ -357,9 +357,7 @@ test('scroll to the end loads a growing list, or stops at the item', async () =>
   assert.ok(await page('/list?end', 'n') < 200, 'it did not load everything');
   assert.match(await one.call('scroll', { tabId, to: 'end' }), /then nothing more arrived/);
   assert.equal(await page('/list?end', 'n'), 200);
-  const started = Date.now();
-  assert.match(await one.call('scroll', { tabId, to: 'end', expect: { text: 'Item 999' } }), /nothing more arrived for 2\.5 s, but the expected result did not appear/);
-  assert.ok(Date.now() - started < 8000);
+  assert.match(await one.call('scroll', { tabId, to: 'end', expect: { text: 'Item 999' } }), /loaded 1 part, then nothing more arrived for 2\.5 s, but the expected result did not appear/, 'the end is known at once');
 });
 
 test('screenshots: view, element, whole page', async () => {
@@ -474,21 +472,72 @@ test('rows: what lives in a row does not spoil the references', async () => {
   const outline = await one.call('ax', { tabId });
   const refs = (words) => outline.split('\n').filter((line) => line.includes(words)).map((line) => /s\d+e\d+/.exec(line)[0]);
   await sleep(300);
-  await one.call('click', { tabId, ref: refs('button "Bid"')[1] });
+  // Any change is asked about once; a number that runs by itself does not ask again.
+  const again = async (tool, ref, args = {}) => { const told = await one.refused(tool, { tabId, ref, ...args }); await sleep(700); await one.call(tool, { tabId, ref: /use (s\d+e\d+)/.exec(told)[1], ...args }); };
+  await again('click', refs('button "Bid"')[1]);
   const cart = await one.call('fill', { tabId, fields: [{ ref: refs('"Qty"')[0], value: '3' }, { ref: refs('"Note"')[0], value: 'soon' }] });
   assert.match(cart, /filled 2 fields/);
   await one.call('type', { tabId, ref: refs('"Comment"')[0], text: 'Nice' });
-  // Alone in its list, so the number could be all that tells it from another: once
-  // the agent is told, it goes on.
-  const told = await one.refused('click', { tabId, ref: refs('button "Send"')[0] });
-  await one.call('click', { tabId, ref: /use (s\d+e\d+)/.exec(told)[1] });
+  await again('click', refs('button "Send"')[0]);
   await one.call('hover', { tabId, ref: refs('menuitem "File"')[0] });
-  await one.call('click', { tabId, ref: refs('menuitem "File"')[0] });
+  await again('click', refs('menuitem "File"')[0]);
   for (const words of ['Quarterly report', 'Hello, I wanted', 'clickable "Size"', 'Open order 17']) await one.call('click', { tabId, ref: refs(words)[0] });
   assert.deepEqual(JSON.parse(await page('/live', 'JSON.stringify(bids)')), ['Chair', 'sent', 'file', 'hidden', 'dots', 'list', 'component']);
   // Only the number tells these rows apart, so here it counts.
   await page('/live', 'nextOrder()');
   assert.match(await one.refused('click', { tabId, ref: refs('button "Cancel"')[0] }), /STALE_REF[\s\S]*1001[\s\S]*1003/);
+});
+
+test('rows: money goes only where the agent looked', async () => {
+  const tabId = await one.open('/queue?rows');
+  const outline = await one.call('ax', { tabId, limit: 100 });
+  const refs = (words) => outline.split('\n').filter((line) => line.includes(words)).map((line) => /s\d+e\d+/.exec(line)[0]);
+  await page('/queue?rows', 'move()');
+  const pay = await one.refused('click', { tabId, ref: refs('button "Pay"')[0] });
+  assert.match(pay, /INV-1001[\s\S]*INV-1002/);
+  assert.match(await one.refused('click', { tabId, ref: refs('button "Refund"')[0] }), /Anna Smith[\s\S]*Boris Brown/);
+  const approve = await one.refused('click', { tabId, ref: refs('button "Approve"')[0] });
+  await page('/queue?rows', 'move()');
+  assert.match(await one.refused('click', { tabId, ref: /use (s\d+e\d+)/.exec(approve)[1] }), /1002[\s\S]*1003/);
+  assert.equal(await page('/queue?rows', 'did.join()'), '');
+  // Two equal lots and a link with a clock in its name: asked once, then usable.
+  for (const ref of [refs('button "Bid"')[1], refs('Lamp')[0]]) {
+    const told = await one.refused('click', { tabId, ref });
+    await sleep(1300);
+    await one.call('click', { tabId, ref: /use (s\d+e\d+)/.exec(told)[1] });
+  }
+  assert.equal(await page('/queue?rows', 'did.join()'), 'bid 500,lamp');
+});
+
+test('rows: a page that is too busy to be compared gets no click', async () => {
+  const tabId = await one.open('/queue?busy');
+  // As if Chrome had no time to draw up the layout: once for the look, once for the click.
+  const slow = (times) => chrome.workerEval(chrome.extensionId, `{ const real = chrome.debugger.sendCommand; let left = ${times}; chrome.debugger.sendCommand = function (target, method, ...rest) { if (method === 'DOMSnapshot.captureSnapshot' && target.tabId === ${tabId} && left-- > 0) return Promise.reject(new Error('busy')); return real.call(this, target, method, ...rest); }; 1 }`);
+  await slow(1);
+  const outline = await one.call('ax', { tabId, limit: 100 });
+  const ref = /s\d+e\d+/.exec(outline.split('\n').find((line) => line.includes('button "Pay"')))[0];
+  await page('/queue?busy', 'move()');
+  await slow(1);
+  assert.match(await one.refused('click', { tabId, ref }), /PAGE_NOT_RESPONDING[\s\S]*nothing was sent/);
+  const told = await one.refused('click', { tabId, ref });
+  assert.match(told, /INV-1002/);
+  assert.equal(await page('/queue?busy', 'did.join()'), '');
+  await one.call('click', { tabId, ref: /use (s\d+e\d+)/.exec(told)[1] });
+  assert.equal(await page('/queue?busy', 'did.join()'), 'paid INV-1002');
+});
+
+test('click: what lies over or inside an element is not pressed instead of it', async () => {
+  const tabId = await one.open('/shop');
+  const outline = await one.call('ax', { tabId });
+  const ref = (words) => /s\d+e\d+/.exec(outline.split('\n').find((line) => line.includes(words)))[0];
+  await one.call('click', { tabId, ref: ref('treeitem "src"') });
+  await one.call('click', { tabId, ref: ref('treeitem "app"') });
+  assert.equal(await page('/shop', 'hits.splice(0).join()'), 'src,app');
+  await page('/shop', 'scrollTo(0, document.querySelectorAll(".card")[1].offsetTop - 5); 1');
+  await one.call('click', { tabId, ref: ref('clickable "Table') });
+  assert.equal(await page('/shop', 'hits.splice(0).join()'), 'details');
+  await one.call('click', { tabId, ref: ref('button "Press me"') });
+  assert.equal(await page('/shop', 'hits.splice(0).join()'), 'again', 'drawn anew under the mouse');
 });
 
 test('references: every number is given once, also to many readers at a time', async () => {
@@ -537,6 +586,12 @@ test('web components: slots, code and tables read as they look', async () => {
   assert.match(await one.call('wait', { tabId, text: 'Order saved', timeoutMs: 300 }), /did not appear/);
   assert.match(await one.call('wait', { tabId, text: '.error', timeoutMs: 300 }), /did not appear/);
   assert.match(await one.call('wait', { tabId, text: 'Shown inside' }), /It appeared/);
+});
+
+test('text: drawings and formulas beside a web component', async () => {
+  const text = await one.call('text', { tabId: await one.open('/icons') });
+  assert.match(text, /3 new[\s\S]*Inbox[\s\S]*Chart label[\s\S]*x\s*=\s*2/);
+  assert.doesNotMatch(text, /undefined|hint/);
 });
 
 test('web components: their text counts, closed ones can be filled', async () => {
@@ -625,7 +680,7 @@ test('closing a page with unsaved input asks, and does not block the tab', async
 });
 
 test('late: a tab or a file dialog that comes after the answer is not lost', async () => {
-  const tabId = await one.open('/latetab');
+  const tabId = await one.open('/latetab?own');
   assert.doesNotMatch(await one.call('click', { tabId, ref: await one.ref(tabId, '"Ask first"') }), /New tab/);
   await chrome.waitTarget((info) => info.url.includes('/other?late'), 'the late tab');
   await sleep(400);
@@ -634,8 +689,8 @@ test('late: a tab or a file dialog that comes after the answer is not lost', asy
   await sleep(500);
   assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Nothing"') }), /dispatched/);
   await one.call('click', { tabId, ref: await one.ref(tabId, '"Late file"'), expect: { text: 'never', timeoutMs: 700 } });
-  await one.call('upload', { tabId, files: ['a.txt'] });
-  assert.equal(await page('/latetab', 'file.files[0].name'), 'a.txt');
+  assert.match(await one.call('upload', { tabId, files: ['a.txt'] }), /put a\.txt/);
+  assert.equal(await page('/latetab?own', '[...file.files].map((item) => item.name).join()'), 'a.txt');
 });
 
 test('frames: one from another site inside one of the same site', async () => {
@@ -693,6 +748,18 @@ test('site lists: the keyboard does not get into a read-only frame', async () =>
   assert.equal(await page('/holder', 'sent'), '');
 });
 
+test('site lists: the keyboard does not get into a closed frame', async () => {
+  for (const [name, blockedSites, base, url, keys] of [['shut', ['b.company.localhost'], pages.company, '/holder?shut', 'TAB,5,0'], ['apart', ['localhost'], pages.base, '/frames?apart', 'TAB,5']]) {
+    const careful = agent(name, { blockedSites });
+    const tabId = Number(/tab (\d+)/.exec(await careful.call('open', { url: base + url }))[1]);
+    await sleep(700);
+    await chrome.pageEval(url, "document.querySelector('iframe:last-of-type').focus(); 1");
+    assert.match(await careful.refused('key', { tabId, keys: '5' }), /SITE_BLOCKED/, name);
+    assert.match(await careful.refused('type', { tabId, text: '5' }), /SITE_BLOCKED/, name);
+    if (name === 'shut') { await careful.call('click', { tabId, ref: await careful.ref(tabId, '"First"') }); assert.match(await careful.refused('key', { tabId, keys }), /SITE_BLOCKED|UNCERTAIN/); assert.equal(await page(url, 'sent'), ''); }
+  }
+});
+
 test('site lists: other spellings of a site are the same site', async () => {
   for (const blockedSites of ['127.0.0.1', ['http://127.0.0.1/any'], ['127.0.0.1.']]) assert.match(await agent('spelling', { blockedSites }).refused('open', { url: pages.base + '/form' }), /SITE_BLOCKED/);
   assert.match(await agent('cyrillic', { blockedSites: ['пример.рф'] }).refused('open', { url: 'http://www.пример.рф/' }), /SITE_BLOCKED/);
@@ -736,7 +803,9 @@ await alone('a stop outlives the closed tab', async () => {
   await sleep(200);
   await chrome.workerEval(chrome.extensionId, `chrome.tabs.remove(${tabId}).then(() => 1)`);
   await sleep(200);
-  assert.match(await stopped.refused('open', { url: pages.base + '/other' }), /STOPPED_BY_USER[\s\S]*any tab/);
+  assert.match(await stopped.refused('open', { url: pages.base + '/other' }), /STOPPED_BY_USER[\s\S]*"resume": true/);
+  assert.match(await stopped.call('open', { url: pages.base + '/other', resume: true }), /Opened/);
+  assert.match(await stopped.call('open', { url: pages.base + '/other' }), /Opened/, 'and then it is over');
 });
 
 await alone('an unloaded tab is loaded once', async () => {
@@ -747,6 +816,24 @@ await alone('an unloaded tab is loaded once', async () => {
   const text = await waker.call('navigate', { tabId, url: pages.base + '/magic' });
   assert.match(text, /Welcome in/);
   assert.match(text, /Page now: "Magic"/);
+  // An order is not repeated either, whatever Chrome keeps of the page.
+  for (const url of ['/post?unloaded', '/post?nostore']) {
+    const order = await waker.open(url);
+    await waker.call('click', { tabId: order, ref: await waker.ref(order, 'Send order') });
+    const count = await page(url, "document.querySelector('p').textContent");
+    await chrome.workerEval(chrome.extensionId, `chrome.debugger.detach({ tabId: ${order} }).then(() => { chrome.debugger.onDetach.dispatch({ tabId: ${order} }, 'gone'); return chrome.tabs.discard(${order}); }).then(() => 1)`);
+    await sleep(300);
+    assert.match(await waker.refused('navigate', { tabId: order, action: 'reload' }), /RELOAD_WOULD_RESEND/, url);
+    assert.match(await waker.refused('navigate', { tabId: order, action: 'back' }), /TAB_UNLOADED/);
+    const now = await waker.call('navigate', { tabId: order, url: pages.base + url });
+    assert.match(now, new RegExp(count), 'the server got nothing new');
+    assert.match(await waker.call('navigate', { tabId: order, action: 'reload' }), new RegExp(count));
+  }
+  // Chrome's own pages keep the debugger out, but a tab must not be lost there.
+  const lost = await waker.open('/other?lost');
+  await chrome.workerEval(chrome.extensionId, `chrome.tabs.update(${lost}, { url: 'chrome://version' }).then(() => 1)`);
+  await sleep(500);
+  assert.match(await waker.call('navigate', { tabId: lost, url: pages.base + '/article?found' }), /Winter/);
 });
 
 await alone('the user\'s tab stayed active and the log holds no page content', async () => {

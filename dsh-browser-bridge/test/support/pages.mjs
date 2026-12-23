@@ -101,6 +101,24 @@ customElements.define('closed-box',class extends HTMLElement{constructor(){super
 <script>window.bids=[];setInterval(()=>document.querySelectorAll('.tick').forEach((item)=>{item.textContent-=1}),40);document.querySelectorAll('.c').forEach((card)=>{card.style.cursor='pointer'});
 customElements.define('my-card',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<b>Open order 17</b>';this.onclick=()=>bids.push('component')}});window.nextOrder=()=>{orders.querySelector('b').textContent='1003'}</script>`,
 
+  '/queue': `<title>Queue</title><style>article p{margin:0}</style><table id=invoices></table><div id=wrap></div><div id=long></div><ul id=lots></ul>
+<script>window.did=[];const terms='General terms of the shop. '.repeat(30);
+const draw=()=>{if(!invoices.innerHTML)invoices.innerHTML=data.map(()=>'<tr><td></td><td></td><td></td><td><button>Pay</button></td></tr>').join('');[...invoices.rows].forEach((row,i)=>{row.hidden=!data[i];if(data[i]){data[i].forEach((text,k)=>{row.cells[k].textContent=text});row.cells[3].firstChild.onclick=()=>did.push('paid '+data[i][0])}});
+if(!wrap.innerHTML)wrap.innerHTML='<div role=listitem><span></span><button>Approve</button></div>';wrap.querySelector('span').textContent='Order '+order;wrap.querySelector('button').onclick=()=>did.push('approved '+order);
+if(!long.innerHTML)long.innerHTML=people.map(()=>'<article><p>Order</p><p></p><p>Customer</p><p></p><p>Address</p><p></p><p>City</p><p>Berlin</p><p>'+terms+'</p><button>Refund</button></article>').join('');[...long.children].forEach((card,i)=>{card.hidden=!people[i];if(people[i]){[1,3,5].forEach((k,n)=>{card.children[k].textContent=people[i][n]});card.lastChild.onclick=()=>did.push('refund '+people[i][0])}})};
+window.data=[['INV-1001','Acme','12 Dec'],['INV-1002','Acme','14 Dec'],['INV-1003','Bolt','14 Dec'],['INV-1004','Cargo','15 Dec']];window.order=1001;window.people=[['1001','Anna Smith','Lime street 4'],['1002','Boris Brown','Oak road 11']];draw();
+window.move=()=>{data.shift();order+=1;people.shift();draw()};
+lots.innerHTML=[90,500].map((n)=>'<li>Vase <i>'+n+'</i> s <button onclick="did.push(\\'bid '+n+'\\')">Bid</button></li>').join('')+'<li><a href="#lamp" onclick="did.push(\\'lamp\\')">Lamp, <i>99999</i> s left</a></li>';setInterval(()=>document.querySelectorAll('i').forEach((item)=>{item.textContent-=1}),1000);</script>`,
+
+  '/shop': `<title>Shop</title><style>body{margin:0}#head{position:fixed;top:0;left:0;right:0;height:140px;background:#ddd;z-index:2}.card{width:240px;height:260px;cursor:pointer;border:1px solid;position:relative}.card button{position:absolute;left:0;bottom:0;width:100%;height:60px}li{list-style:none;margin:0;padding:0}ul{margin:0;padding:0 0 0 12px}[role=treeitem] a{display:block;height:22px}</style>
+<div id=head>Shop</div><div style="height:160px"></div><ul role=tree><li role=treeitem aria-label=src onclick="event.stopPropagation();hit('src')">src<ul role=group><li role=treeitem aria-label=app onclick="event.stopPropagation();hit('app')">app<ul role=group>${['a','b','c','d','e','f','g'].map((name) => `<li role=treeitem aria-label=${name}.js onclick="event.stopPropagation();hit('${name}')">${name}.js</li>`).join('')}</ul></li></ul></li></ul>
+<div id=wrapped class=card onclick="hit('wrapped')"><div role=button aria-label=Open style="width:100%;height:100%"><button onclick="event.stopPropagation();hit('BUY')" style="top:30%;height:40%">Buy now</button></div></div>
+<div class=card onclick="hit('details')">Table<button onclick="event.stopPropagation();hit('BUY table')">Buy now</button></div><button id=again onmouseover="redraw(this)" onclick="hit('again')">Press me</button><div style="height:2000px"></div>
+<script>window.hits=[];window.hit=(name)=>hits.push(name);window.redraw=(old)=>{if(window.drawn)return;window.drawn=1;old.outerHTML=old.outerHTML}</script>`,
+
+  '/icons': `<title>Icons</title><style>svg{display:block}</style><my-badge></my-badge><a href="#in" style="display:inline-flex"><svg width=10 height=10><title>hint</title><rect width=9 height=9 /></svg> Inbox</a><svg width=90 height=20><text y=15>Chart label</text></svg><math display=block><mi>x</mi><mo>=</mo><mn>2</mn></math><script>
+customElements.define('my-badge',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<b>3 new</b>'}});</script>`,
+
   '/letter': `<title>Letter</title><div id=editor contenteditable role=textbox aria-label=Letter style="border:1px solid"><p><br></p></div>`,
 
   '/panel': `<title>Panel</title><h1>Bank</h1><my-panel><p>Balance: 120 EUR</p></my-panel><div style="display:contents"><p>Loose words</p></div><pre>def f():
@@ -134,11 +152,11 @@ const INNER = `<title>Inner</title><button id=in onclick="window.hits=(window.hi
 
 export async function startPages() {
   let other = '';
-  let posts = 0;
+  const posts = new Map(); // cases run side by side, so each address counts for itself
   let visits = 0;
   const server = http.createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url, 'http://x');
-    if (pathname === '/post') { if (request.method === 'POST') posts += 1; response.writeHead(200, { 'content-type': 'text/html' }); response.end(`<title>Order</title><p>Orders: ${posts}</p><form method=post><button>Send order</button></form><a href="#terms">Terms</a>`); return; }
+    if (pathname === '/post') { if (request.method === 'POST') posts.set(request.url, (posts.get(request.url) || 0) + 1); response.writeHead(200, { 'content-type': 'text/html', ...(searchParams.has('nostore') ? { 'cache-control': 'no-store' } : {}) }); response.end(`<title>Order</title><p>Orders: ${posts.get(request.url) || 0}</p><form method=post><button>Send order</button></form><a href="#terms">Terms</a>`); return; }
     if (pathname === '/magic') { visits += 1; response.writeHead(200, { 'content-type': 'text/html' }); response.end(`<title>Magic</title><p>${visits > 1 ? 'This link was used already' : 'Welcome in'}</p>`); return; }
     if (pathname === '/order') { response.writeHead(303, { location: '/done' }); response.end(); return; }
     if (pathname === '/export') { response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=export.bin' }); response.end('data'); return; }

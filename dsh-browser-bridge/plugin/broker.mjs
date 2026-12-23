@@ -4,6 +4,7 @@
 // first exchange compares versions, so parts from different releases never act on
 // a page together.
 
+import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import { bridgeAddress, versionOneListens } from './pipe.mjs';
 
@@ -91,27 +92,27 @@ export function createBroker({ pipe, connect = net.connect } = {}) {
     });
   }
 
-  // The notice comes first; only an agent that has read it can move to the other
-  // profile, by asking for the status after it.
-  function checkProfile({ op, owner }, answering) {
+  // The notice carries a code, and only that code moves the agent to the other profile.
+  // So it cannot agree in the same breath in which it learns of the change.
+  function checkProfile({ op, owner, accept }, answering) {
     if (!owner?.id) return null; // the line in DSH and the end of an agent concern no profile
     if (!profiles.has(owner.id)) profiles.set(owner.id, { profile: agreed, told: null });
     const own = profiles.get(owner.id);
     if (own.profile === answering) { own.told = null; return null; }
-    if (own.told === answering && op === 'status') {
+    if (own.told && own.told.profile === answering && accept === own.told.code) {
       Object.assign(own, { profile: answering, told: null });
       agreed = answering;
-      return 'accepted';
+      return { accepted: true };
     }
-    own.told = answering;
-    if (op === 'status') return 'changed';
-    throw otherProfile();
+    if (!own.told || own.told.profile !== answering) own.told = { profile: answering, code: randomBytes(3).toString('hex') };
+    if (op === 'status') return { code: own.told.code };
+    throw otherProfile(own.told.code);
   }
 
-  const otherProfile = () => new BridgeFailure({
+  const otherProfile = (code) => new BridgeFailure({
     code: 'BROWSER_CHANGED',
     message: 'another Chrome profile answers now, with other sign-ins and tabs; nothing was sent to it',
-    next: 'Ask the user which profile to use. To go on in this one call browser_status. For the earlier one the user opens that Chrome profile and closes the other.',
+    next: `Ask the user which profile to use. For this one: browser_status {"accept": "${code}"}. For the earlier one the user opens that Chrome profile and closes the other.`,
   });
 
   const mismatch = (part) => new BridgeFailure({
@@ -165,7 +166,8 @@ export function createBroker({ pipe, connect = net.connect } = {}) {
     if (Buffer.byteLength(JSON.stringify(message)) > MAX_REQUEST) throw new BridgeFailure({ code: 'REQUEST_TOO_LARGE', message: 'this call is larger than 900 KB; nothing was sent', next: 'Send the text in parts.' });
     const live = await connection();
     const otherOne = checkProfile(message, live.versions.extension.profile);
-    const data = await ask(live, { ...message, deadlineMs }, deadlineMs + GRACE_MS, { signal, acting });
+    const { accept, ...question } = message;
+    const data = await ask(live, { ...question, deadlineMs }, deadlineMs + GRACE_MS, { signal, acting });
     return otherOne ? { ...data, otherProfile: otherOne } : data;
   }
 
