@@ -78,6 +78,20 @@ export async function fillField(tab, target, field, sending) {
   return { value: now, note: 'the page changed the text' };
 }
 
+// The field is often hidden behind a button, and the button is what the agent sees.
+// Pressing it makes the page ask for a file, which names the right field.
+const ASKS_MS = 5000;
+export async function fileFieldFor(tab, target, sending) {
+  if (await callOnObject(tab, target.frame, target.objectId, inPage.isFileField)) return target;
+  tab.fileChooser = null;
+  await clickTarget(tab, target, {}, sending);
+  for (const until = Date.now() + ASKS_MS; !tab.fileChooser && Date.now() < until;) await sleep(50);
+  if (tab.fileChooser) return { ...tab.fileChooser };
+  throw new BridgeError('UNCERTAIN', `${target.ref} ${target.role} ${said(target.name)} was pressed, but the page did not ask for a file`, {
+    next: 'Read the tab: something else may have opened. No file was uploaded.', data: { settled: true },
+  });
+}
+
 const fileAccessOff = () => new BridgeError('FILE_ACCESS_OFF', 'Chrome does not let the extension read local files; nothing was uploaded', {
   next: 'Ask the user to switch on "Allow access to file URLs" for DSH Browser Bridge in chrome://extensions.', data: { settled: true },
 });

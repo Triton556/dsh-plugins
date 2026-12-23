@@ -376,12 +376,16 @@ test('upload: file field, hidden field behind a button, only workspace files', a
   await one.call('upload', { tabId, files: ['a.txt'], ref: await one.ref(tabId, '"Document"') });
   assert.match(await one.call('click', { tabId, ref: await one.ref(tabId, '"Choose files"') }), /asks for a file/);
   await one.call('upload', { tabId, files: ['a.txt', 'b.txt'] });
-  await sleep(200);
-  assert.deepEqual(JSON.parse(await page('/files', 'JSON.stringify(got)')), ['a.txt:alpha', 'a.txt:alpha', 'b.txt:beta']);
-  await page('/files', 'file.remove(); got.length = 0; 1');
+  // The page reads the files after the event, which takes a moment on a busy computer.
+  const got = async (count) => { for (let i = 0; i < 50 && await page('/files', 'got.length') < count; i += 1) await sleep(100); return page('/files', 'got.splice(0).join()'); };
+  assert.equal(await got(3), 'a.txt:alpha,a.txt:alpha,b.txt:beta');
+  await one.call('upload', { tabId, files: ['a.txt'], ref: await one.ref(tabId, '"Choose files"') });
+  assert.equal(await got(1), 'a.txt:alpha', 'the button leads to its field');
+  const quiet = await one.open('/latetab?quiet');
+  assert.match(await one.refused('upload', { tabId: quiet, files: ['b.txt'], ref: await one.ref(quiet, '"Nothing"') }), /UNCERTAIN[\s\S]*did not ask for a file/);
+  await page('/files', 'file.remove(); 1');
   await one.call('upload', { tabId, files: ['b.txt'] });
-  await sleep(200);
-  assert.equal(await page('/files', 'got.join()'), 'b.txt:beta', 'the only field is found by itself');
+  assert.equal(await got(1), 'b.txt:beta', 'the only field is found by itself');
   assert.match(await one.refused('upload', { tabId, files: [path.join(root, 'README.md')] }), /FILE_OUTSIDE_WORKSPACE/);
   assert.match(await one.refused('upload', { tabId, files: ['nothing.txt'] }), /FILE_NOT_FOUND/);
 });

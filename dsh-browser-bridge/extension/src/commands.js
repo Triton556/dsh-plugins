@@ -7,7 +7,7 @@ import { current, detach, emulateFocus, send, withSession } from './debugger.js'
 import { changesSince, forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
 import { assertFrameAllowed } from './frames.js';
 import { clickTarget, hoverTarget, pressKeys, typeText } from './input.js';
-import { fillField, theOnlyFileField, uploadFiles } from './fields.js';
+import { fileFieldFor, fillField, theOnlyFileField, uploadFiles } from './fields.js';
 import { alreadySo, assertReachable, checkWish, conditionMet, navigate, readPageText, screenshot, scroll, waitFor, waitLoaded, wouldResend } from './page.js';
 import { actionEnds, actionStarts, takeOpened } from './new-tabs.js';
 import { assertAllowed, shown } from './policy.js';
@@ -482,7 +482,7 @@ export const commands = {
   upload: (request) => actOnTab(request, async (tab, sending) => {
     const { args, owner } = request;
     let target;
-    if (args.ref) target = await targetOf(tab, owner, args.ref);
+    if (args.ref) target = await fileFieldFor(tab, await targetOf(tab, owner, args.ref), sending);
     else if (tab.fileChooser) target = { ...tab.fileChooser };
     else target = await theOnlyFileField(tab);
     const result = await uploadFiles(tab, target, args.files, sending);

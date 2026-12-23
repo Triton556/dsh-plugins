@@ -168,11 +168,11 @@ export const TOOLS = [
   },
   {
     name: 'browser_upload', op: 'upload', kind: 'act',
-    description: 'Put files from your working folder into the file field of the page, also when it is hidden behind a button. If there are several, click the right upload button first or pass ref.',
+    description: 'Put files from your working folder into the file field of the page, also when it is hidden behind a button. If there are several, ref names the field or its button.',
     parameters: {
       tabId,
       files: { type: 'array', items: { type: 'string' }, required: true, description: 'Paths inside the working folder' },
-      ref: { type: 'string', description: 'The file field' },
+      ref: { type: 'string', description: 'The file field, or the button that asks for the file' },
       expect,
     },
   },

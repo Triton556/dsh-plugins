@@ -55,7 +55,7 @@ stay open for the user, folded into a grey group.
 | Go to another address, back, or reload | `browser_navigate` |
 | Wait for something you did not start | `browser_wait` |
 | Load a whole list, or find an item in it | `browser_scroll` with `to: "end"`, and `expect: {"text": "…"}` to stop at the item |
-| Send a file | `browser_upload`; with several file fields click the right button first |
+| Send a file | `browser_upload`; on a page with several file fields `ref` names the field or its button |
 
 ## What an answer means
 

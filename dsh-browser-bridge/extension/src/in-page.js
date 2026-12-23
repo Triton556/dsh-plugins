@@ -272,6 +272,10 @@ export function hasOptionValue(value) {
   return [...this.selectedOptions].some((option) => option.value === value);
 }
 
+export function isFileField() {
+  return this instanceof HTMLInputElement && this.type === 'file';
+}
+
 export function checkFileField() {
   const field = this instanceof HTMLInputElement && this.type === 'file' ? this : null;
   if (!field) return { refused: 'UNSUPPORTED_INPUT', reason: 'this element is not a file field', next: 'Pick the file field itself from browser_ax; it can be hidden behind a button, then use mode "full".' };
