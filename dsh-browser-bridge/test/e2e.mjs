@@ -466,7 +466,7 @@ test('rows: a reused row or card does not take the click meant for another', asy
   assert.match(stale, /STALE_REF[\s\S]*Anna[\s\S]*now it is s\d+e1 button "Delete" \(in "Zed"\)/);
   assert.match(await one.refused('click', { tabId, ref: letter }), /STALE_REF/);
   assert.equal(await page('/rows', 'JSON.stringify(gone)'), '[]');
-  const boris = /(s\d+e\d+) button "Delete" \(in "Boris Delete"\)/.exec(await one.call('ax', { tabId }))[1];
+  const boris = /(s\d+e\d+) button "Delete" \(in "Boris"\)/.exec(await one.call('ax', { tabId }))[1];
   await one.call('click', { tabId, ref: boris });
   assert.equal(await page('/rows', 'JSON.stringify(gone)'), '["Boris"]');
 });
