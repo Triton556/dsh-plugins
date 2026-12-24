@@ -40,7 +40,7 @@ Object.assign(PAGES, {
   '/data': `<h1>Data</h1><a download=small.txt href="data:text/plain,hello">Small</a> <a download=large.txt id=l>Large</a> <a href=/moved.csv>Moved</a><script>l.href='data:text/plain,'+'x'.repeat(5000)</script>`,
   '/files': `<h1>Files</h1><a href="/report.csv">Report</a> <button onclick="const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['made here']));a.download='made.txt';a.click()">Make a file</button> <button>Nothing</button> <a href="/secret.csv">Secret</a>`,
   '/report': `<h1>Reports</h1><a href="/slow-March.csv?wait=8800">March</a> <a href="/April.csv">April</a> <button onclick="for(const x of ['one','two','three']){const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob([x]));a.download=x+'.txt';a.click()}">All three</button> <a href="/drip.csv">Drip</a> <a href="/gone.csv">Gone</a> <button onclick="if(confirm('Fetch it?'))location.href='/asked.csv'">Ask first</button>`,
-  '/board': `<h1>Board</h1><div draggable=true role=button aria-label="Card 7" ondragstart="event.dataTransfer.setData('text/plain','7')" style="width:80px;height:30px">Card 7</div><div role=button aria-label=Done style="width:200px;height:80px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault();n.textContent=confirm('Move the card?')?'moved':'stays'">Done</div><div role=button aria-label=Later style="width:200px;height:80px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault();setTimeout(()=>{n.textContent=confirm('Sure?')?'moved later':'stays'},10)">Later</div><p id=n role=status></p><script>window.ups=0;addEventListener('mouseup',()=>{ups++})</script>`,
+  '/board': `<h1>Board</h1><div draggable=true role=button aria-label="Card 7" ondragstart="event.dataTransfer.setData('text/plain','7')" style="width:80px;height:30px">Card 7</div><div role=button aria-label=Done style="width:200px;height:80px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault();n.textContent=confirm('Move the card?')?'moved':'stays'">Done</div><div role=button aria-label=Later style="width:200px;height:80px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault();setTimeout(()=>{n.textContent=confirm('Sure?')?'moved later':'stays'},10)">Later</div><p id=n role=status></p><script>window.ends=0;addEventListener('dragend',()=>{ends++})</script>`,
   '/holds': `<h1>Holds a frame</h1><p id=t>0</p><script>setInterval(()=>{t.textContent=+t.textContent+1},100)</script>`,
   '/drag': `<h1>Drag</h1><style>.box{border:1px solid;min-height:40px;margin:8px;padding:8px}#s{position:relative;width:300px;height:20px;background:#ddd}#k{position:absolute;left:0;top:0;width:20px;height:20px;background:#06c}</style><div class=box id=a><div draggable=true role=button aria-label="Card 7" ondragstart="event.dataTransfer.setData('text/plain','7')">Card 7</div></div><div class=box id=b role=button aria-label=Done ondragover="event.preventDefault()" ondrop="event.preventDefault();this.append(document.querySelector('[draggable]'));window.dropped=event.dataTransfer.getData('text/plain')">Done</div><div id=s><div id=k role=button aria-label=Knob></div></div><canvas id=c width=200 height=80 style="border:1px solid"></canvas><script>k.onmousedown=(e)=>{const from=e.clientX;const move=(m)=>{k.style.left=Math.max(0,Math.min(280,m.clientX-from))+'px'};addEventListener('mousemove',move);addEventListener('mouseup',()=>removeEventListener('mousemove',move),{once:true})};c.onclick=(e)=>{window.at=[e.offsetX,e.offsetY]}</script>`,
   '/broken': `<h1>Broken</h1><script>console.log('hello',{a:1});console.warn('careful');fetch('/missing?token=abc123&page=2');fetch('http://localhost:'+location.port+'/x?api_key=abc123').catch(()=>{});setTimeout(()=>{nowhere.x()},50)</script>`,
@@ -502,21 +502,19 @@ it('a question in the middle of a drag leaves nothing pressed', async () => {
   const { run, page } = await open('/board');
   assert.match((await run('await tab.drag({name: "Card 7"}, {role: "button", name: "Done"})')).text, /Move the card\?/);
   // The release follows the answer; a tab in the background may take a second for it.
-  const released = async (times) => { for (let i = 0; i < 100 && await page('ups') < times; i += 1) await sleep(100); };
+  const released = async (times) => { for (let i = 0; i < 100 && await page('ends') < times; i += 1) await sleep(100); };
   await run('await tab.dialog(true)');
   await released(1);
-  const [first, ups] = await page('[n.textContent, ups]');
-  assert.equal(first, 'moved'); assert.ok(ups > 0, 'the button is not down any more');
+  // A drag ends for the page when the button is let go; sometimes a mouseup follows, sometimes not.
+  assert.deepEqual(await page('[n.textContent, ends]'), ['moved', 1]);
   // A drag of the user in the same tab begins again, so nothing holds it back.
   await run('await tab.drag({name: "Card 7"}, {role: "button", name: "Done"}); await tab.dialog(false)');
-  await released(ups + 1);
-  const [second, more] = await page('[n.textContent, ups]');
-  assert.equal(second, 'stays'); assert.ok(more > ups, 'nor after the second one');
+  await released(2);
+  assert.deepEqual(await page('[n.textContent, ends]'), ['stays', 2]);
   // Many pages ask a moment after the drop.
   await run('await tab.drag({name: "Card 7"}, {role: "button", name: "Later"}).catch(() => {}); await tab.dialog(true)');
-  await released(more + 1);
-  const [third, last] = await page('[n.textContent, ups]');
-  assert.equal(third, 'moved later'); assert.ok(last > more, 'nor after a question that came late');
+  await released(3);
+  assert.deepEqual(await page('[n.textContent, ends]'), ['moved later', 3]);
 });
 
 it('a phone view ends with its agent, also in the middle of a step', async () => {
@@ -734,9 +732,10 @@ it('a comment on a frame chooses the frame and presses nothing in it', async () 
   assert.equal(await user.page('pressed'), 0);
   await user.key('Escape', 27);
   for (let i = 0; i < 50 && await user.box(); i += 1) await sleep(100);
-  await user.clickOn('#other');
-  for (let i = 0; i < 30 && !await user.page('pressed'); i += 1) await sleep(100);
-  assert.equal(await user.page('pressed'), 1, 'afterwards the frame works again');
+  // This page lies behind those of the other cases. As long as Chrome has not drawn the frame
+  // there, a press on it goes to the page around it.
+  for (let i = 0; i < 20 && !await user.page('pressed'); i += 1) { await user.clickOn('#other'); await sleep(200); }
+  assert.ok(await user.page('pressed') > 0, 'afterwards the frame works again');
   await user.leave();
 });
 
