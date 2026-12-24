@@ -211,6 +211,45 @@ it('a phone view in one tab, and a page as a PDF', async () => {
   assert.equal(fs.readFileSync(path.join(folder, 'page.pdf')).subarray(0, 5).toString(), '%PDF-');
 });
 
+it('a comment of the user waits until DSH has it, and the page takes no part', async () => {
+  const address = '/list?comment';
+  const { targetId } = await chrome.cdp('Target.createTarget', { url: base + address });
+  await sleep(500);
+  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  let extension;
+  for (const { url } of await chrome.targets((info) => info.type === 'service_worker' && /background\.js/.test(info.url))) { const [, , id] = url.split('/'); if (/Dev$/.test(await chrome.workerEval(id, 'chrome.runtime.getManifest().name'))) extension = id; }
+  // What a press on the button of the extension does.
+  const press = () => chrome.workerEval(extension, `chrome.tabs.query({}).then((all) => { chrome.action.onClicked.dispatch(all.find((tab) => tab.url.endsWith('${address}'))); return true; })`);
+  const mouse = (type, x, y) => chrome.cdp('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 }, sessionId);
+  await press();
+  await sleep(500);
+  const [x, y] = await chrome.pageEval(address, `(() => { const r = document.querySelectorAll('button')[2].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await mouse(type, x, y);
+  await chrome.cdp('Input.insertText', { text: 'Make it green' }, sessionId);
+  await sleep(100);
+  const agent = await open('/late');
+  const press30 = async () => { const [{ id }] = await chrome.workerEval(extension, `chrome.tabs.query({}).then((all) => all.filter((tab) => tab.url.endsWith('${address}')).map(({ id }) => ({ id })))`); return (await agent.run(`const page = browser.tab(${id}); await page.claim(); await page.click({name: "Send", row: "B-30"})`)).text; };
+  assert.match(await press30(), /USER_COMMENTING: the user is writing/);
+  for (const type of ['keyDown', 'keyUp']) await chrome.cdp('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) }, sessionId);
+  await sleep(500);
+  assert.deepEqual(await chrome.pageEval(address, 'hits'), []);
+  const { comments: [comment, ...more] } = await broker.request({ op: 'comments', args: {} });
+  assert.deepEqual([comment.note, comment.target, comment.url, more.length], ['Make it green', { role: 'button', name: 'Send', row: 'B-30 Anna Berg-Lind overdue Send all' }, base + address, 0]);
+  assert.equal((await broker.request({ op: 'overview' })).comments, 1);
+  assert.deepEqual(await broker.request({ op: 'comments', args: { done: [comment.id] } }), { comments: [] });
+  // The agent can use the target as it came.
+  const { text } = await agent.run(`const page = browser.tab(${comment.tabId}); await page.claim(); await page.click(${JSON.stringify(comment.target)}, {expect: "Sent for B-30"}); await page.release(); inspect("fine")`);
+  assert.match(text, /fine/);
+  assert.deepEqual(await chrome.pageEval(address, 'hits'), ['B-30']);
+  const last = () => chrome.pageEval(address, `document.documentElement.lastElementChild.tagName`);
+  assert.equal(await last(), 'BODY', 'it went out of the way of the agent');
+  await press(); await sleep(300);
+  assert.equal(await last(), 'DIV');
+  await press(); await sleep(300);
+  assert.equal(await last(), 'BODY', 'a second press ends it');
+  await chrome.cdp('Target.closeTarget', { targetId });
+});
+
 const results = await Promise.all(cases.map(async ({ name, fn }) => {
   const at = Date.now();
   try { await fn(); console.log(`ok   ${name} (${Date.now() - at} ms)`); return true; }

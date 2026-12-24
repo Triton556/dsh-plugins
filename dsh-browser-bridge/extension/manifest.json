@@ -8,6 +8,7 @@
     "nativeMessaging",
     "debugger",
     "downloads",
+    "scripting",
     "tabs",
     "tabGroups",
     "webNavigation",
@@ -22,7 +23,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "DSH Browser Bridge",
+    "default_title": "DSH Browser Bridge: comment on this page",
     "default_icon": {
       "16": "icons/16.png",
       "32": "icons/32.png",

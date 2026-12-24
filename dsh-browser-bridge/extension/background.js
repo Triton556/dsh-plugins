@@ -1,6 +1,7 @@
 // DSH Browser Bridge: service worker entry. See ../DESIGN.md for the whole path.
 
 import { abilitySession } from './src/abilities/index.js';
+import { listenForComments } from './src/comments/index.js';
 import { configureDebugger, detach, listenToChrome } from './src/debugger.js';
 import { tabMoved } from './src/commands.js';
 import { connect, keepAlive } from './src/host-link.js';
@@ -19,6 +20,7 @@ configureDebugger({
 });
 listenToChrome();
 listenForNewTabs();
+listenForComments();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   forgetSnapshots(tabId);

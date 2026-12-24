@@ -81,6 +81,7 @@ export const HINTS = {
   FILE_EXISTS: () => 'Nothing was written over. Choose another name.',
   DOWNLOAD_NOT_STARTED: (error) => (error.data?.clicked ? `The click itself is done. ${LOOK}` : 'Name the link or button: tab.download({name: "…"}).'),
   DOWNLOAD_FAILED: () => 'Say so to the user, or try the link once more.',
+  USER_COMMENTING: () => `${NOTHING} Work in another tab, or wait: await pause(10000), then try again. Do not reload the page: the comment would be lost.`,
   // --- the connection ---
   BROWSER_NOT_RUNNING: () => 'Chrome is closed, or its extension DSH Browser Bridge is off. Ask the user to open Chrome.',
   BROWSER_CHANGED: () => 'inspect(await browser.status()) tells what has changed. Ask the user which Chrome profile to use.',

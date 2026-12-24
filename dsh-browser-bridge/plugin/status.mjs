@@ -10,7 +10,7 @@ export function createStatusReader(broker, { ttlMs = 2000, now = Date.now } = {}
     if (answer && now() - at < ttlMs) return Promise.resolve(answer);
     if (!running) {
       running = broker.request({ op: 'overview' }, { deadlineMs: 3000 })
-        .then(({ tabs }) => ({ state: 'connected', tabs: tabs.map(({ tabId, agent, title, url }) => ({ tabId, agent, title, url })) }))
+        .then(({ tabs, comments = 0 }) => ({ state: 'connected', comments, tabs: tabs.map(({ tabId, agent, title, url }) => ({ tabId, agent, title, url })) }))
         .catch((error) => ({ state: { BROWSER_NOT_RUNNING: 'missing', PROTOCOL_MISMATCH: 'outdated' }[error.code] || 'error', tabs: [], error: String(error.message || error).slice(0, 200) }))
         .then((value) => { answer = value; at = now(); running = null; return value; });
     }

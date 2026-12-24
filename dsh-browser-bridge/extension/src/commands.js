@@ -4,6 +4,7 @@
 import { abilityCommands } from './abilities/index.js';
 import { begunSince } from './abilities/downloads.js';
 import { copiedBy, forgetClipboard, holdClipboard } from './clipboard.js';
+import { commentCommands, makeWay, waitingComments } from './comments/index.js';
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
@@ -103,6 +104,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       const before = expect && request.op !== 'scroll' && await alreadySo(tab, expect);
       const navigations = request.awake ? -1 : tab.navigations;
       const began = Date.now();
+      await makeWay(tab.tabId);
       await holdFileDialogs(tab);
       if (request.op !== 'navigate') await holdClipboard(tab, owner);
       let sent = false;
@@ -312,7 +314,7 @@ export const commands = {
   },
 
   // For the line in DSH and for the installer; no agent is behind it.
-  overview: ({ policy } = {}) => commands.status({ policy }),
+  overview: async ({ policy } = {}) => ({ ...await commands.status({ policy }), comments: await waitingComments() }),
 
   async tabs({ args, owner, policy }) {
     const match = String(args.match || '').trim().toLowerCase();
@@ -575,7 +577,7 @@ export const commands = {
   },
 };
 
-Object.assign(commands, abilityCommands({ actOnTab, readTab, onTarget, targetOf }));
+Object.assign(commands, commentCommands, abilityCommands({ actOnTab, readTab, onTarget, targetOf }));
 
 // Chrome gave a tab a new number; agents still know the old one.
 const moved = new Map();

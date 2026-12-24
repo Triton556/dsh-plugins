@@ -2,7 +2,11 @@
 //
 // Shows whether the browser bridge is reachable and which agent holds which tab. It polls the host route /dsh-browser-bridge/status every 10 seconds,
 // only while the page is visible, and refreshes once when the page becomes
-// visible again. No other work happens in the page.
+// visible again.
+//
+// It also brings the comments that the user made on web pages (the button of the extension)
+// to the message box: as chips of dsh-artifact-panes when that plugin is there, otherwise
+// as plain text in the draft.
 
 window.__ModuleLoader__.load({
   id: 'dsh-browser-bridge',
@@ -10,6 +14,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const STATUS_URL = '/dsh-browser-bridge/status';
+    const COMMENTS_URL = '/dsh-browser-bridge/comments';
     const POLL_MS = 10000;
     const NS = 'dsh-browser-bridge';
 
@@ -24,6 +29,8 @@ window.__ModuleLoader__.load({
         tooltipOutdated: 'The extension and the plugin are from different releases. Press Reload on DSH Browser Bridge in chrome://extensions, then restart DeepSeek Harness.',
         tooltipReady: 'Chrome is connected. No agent holds a tab.',
         untitled: 'untitled tab',
+        commentOn: 'Comment on the page',
+        place: 'place',
       },
       ru: {
         label: 'Браузер',
@@ -35,6 +42,8 @@ window.__ModuleLoader__.load({
         tooltipOutdated: 'Расширение и плагин из разных версий. Нажмите «Обновить» у DSH Browser Bridge в chrome://extensions, затем перезапустите DeepSeek Harness.',
         tooltipReady: 'Chrome подключён. Ни один агент не держит вкладку.',
         untitled: 'вкладка без названия',
+        commentOn: 'Замечание к странице',
+        place: 'место',
       },
     };
 
@@ -54,7 +63,7 @@ window.__ModuleLoader__.load({
           controller = typeof AbortController === 'function' ? new AbortController() : null;
           fetch(STATUS_URL, { cache: 'no-store', credentials: 'same-origin', signal: controller ? controller.signal : undefined })
             .then((r) => (r.ok ? r.json() : { state: 'unavailable' }))
-            .then((value) => { if (alive) setStatus(value); })
+            .then((value) => { if (alive) { setStatus(value); if (value && value.comments > 0) window.dispatchEvent(new CustomEvent('dsh-browser-comments')); } })
             .catch((error) => { if (alive && error && error.name !== 'AbortError') setStatus({ state: 'unavailable' }); });
         };
         const onVisibility = () => { if (visible()) load(); };
@@ -69,6 +78,61 @@ window.__ModuleLoader__.load({
         };
       }, []);
       return status;
+    }
+
+    // One comment, one place in the message box. It leaves the extension only after it is here.
+    function deliver(comment, { sessionId, getDraft, setDraft }) {
+      const { role, name, row } = comment.target || {};
+      const place = [role || comment.tag, name && JSON.stringify(name), row && '(' + row + ')'].filter(Boolean).join(' ');
+      const item = {
+        id: 'web-' + comment.id, from: 'browser', title: comment.title, url: comment.url, tabId: comment.tabId, target: comment.target,
+        path: '', tag: role || comment.tag, idAttr: '', classes: '', selector: comment.selector, rect: comment.rect, text: comment.text || name || '', html: '', note: comment.note, screenshot: '',
+      };
+      const event = new CustomEvent('dsh-annotation-add', { cancelable: true, detail: { sessionId, item } });
+      // Who takes the comment says so by preventDefault().
+      if (!window.dispatchEvent(event)) return true;
+      if (typeof setDraft !== 'function') return false;
+      const before = String(getDraft() || '').replace(/\s+$/, '');
+      const t = translator.t;
+      setDraft((before ? before + '\n\n' : '') + t('commentOn') + ' «' + comment.title + '» (' + comment.url + ', tab ' + comment.tabId + ')\n' + t('place') + ': ' + place + '\n' + comment.note);
+      return true;
+    }
+
+    function CommentCarrier(props) {
+      const box = React.useRef(props);
+      box.current = props;
+      React.useEffect(() => {
+        let alive = true;
+        let running = false;
+        const load = async () => {
+          if (!alive || running || document.visibilityState !== 'visible' || !box.current.sessionId) return;
+          running = true;
+          try {
+            const answer = await fetch(COMMENTS_URL, { cache: 'no-store', credentials: 'same-origin' });
+            const waiting = answer.ok ? (await answer.json()).comments || [] : [];
+            const done = alive ? waiting.filter((comment) => deliver(comment, box.current)).map((comment) => comment.id) : [];
+            if (done.length) await fetch(COMMENTS_URL, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ done }) });
+          } catch (error) { /* the bridge is away; the comments wait in the extension */ }
+          running = false;
+        };
+        // The user comes back from Chrome: that is the moment to show them.
+        const events = [[window, 'focus'], [document, 'visibilitychange'], [window, 'dsh-browser-comments']];
+        for (const [target, name] of events) target.addEventListener(name, load);
+        load();
+        return () => { alive = false; for (const [target, name] of events) target.removeEventListener(name, load); };
+      }, []);
+      return null;
+    }
+
+    // The draft of a conversation, as its message box offers it to plugins.
+    function draftOf(ctx, sessionId) {
+      let shell;
+      try {
+        const scope = ctx.get('sessions').scope(sessionId);
+        shell = scope.get('conversation').input.for(scope);
+      } catch (error) { shell = null; }
+      if (!shell || !shell.actions) return { sessionId };
+      return { sessionId, getDraft: () => (shell.draftSnapshot ? String(shell.draftSnapshot.text || '') : ''), setDraft: (text) => shell.actions.setDraft(text) };
     }
 
     function BridgeIndicator() {
@@ -140,6 +204,9 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'dsh-browser-bridge-status', order: 5,
         }, BridgeIndicator));
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: 'dsh-browser-bridge-comments', order: 31, inject: (sessionId) => draftOf(ctx, sessionId),
+        }, CommentCarrier));
       },
     };
   },

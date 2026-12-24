@@ -308,7 +308,7 @@ test('status: shared, short-lived, and honest about the reason', async () => {
   const read = createStatusReader({ request: async () => { calls += 1; return { tabs: [{ tabId: 1, agent: 'A1 x', title: 'T', url: 'u', owner: 'id' }] }; } }, { now: () => time });
   const [one, two] = await Promise.all([read(), read()]);
   assert.equal(one, two);
-  assert.deepEqual(one, { state: 'connected', tabs: [{ tabId: 1, agent: 'A1 x', title: 'T', url: 'u' }] });
+  assert.deepEqual(one, { state: 'connected', comments: 0, tabs: [{ tabId: 1, agent: 'A1 x', title: 'T', url: 'u' }] });
   time = 5000;
   await read();
   assert.equal(calls, 2);
@@ -399,7 +399,7 @@ test('line in DSH: one entry per agent, plain words for every state', async () =
     new Function('window', 'document', 'fetch', 'setInterval', 'clearInterval', source)(window, document, async () => ({ ok: true, json: async () => status }), () => 0, () => {});
     const dicts = {};
     const locale = { register: (_, tag, dict) => { dicts[tag] = dict; return () => {}; }, bind: () => (key) => dicts[language][key] };
-    plugin.apply({ get: () => locale, effect() {}, slots: { inject: (name, run) => { assert.equal(name, 'conversation.composer.dock'); run(); }, register: (_, item) => { component = item; } } });
+    plugin.apply({ get: () => locale, effect() {}, slots: { inject: (_, run) => run(), register: ({ name }, item) => { if (name === 'conversation.composer.dock') component = item; } } });
     component();
     await sleep(5);
     const text = (node) => (typeof node === 'string' ? node : (node.children || []).flat().map(text).join(' '));
@@ -411,6 +411,32 @@ test('line in DSH: one entry per agent, plain words for every state', async () =
   assert.match(await shown({ state: 'connected', tabs: [] }), /^Браузер: готов/);
   assert.match(await shown({ state: 'missing', tabs: [] }), /^Браузер: не подключён \| Chrome закрыт/);
   assert.match(await shown({ state: 'outdated', tabs: [] }, 'en'), /^Browser: needs a restart/);
+});
+
+test('comments from pages: into the chips when somebody takes them, else into the draft; gone only when they arrived', async () => {
+  const source = fs.readFileSync(path.join(root, 'plugin', 'client.js'), 'utf8');
+  const comment = { id: '1', note: 'Make it green', title: 'Orders', url: 'https://shop.example/orders', tabId: 7, target: { role: 'button', name: 'Send', row: 'Order 4102' }, tag: 'button', selector: 'button' };
+  const carry = async ({ taker, draft }) => {
+    let plugin; let slot; const asked = []; const listeners = {};
+    const React = { createElement: () => null, useState: () => [null, () => {}], useRef: (current) => ({ current }), useEffect: (effect) => { effect(); } };
+    const window = Object.assign(new EventTarget(), { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => React); } } });
+    if (taker) window.addEventListener('dsh-annotation-add', (event) => { event.preventDefault(); listeners.item = event.detail; });
+    const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+    const fetched = async (url, options = {}) => { asked.push(options.body ? JSON.parse(options.body) : url); return { ok: true, json: async () => ({ comments: [comment] }) }; };
+    new Function('window', 'document', 'fetch', 'setInterval', 'clearInterval', source)(window, document, fetched, () => 0, () => {});
+    const shell = draft === undefined ? null : { draftSnapshot: { text: draft }, actions: { setDraft: (text) => { listeners.draft = text; } } };
+    const scope = { get: () => ({ input: { for: () => shell } }) };
+    plugin.apply({ get: (name) => (name === 'sessions' ? { scope: () => scope } : undefined), effect() {}, slots: { inject: (_, run) => run(), register: (entry, component) => { if (entry.name === 'conversation.input.dock') slot = { entry, component }; } } });
+    slot.component(slot.entry.inject('s1'));
+    await sleep(10);
+    return { ...listeners, done: asked.find((one) => one.done)?.done };
+  };
+  const chip = await carry({ taker: true, draft: 'hello' });
+  assert.deepEqual([chip.item.sessionId, chip.item.item.note, chip.item.item.url, chip.draft, chip.done], ['s1', 'Make it green', comment.url, undefined, ['1']]);
+  const plain = await carry({ draft: 'hello' });
+  assert.equal(plain.draft, 'hello\n\nComment on the page «Orders» (https://shop.example/orders, tab 7)\nplace: button "Send" (Order 4102)\nMake it green');
+  assert.deepEqual(plain.done, ['1']);
+  assert.equal((await carry({})).done, undefined, 'without a message box it goes on waiting');
 });
 
 test('same row: nothing is guessed', () => {

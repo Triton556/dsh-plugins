@@ -16,6 +16,8 @@ globalThis.window = {
       factory = fn;
     },
   },
+  addEventListener: () => {},
+  removeEventListener: () => {},
   // client.js polls with window timers inside its effects
   setInterval: () => 0,
   clearInterval: () => {},

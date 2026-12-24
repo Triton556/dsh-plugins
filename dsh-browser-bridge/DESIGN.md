@@ -41,6 +41,7 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `extension/src/requests.js` | Whether a sent form brought the page; survives a new session |
 | `extension/src/input.js`, `fields.js`, `page.js` | Mouse and keys, form fields, reading and navigation |
 | `extension/src/in-page.js` | Functions that run inside the page |
+| `extension/src/comments/` | Comments of the user on a page, on their way to the message box ([NOTES.md](extension/src/comments/NOTES.md)) |
 | `setup.mjs` | Generated files, registration in Chrome, checks |
 
 ## What must stay true

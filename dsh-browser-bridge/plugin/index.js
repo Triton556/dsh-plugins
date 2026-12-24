@@ -14,6 +14,7 @@ import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from './t
 
 export const inject = [];
 export const STATUS_PATH = '/dsh-browser-bridge/status';
+export const COMMENTS_PATH = '/dsh-browser-bridge/comments';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(await readFile(path.join(HERE, 'package.json'), 'utf8')).version;
@@ -183,6 +184,20 @@ export function apply(ctx, config = {}) {
         res.end(JSON.stringify(ok ? await readStatus() : { error: 'GET only' }));
       },
     }), 'dsh-browser-bridge: status route');
+    // Comments the user made on pages. GET shows what waits, POST {done: [ids]} says what
+    // has reached the message box; only then the extension lets go of it.
+    webCtx.effect(() => webCtx.get('webServer').register({
+      kind: 'exact', path: COMMENTS_PATH,
+      handler: async (req, res) => {
+        const say = (code, value) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); };
+        try {
+          let done = [];
+          if (req.method === 'POST') { let body = ''; for await (const part of req) { body += part; if (body.length > 20000) return say(413, { error: 'too long' }); } done = JSON.parse(body).done.filter((id) => typeof id === 'string'); }
+          else if (req.method !== 'GET') return say(405, { error: 'GET or POST only' });
+          return say(200, await broker.request({ op: 'comments', args: { done } }, { deadlineMs: 5000 }));
+        } catch (error) { return say(200, { comments: [], error: String(error.message || error).slice(0, 200) }); }
+      },
+    }), 'dsh-browser-bridge: comments route');
   });
 
   if (set === 'script') ctx.inject(['tools'], async (toolCtx) => {
