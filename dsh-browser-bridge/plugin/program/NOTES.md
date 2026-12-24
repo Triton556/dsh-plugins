@@ -19,6 +19,7 @@ code ── parse.mjs ── engine.mjs ── worker.mjs (a thread) ── Quic
 | `worker.mjs`, `engine.mjs` | One sandbox per agent, with limits for time and memory |
 | `run.mjs` | Carries out the steps, keeps the list of what was done, frames what pages say |
 | `hints.mjs` | For every refusal: did anything reach the page, and what to write next |
+| `pages.mjs` | What an agent has seen of a page: printed again, it shows only what changed |
 | `line.mjs` | One element as one line, the same in lists, refusals and hints |
 | `vendor/` | `quickjs-wasi` 3.10.0 and `acorn` 8.19.2, unchanged, with their licences |
 
@@ -44,9 +45,14 @@ code ── parse.mjs ── engine.mjs ── worker.mjs (a thread) ── Quic
 7. **Every refusal says three things**: what is wrong, whether anything was pressed, what to
    write next. A ready call is offered only when it is what the agent meant. A test walks over
    all codes of the extension, the host and the broker.
-8. **What pages say stands in a frame** with a number the page cannot know, marked as
+8. **A page printed again shows only what changed, and nothing unseen is left out.** Only what
+   was printed counts as seen, so a cut answer forgets the page. A program still gets the
+   whole text from `tab.look()`: the shortening happens when it is printed.
+9. **A question of the page, a new tab and a file are always told.** Programs often do not
+   print what a step returned.
+10. **What pages say stands in a frame** with a number the page cannot know, marked as
    information.
-9. **The example in the help is the most powerful line of it.** In trials agents copied it
+11. **The example in the help is the most powerful line of it.** In trials agents copied it
    word by word: a bad one spoiled 12 programs, and after it named the state of the row, so
    did 65 of 105 calls instead of none of 206. Change it only with a new trial.
 
