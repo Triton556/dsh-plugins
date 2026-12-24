@@ -12,11 +12,13 @@
 
   // A regular expression travels as its two texts.
   const packed = (value) => (value instanceof RegExp ? { source: value.source, flags: value.flags } : Array.isArray(value) ? value.map(packed) : plainObject(value) ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, packed(one)])) : value);
-  let used; // the number of the tab that was used last
+  let used = []; // numbers of tabs, the one used last at the end
+  const left = (id) => { used = used.filter((one) => one !== id); };
+  const use = (id) => { left(id); used.push(id); };
   const send = async (op, args = {}, tab, say) => {
-    if (tab) used = tab.id;
+    if (tab) use(tab.id);
     const answer = JSON.parse(await call(op, q({ args: packed(args), ...(tab ? { tabId: tab.id, saw: seen.has(tab.id) } : {}), ...(say ? { say } : {}) })));
-    if (answer.error) throw new BrowserError(answer.error.code, answer.error.message);
+    if (answer.error) { if (tab && answer.error.code === 'TAB_CLOSED') left(tab.id); throw new BrowserError(answer.error.code, answer.error.message); }
     return answer.data;
   };
   const seen = new Set(); // tabs that were looked at
@@ -161,7 +163,7 @@
     async upload(files, options = {}) { known(options, ['into', 'expect'], 'tab.upload'); return this._step('upload', { files: [files].flat().map(String), ...(options.into ? described(options.into, 'tab.upload: into') : {}), ...expected(options.expect, 'tab.upload') }, `upload ${[files].flat().join(', ')}`); }
     async claim() { return this._now(await send('claim', {}, this)) && undefined; }
     async release() { await send('release', {}, this); }
-    async close() { const data = await send('close', {}, this, 'close the tab'); return data.closed ? undefined : { closed: false, dialog: data.after?.dialog?.message }; }
+    async close() { const data = await send('close', {}, this, 'close the tab'); if (data.closed) left(this.id); return data.closed ? undefined : { closed: false, dialog: data.after?.dialog?.message }; }
     // What came of a step: only what is there.
     async _step(op, args, say) {
       const data = await send(op, args, this, say); const after = data.after || {}; const out = {};
@@ -192,8 +194,8 @@
   const handle = (data) => guard(new Tab(data), 'tab', TAB_ALSO);
 
   class Browser {
-    async open(url, options = {}) { known(options, ['label', 'resume'], 'browser.open'); const data = await send('open', { url: String(url), ...options }, undefined, `open ${url}`); seen.add(data.tabId); used = data.tabId; const tab = handle(data); if (data.after?.dialog) hidden(tab, 'question', data.after.dialog.message); return tab; }
-    tab(id = used) { const number = Number(id?.id ?? id); if (!Number.isInteger(number)) fail('INVALID_ARGUMENT', 'browser.tab takes the number of a tab, as browser.tabs() shows it'); return handle({ tabId: number }); }
+    async open(url, options = {}) { known(options, ['label', 'resume'], 'browser.open'); const data = await send('open', { url: String(url), ...options }, undefined, `open ${url}`); seen.add(data.tabId); use(data.tabId); const tab = handle(data); if (data.after?.dialog) hidden(tab, 'question', data.after.dialog.message); return tab; }
+    tab(id = used.at(-1)) { const number = Number(id?.id ?? id); if (!Number.isInteger(number)) fail('INVALID_ARGUMENT', 'browser.tab takes the number of a tab, as browser.tabs() shows it'); return handle({ tabId: number }); }
     async tabs(match) { const data = await send('tabs', match ? { match: String(match) } : {}); return data.tabs.filter((tab) => match || tab.control === 'you').map(handle); }
     async history(match, options = {}) { known(options, ['days'], 'browser.history'); return (await send('history', { match: match === undefined ? '' : String(match), ...options })).pages; }
     async read(urls, options = {}) {

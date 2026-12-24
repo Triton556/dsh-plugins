@@ -41,7 +41,7 @@ export async function fillField(tab, target, field, sending, lookAgain) {
     await on(inPage.chooseOptions, values);
     const shown = await on(inPage.fieldValue);
     const exact = values.length === 1 && shown.trim().toLowerCase() !== values[0].trim().toLowerCase() && !(await on(inPage.hasOptionValue, values[0]));
-    return { value: shown, ...(exact ? { note: `there is no option ${said(values[0])}; the only one that starts like it was chosen` } : {}) };
+    return { value: shown, ...(exact ? { note: `there is no option ${said(values[0])}; the only one with these words was chosen` } : {}) };
   }
 
   if (about.kind === 'typed-value') {

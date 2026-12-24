@@ -55,7 +55,7 @@ export function readText(limit, offset) {
 
 // A function that runs in the page and gets the rules about words (words.js) as its first
 // argument. It travels as text, so the rules are written out in front of it.
-const withWords = (fn) => ({ toString: () => `function (...given) { return (${fn})((${wordRules})(), ...given); }` });
+const withWords = (fn) => ({ toString: () => `function (...given) { return (${fn}).call(this, (${wordRules})(), ...given); }` });
 
 export const matches = withWords((rules, want) => {
   const { norm } = rules;
@@ -91,6 +91,10 @@ export const matches = withWords((rules, want) => {
       all += (part === last ? '' : ' ') + node.data; last = part;
     }
     if (says(all)) return true;
+  }
+  // What a program reads as the name of a button, "Basket, 2 items", may be a label only.
+  for (const root of roots) for (const element of root.querySelectorAll('[aria-label], [title], img[alt]')) {
+    if (['aria-label', 'title', 'alt'].some((label) => says(element.getAttribute(label))) && visible(element) && !element.closest('[aria-hidden="true"]')) return true;
   }
   // innerText of something that is not drawn is its whole source text, styles included.
   const drawn = (element) => {
@@ -349,7 +353,7 @@ export function setTypedValue(value) {
   return true;
 }
 
-export function chooseOptions(wanted) {
+export const chooseOptions = withWords(function chooseOptions({ has }, wanted) {
   const plain = (text) => String(text).replace(/\s+/g, ' ').trim().toLowerCase();
   const options = [...this.options];
   const chosen = [];
@@ -358,8 +362,8 @@ export function chooseOptions(wanted) {
     // the values 1, 2, 3.
     const same = options.filter((option) => plain(option.label || option.text) === plain(want));
     const exact = same.length ? same : options.filter((option) => option.value === want);
-    // "Male" is not "Female": a part counts only as the beginning of a word.
-    const near = options.filter((option) => ` ${plain(option.label || option.text)}`.includes(` ${plain(want)}`));
+    // "Male" is not "Female", and "Room 1" not "Room 12".
+    const near = options.filter((option) => has(option.label || option.text, want));
     const hit = exact[0] || (plain(want) && near.length === 1 ? near[0] : null);
     if (!hit || hit.disabled) {
       const names = options.filter((option) => !option.disabled).map((option) => (option.label || option.text).replace(/\s+/g, ' ').trim().slice(0, 60)).filter(Boolean).map((name) => JSON.stringify(name));
@@ -372,7 +376,7 @@ export function chooseOptions(wanted) {
   this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   this.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
-}
+});
 
 export function hasOptionValue(value) {
   return [...this.selectedOptions].some((option) => option.value === value);

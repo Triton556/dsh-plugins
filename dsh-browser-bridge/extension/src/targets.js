@@ -24,15 +24,16 @@ const CONTROL = /^(button|link|checkbox|radio|switch|combobox|listbox|textbox|se
 
 const { norm, strip, same, has, runs } = wordRules();
 
-// What an agent has seen: the names of controls, and the texts in rows. Kept apart, since a
-// filter button "Overdue" says nothing about the words "Overdue since 3 May" in a row.
+// What an agent has seen: the names of controls, each with its role, and the texts in rows.
+// Kept apart, since a filter button "Overdue" says nothing about the words "Overdue since
+// 3 May" in a row, nor the text "Pick up" about the radio button "Pick up, ready today".
 export const nothingSeen = () => ({ names: new Set(), texts: new Set() });
 const knows = (set, text) => set.has(norm(text));
 const textsIn = (block) => [...block.parts, ...(block.lines || [])];
 export function learn({ names, texts }, entries) {
   const add = (set, text) => { set.add(norm(text)); set.add(strip(text)); };
   for (const entry of entries) {
-    if (entry.name) add(names, entry.name);
+    if (entry.name && CONTROL.test(entry.role)) for (const role of ['', entry.role.toLowerCase()]) for (const text of [norm(entry.name), strip(entry.name)]) names.add(`${role}|${text}`);
     if (entry.inRow) for (const text of [...textsIn(entry.inRow), ...(entry.inRow.title ? textsIn(entry.inRow.title) : [])]) add(texts, text);
   }
 }
@@ -59,16 +60,16 @@ export function fits(row, entry, seen) {
   return each.every(Boolean) ? each.flat() : null;
 }
 
-function nameFits(name, entry, seen) {
+function nameFits({ name, role = '' }, entry, seen) {
   if (name === undefined) return true;
   const expression = pattern(name);
   if (expression) return expression.test(entry.name || '');
-  return (knows(seen.names, name) ? same : has)(entry.name, name);
+  return (seen.names.has(`${String(role).toLowerCase()}|${norm(name)}`) ? same : has)(entry.name, name);
 }
 
 export function pick(entries, target, seen = nothingSeen()) {
   const role = target.role === undefined ? undefined : String(target.role).toLowerCase();
-  let list = entries.filter((entry) => entry.backendNodeId && (role === undefined || entry.role.toLowerCase() === role) && nameFits(target.name, entry, seen) && (target.row === undefined || fits(target.row, entry, seen)));
+  let list = entries.filter((entry) => entry.backendNodeId && (role === undefined || entry.role.toLowerCase() === role) && nameFits(target, entry, seen) && (target.row === undefined || fits(target.row, entry, seen)));
   // The better fit wins: "C" before "C++", "Anna Berg" before "Anna Berg, Kazan".
   const narrow = (better) => { const some = list.length > 1 ? list.filter(better) : []; if (some.length) list = some; };
   if (typeof target.name === 'string') { narrow((entry) => norm(entry.name) === norm(target.name)); narrow((entry) => same(entry.name, target.name)); }
@@ -144,7 +145,7 @@ export function choose(entries, target, memory) {
     const words = [target.row].flat().filter((text) => text !== undefined && !pattern(text)).flatMap((text) => String(text).split(/\s+/)).filter((word) => /[\p{L}\p{N}]/u.test(word));
     const id = words.find((word) => /\d/.test(word)) || words[0];
     const controls = entries.filter((entry) => entry.backendNodeId && CONTROL.test(entry.role));
-    const named = (entry) => target.name !== undefined && nameFits(target.name, entry, seen);
+    const named = (entry) => target.name !== undefined && nameFits(target, entry, seen);
     // The same name first: often only the role was wrong.
     const near = (id ? controls.filter((entry) => fits(target.row, entry, seen) || cellsOf(entry).some((cell) => has(cell, id))) : controls.filter(named)).sort((a, b) => named(b) - named(a));
     const role = String(target.role || '').toLowerCase();

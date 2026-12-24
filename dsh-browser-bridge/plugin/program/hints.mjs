@@ -40,7 +40,8 @@ export const HINTS = {
   TARGET_HIDDEN: () => `${NOTHING} It may sit in a closed menu or in another tab of the page. Open that first.`,
   TARGET_COVERED: () => `${NOTHING} Close what lies over it first: a banner, a question or an open menu.`,
   // --- the input ---
-  VALUE_NOT_APPLIED: () => 'The page did not take the value. Try tab.type(text, {into}) or click the control by hand.',
+  // The extension knows which options and formats there are.
+  VALUE_NOT_APPLIED: (error) => (error.next && !forTools.test(error.next) ? `${error.next.replace(/\.$/, '')}.` : 'The page did not take the value. Try tab.type(text, {into}) or click the control by hand.'),
   UNSUPPORTED_INPUT: () => NOTHING,
   NOT_FOCUSED: () => `${NOTHING} Name the field: tab.type(text, {into: {name: "…"}}).`,
   INVALID_ARGUMENT: () => NOTHING,
@@ -109,7 +110,9 @@ export function explain(error, step = {}) {
   const code = error.code || 'INTERNAL';
   const { target } = step;
   const name = target && [target.role, typeof target.name === 'string' && q(target.name)].filter(Boolean).join(' ');
-  const message = String(error.message || error).replace(/[.\s]+$/, '').replace(/^this element\b/, name || 'this element');
+  const message = String(error.message || error).replace(/[.\s]+$/, '').replace(/^this element\b/, name || 'this element')
+    // References are for the single tools; a program has never seen one.
+    .replace(/\bs\d+e\d+ \(([^)]*)\)/g, '$1').replace(/\bs\d+e\d+\b/g, name || 'the element');
   const own = (HINTS[code] || HINTS.INTERNAL)(error, step);
   const extra = error.next && !forTools.test(error.next) && !HINTS[code] ? ` ${error.next}` : '';
   return { code, message: `${message}. ${own}${extra}`.trim() };

@@ -198,6 +198,15 @@ test('element: the words of a row are not put together from different cells', ()
   assert.equal(choose(list, { name: 'Remind', row: ['B-30', { source: 'overdue|late', flags: 'i' }] }, memory(list)).entry, list[1]);
 });
 
+test('element: a whole name of one kind says nothing about another kind', () => {
+  const entry = (role, name) => ({ role, name, backendNodeId: (node += 1), row: '', inRow: null });
+  const page = [entry('text', 'Pick up in a shop'), entry('radio', 'Pick up in a shop Ready today, €1.50')];
+  assert.equal(choose(page, { role: 'radio', name: 'Pick up in a shop' }, memory(page)).entry, page[1]);
+  assert.equal(choose(page.slice(1), { name: 'Pick up in a shop' }, memory(page)).entry, page[1]);
+  const [one, all] = [entry('button', 'Approve'), entry('button', 'Approve all')];
+  for (const target of [{ role: 'button', name: 'Approve' }, { name: 'Approve' }]) assert.throws(() => choose([all], target, memory([one, all])), { code: 'NOT_FOUND' });
+});
+
 test('element: every way in which a row becomes another one', () => {
   const is = (then, now, target, expected, more) => assert.equal((() => { try { choose(now, { name: 'Pay', ...target }, memory(then, more)); return 'pressed'; } catch (error) { return error.code; } })(), expected, JSON.stringify(target));
   const [open, paid, plainRow] = [row(['B-30', 'Berg', 'open'], 'Pay'), row(['B-30', 'Berg', 'paid'], 'Pay'), row(['B-30', 'Berg'], 'Pay')];
@@ -245,6 +254,13 @@ test('every refusal of the bridge has a hint for programs, and none speaks of ot
   }
 });
 
+test('no references, and what the extension knows about values', () => {
+  const says = (error, step) => explain(error, { op: 'click', target: { role: 'link', name: 'Rooms' }, ...step }).message;
+  assert.match(says({ code: 'TARGET_COVERED', message: 's33e1 (link "Rooms") is covered by dialog "Planning"' }), /^link "Rooms" is covered by dialog "Planning"/);
+  assert.match(says({ code: 'VALUE_NOT_APPLIED', message: 'the page did not keep "7"; s3e1 shows ""', next: 'A code field may have sent it on already.' }), /keep "7"; link "Rooms" shows ""\. A code field may have sent it on already\.$/);
+  assert.match(says({ code: 'VALUE_NOT_APPLIED', message: 'x' }), /tab\.type/);
+});
+
 test('a call offered for copying has the form of its function', () => {
   const near = [{ role: 'textbox', name: 'Message', row: 'Eva', fits: true, named: true }];
   const offered = (op, method = op) => explain({ code: 'NOT_FOUND', message: 'x', data: { near } }, { op, method, target: { name: 'Message' } }).message;
@@ -265,8 +281,8 @@ test('a hint never offers a press that the agent did not mean', () => {
 
 test('the functions named in the help are there, and its example runs', async () => {
   const help = fs.readFileSync(path.join(root, 'plugin/program/help.txt'), 'utf8');
-  const asked = []; let shots = 0;
-  const broker = { request: async ({ op, args }) => { asked.push([op, args.target?.row]); return op === 'open' ? { tabId: 1, url: 'https://example.com/', title: 'x' } : op === 'look' ? { items: [], url: 'https://example.com/' } : args.target?.name === 'Nope' ? Promise.reject(Object.assign(new Error('x'), { code: 'NOT_FOUND', data: { near: [] } })) : { after: {}, expectation: 'met' }; } };
+  const asked = []; let shots = 0; let opened = 0;
+  const broker = { request: async ({ op, args }) => { asked.push([op, args.target?.row]); return op === 'close' ? { closed: true } : op === 'open' ? { tabId: (opened += 1), url: 'https://example.com/', title: 'x' } : op === 'look' ? { items: [], url: 'https://example.com/' } : args.target?.name === 'Nope' ? Promise.reject(Object.assign(new Error('x'), { code: 'NOT_FOUND', data: { near: [] } })) : { after: {}, expectation: 'met' }; } };
   const programs = await createProgramRunner({ broker, policy: {}, ownerOf: () => ({ id: 'h', name: 'h' }), deadlineFor: () => 1000, filesOf: async (files) => files, savePicture: async () => ({ n: (shots += 1) }), statusText: async () => 'fine' });
   try {
     const run = async (code) => { try { return (await programs.run({ code }, {})).text; } catch (error) { return `!! ${error.message}`; } };
@@ -287,6 +303,8 @@ test('the functions named in the help are there, and its example runs', async ()
     assert.match(await run('inspect(tab.look().split("\\n").length)'), /\n\d+\n/);
     assert.match(await run('const lines = () => tab.look().split("\\n"); lines()'), /NO_AWAIT.*put await before tab\.look/);
     assert.match(await run('inspect(browser.tab().id === tab.id, browser.tab(tab.id).url)'), /\ntrue https:\/\/example\.com\/\n/);
+    // Pages that were only read are closed again and are not "the tab".
+    assert.match(await run('await browser.read(["https://example.com/a"]); inspect(browser.tab().id === tab.id)'), /\ntrue\n/);
     assert.match(await run('inspect(tab.url())'), /url is a value, not a function: write \.url without brackets/);
     // A refusal that no line received is told, with or without a program that goes on.
     assert.match(await run('const nope = () => { tab.click({ name: "Nope" }); }; nope(); await pause(50); inspect("done")'), /done[\s\S]*Nobody waited for this step, and it was refused:\nNOT_FOUND: x/);
