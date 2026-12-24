@@ -74,8 +74,9 @@ it('a step presses the row that was named, and expects whole words', async () =>
   const { run, page } = await open('/list');
   await run('await tab.click({name: "Send", row: ["B-30", "overdue"]}, {expect: "Sent for B-30"})');
   assert.match((await run('await tab.click({name: "Send", row: "B-12"}, {expect: {text: "Sent for B-1", timeout: 500}})')).text, /^!! EXPECT_NOT_MET: "Sent for B-1" did not appear/);
-  await run('for (const id of ["B-3", "B-30"]) await tab.click({role: "button", name: "Send", row: id}, {expect: "Sent for " + id})');
-  assert.deepEqual(await page('hits'), ['B-30', 'B-12', 'B-3', 'B-30']);
+  assert.match((await run('await tab.click({name: "Send", row: "B-3"}, {expect: /sent for (B-3|B-4)$/im}); await tab.wait(/^Sent for B-\\d+$/m); inspect("fine")')).text, /fine/);
+  await run('for (const id of ["B-30", "B-3"]) await tab.click({role: "button", name: "Send", row: id}, {expect: "Sent for " + id})');
+  assert.deepEqual(await page('hits'), ['B-30', 'B-12', 'B-3', 'B-30', 'B-3']);
 });
 
 it('a row that has changed since the agent looked is not pressed', async () => {

@@ -44,7 +44,7 @@ export const HINTS = {
   NOT_FOCUSED: () => `${NOTHING} Name the field: tab.type(text, {into: {name: "…"}}).`,
   INVALID_ARGUMENT: () => NOTHING,
   INVALID_SELECTOR: () => `${NOTHING} Wait for a visible text instead.`,
-  REPEATED: () => `${NOTHING} It may have been sent already and only take its time: wait for the result with {expect: "…"} on the button (it waits 10 s), or look. If it has to be sent a second time: tab.fill(values, {again: true}).`,
+  REPEATED: () => `${NOTHING} It may have been sent already and only take its time: wait for the result with {expect: "…"} on the button (it waits 10 s), or look. If it has to be sent a second time: tab.click(target, {again: true}).`,
   UNCERTAIN: () => `The step may have happened. Do not repeat it before you know. ${LOOK}`,
   READ_FIRST: () => `${NOTHING} ${LOOK}`,
   // --- questions of the page ---

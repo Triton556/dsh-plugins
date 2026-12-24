@@ -83,8 +83,9 @@
   const expected = (expect, where) => {
     if (expect === undefined) return {};
     if (empty(expect)) fail('INVALID_ARGUMENT', `${where}: expect is empty. Nothing was done.`);
-    const e = typeof expect === 'string' ? { text: expect } : { ...known(expect, ['text', 'url', 'selector', 'gone', 'timeout'], `${where}: expect`) };
-    if (typeof e.gone === 'string') { e.text = e.gone; e.gone = true; }
+    const e = typeof expect === 'string' || expect instanceof RegExp ? { text: expect } : { ...known(expect, ['text', 'url', 'selector', 'gone', 'timeout'], `${where}: expect`) };
+    if (typeof e.gone === 'string' || e.gone instanceof RegExp) { e.text = e.gone; e.gone = true; }
+    if (e.text instanceof RegExp) { e.pattern = { source: e.text.source, flags: e.text.flags }; e.text = String(e.text); }
     if (e.timeout !== undefined) { e.timeoutMs = e.timeout; delete e.timeout; }
     if (empty(e.text) && empty(e.url) && empty(e.selector)) fail('INVALID_ARGUMENT', `${where}: expect needs a text that appears, or {gone: "text"}. Nothing was done.`);
     return { expect: e };
@@ -107,7 +108,7 @@
     async all(what = {}) { return this._items(known(what, ['role', 'name', 'row'], 'tab.all')); }
     async text() { let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return all; }
     async picture(options = {}) { known(options, ['of', 'fullPage'], 'tab.picture'); const data = await send('shot', { ...(options.fullPage ? { fullPage: true } : {}), ...(options.of ? described(options.of, 'tab.picture: of') : {}) }, this); const image = {}; hidden(image, IMAGE, data.picture); return image; }
-    async click(target, options = {}) { known(options, ['expect', 'button', 'double', 'modifiers'], 'tab.click'); const { expect, ...rest } = options;
+    async click(target, options = {}) { known(options, ['expect', 'button', 'double', 'modifiers', 'again'], 'tab.click'); const { expect, ...rest } = options;
       // A point in the visible part, as tab.picture() shows it: for maps and drawings.
       if (plainObject(target) && Array.isArray(target.at)) return this._step('point', { at: target.at, ...(rest.double ? { double: true } : {}), ...expected(expect, 'tab.click') }, `click at ${target.at.join(', ')}`);
       return this._step('click', { ...described(target, 'tab.click'), ...rest, ...expected(expect, 'tab.click') }, `click ${told(target)}`); }
@@ -129,13 +130,13 @@
     async phone(size = true) { if (typeof size !== 'boolean') known(size, ['width', 'height'], 'tab.phone'); return this._step('phone', size === false ? { on: false } : { on: true, ...(size === true ? {} : size) }, size === false ? 'leave the phone view' : 'phone view'); }
     async hover(target, options = {}) { known(options, ['expect'], 'tab.hover'); return this._step('hover', { ...described(target, 'tab.hover'), ...expected(options.expect, 'tab.hover') }, `hover ${told(target)}`); }
     async fill(values, options = {}) {
-      known(options, ['expect', 'again'], 'tab.fill');
+      known(options, ['expect'], 'tab.fill');
       const list = Array.isArray(values) ? values : Object.entries(plainObject(values) ? values : fail('INVALID_ARGUMENT', 'tab.fill takes {"Label": value, …}. Nothing was done.')).map(([name, value]) => ({ name, value }));
       if (!list.length) fail('INVALID_ARGUMENT', 'tab.fill: no field was named. Nothing was done.');
       const fields = list.map((field) => { known(field, ['name', 'role', 'row', 'value'], 'tab.fill'); if (empty(field.name)) fail('INVALID_ARGUMENT', 'tab.fill: a field has no name. Nothing was done.'); if (field.value === undefined || field.value === null) fail('INVALID_ARGUMENT', `tab.fill: the value for ${q(field.name)} is ${field.value}. Nothing was done.`); return { ...field, value: String(field.value) }; });
-      return this._step('fill', { fields, ...(options.again ? { again: true } : {}), ...expected(options.expect, 'tab.fill') }, `fill ${fields.map((field) => q(field.name)).join(', ')}`);
+      return this._step('fill', { fields, ...expected(options.expect, 'tab.fill') }, `fill ${fields.map((field) => q(field.name)).join(', ')}`);
     }
-    async type(value, options = {}) { known(options, ['into', 'submit', 'expect'], 'tab.type'); if (empty(value)) fail('INVALID_ARGUMENT', 'tab.type: the text is empty. Nothing was done.'); return this._step('type', { text: String(value), ...(options.into ? described(options.into, 'tab.type: into') : {}), ...(options.submit ? { submit: true } : {}), ...expected(options.expect, 'tab.type') }, `type${options.into ? ` into ${told(options.into)}` : ''}${options.submit ? ' and press Enter' : ''}`); }
+    async type(value, options = {}) { known(options, ['into', 'submit', 'expect', 'again'], 'tab.type'); if (empty(value)) fail('INVALID_ARGUMENT', 'tab.type: the text is empty. Nothing was done.'); return this._step('type', { text: String(value), ...(options.into ? described(options.into, 'tab.type: into') : {}), ...(options.submit ? { submit: true } : {}), ...(options.again ? { again: true } : {}), ...expected(options.expect, 'tab.type') }, `type${options.into ? ` into ${told(options.into)}` : ''}${options.submit ? ' and press Enter' : ''}`); }
     async key(keys, options = {}) { known(options, ['expect'], 'tab.key'); return this._step('key', { keys: String(keys), ...expected(options.expect, 'tab.key') }, `press ${keys}`); }
     async scroll(options = {}) { known(options, ['to', 'by', 'find', 'in', 'direction', 'amount'], 'tab.scroll'); const { find, in: inside, by, ...rest } = options; return this._step('scroll', { ...rest, ...(by !== undefined ? { amount: Math.abs(by), direction: by < 0 ? 'up' : 'down' } : {}), ...(find ? { to: 'end', ...expected(find, 'tab.scroll') } : {}), ...(inside ? described(inside, 'tab.scroll: in') : {}) }); }
     async wait(expect, options = {}) { const { expect: e } = expected(plainObject(expect) ? { ...expect, ...options } : { text: expect, ...options }, 'tab.wait'); const data = this._now(await send('wait', e, this)); if (!data.met) fail('NOT_YET', `${q(e.text || e.url || e.selector)} ${e.gone ? 'is still there' : 'did not appear'} after ${Math.round(data.elapsedMs / 1000)} s. Look at the page: inspect(await tab.look()).`); return true; }

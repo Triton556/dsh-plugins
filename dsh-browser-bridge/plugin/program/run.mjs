@@ -53,7 +53,7 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
     const program = randomBytes(6).toString('hex');
     const printed = []; const pictures = []; const steps = [];
     let size = 0; let last = null;
-    const forms = new Map(); // what was filled in -> whether something was pressed after it
+    const forms = new Map(); // tab -> { values, fresh, sent }: what this program filled in and sent
 
     const ask = (op, args, tabId, more = {}) => broker.request({ op, owner, policy, args, ...(tabId === undefined ? {} : { tabId }) }, { signal: exec.signal, acting: OPS[op] !== 'read', deadlineMs: deadlineFor(op, args), ...more });
 
@@ -65,9 +65,12 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (!Object.hasOwn(OPS, op)) throw Object.assign(new Error(`a program cannot ask for ${q(op)}`), { code: 'INVALID_ARGUMENT' });
         if (note) steps.push(note);
         // A loop of attempts on a slow page sends the same form twice. In a trial that saved
-        // a contact two times; in a shop it is a second order.
-        const form = op === 'fill' ? `${tabId} ${q(args.fields)}` : '';
-        if (form && forms.get(form) && !args.again) throw Object.assign(new Error(`this program has filled in the same values before (${args.fields.map((field) => q(field.name)).join(', ')}) and pressed something after it`), { code: 'REPEATED' });
+        // a contact two times; in a shop it is a second order. The whole form counts, not one
+        // field: many people may live in the same town.
+        const press = op === 'click' || op === 'key' || (op === 'type' && args.submit);
+        const form = forms.get(tabId);
+        const sent = press && form ? q([Object.entries(form.values).sort(), args.target || args.keys || args.ref]) : '';
+        if (sent && form.fresh && form.sent.has(sent) && !args.again) throw Object.assign(new Error(`this program has filled in the same values and pressed this before (${Object.values(form.values).filter((value) => value !== 'true' && value !== 'false').slice(0, 3).map(q).join(', ')})`), { code: 'REPEATED' });
         if (op === 'status') return q({ data: { text: await statusText(owner, args) } });
         const files = op === 'upload' ? { files: await filesOf(args.files, exec) } : {};
         // A name that cannot be used is refused before anything is fetched.
@@ -75,8 +78,8 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (tabId !== undefined) last = { tabId, owner, acted: last?.acted || OPS[op] === 'act' };
         const data = await ask(op, { ...args, ...files, program, saw }, tabId);
         if (op === 'open') last = { tabId: data.tabId, owner, acted: true };
-        if (form) forms.set(form, false);
-        else if (['click', 'key', 'type'].includes(op)) for (const key of forms.keys()) forms.set(key, true);
+        if (op === 'fill') { const { values = {}, sent: before = new Set() } = form || {}; for (const field of args.fields) values[`${field.name} ${q(field.row ?? '')}`] = field.value; forms.set(tabId, { values, fresh: true, sent: before }); }
+        if (sent) { form.sent.add(sent); form.fresh = false; }
         if (op === 'close') last = null;
         if (op === 'pdf') return q({ data: await keepFile.write(place, data.data) });
         if (place && data.file) { data.file = { ...data.file, ...await keepFile.copy(place, data.file.path) }; await ask('download.moved', { id: data.file.id }); }

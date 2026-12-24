@@ -146,9 +146,10 @@ test('the functions named in the help are there, and its example runs', async ()
     assert.doesNotMatch(await run(example), /^!!/);
     assert.deepEqual(asked.filter(([op]) => op === 'click').map(([, words]) => words), [['M-7', 'ready'], ['M-12', 'ready']]);
     const twice = 'for (let i = 0; i < 2; i++) { await tab.fill({ Name: "Eva" }); await tab.click({ name: "Save" }); }';
-    assert.match(await run(twice), /REPEATED.*"Name"[\s\S]*3\. fill "Name": not done, REPEATED/);
-    assert.doesNotMatch(await run(twice.replace('"Eva" }', '"Eva" }, { again: true }')), /^!!/);
-    assert.doesNotMatch(await run('await tab.fill({ Name: "A" }); await tab.fill({ Name: "A" });'), /^!!/);
+    assert.match(await run(twice), /REPEATED.*"Eva"[\s\S]*4\. click "Save": not done, REPEATED/);
+    assert.doesNotMatch(await run(twice.replace('"Save" }', '"Save" }, { again: true }')), /^!!/);
+    // The same town for two people, field by field, is no second attempt.
+    assert.doesNotMatch(await run('for (const name of ["A", "B"]) { await tab.fill({ Name: name }); await tab.click({ name: "Next" }); await tab.fill({ City: "Omsk", News: true }); await tab.click({ name: "Save" }); }'), /^!!/);
     assert.match(await run('await tab.press("ENTER")'), /NO_FUNCTION.*tab\.key\("ENTER"\)[\s\S]*line 1/);
     assert.match(await run('tab.look().split("\\n")'), /NO_AWAIT.*put await before tab\.look/);
     assert.match(await run('fetch("x")'), /There is no fetch here/);

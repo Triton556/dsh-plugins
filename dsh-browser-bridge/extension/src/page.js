@@ -75,7 +75,7 @@ export async function conditionMet(tab, want, timeoutMs) {
     if (want.url && !frames[0].url.includes(want.url)) return false;
     if (!want.text && !want.selector) return true;
     for (const frame of frames) {
-      const hit = await Promise.race([callInFrame(tab, frame, inPage.matches, { text: want.text, selector: want.selector }), sleep(timeoutMs).then(() => false)]);
+      const hit = await Promise.race([callInFrame(tab, frame, inPage.matches, { text: want.text, pattern: want.pattern, selector: want.selector }), sleep(timeoutMs).then(() => false)]);
       if (hit) return true;
     }
     return false;

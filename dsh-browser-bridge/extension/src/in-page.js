@@ -65,10 +65,12 @@ export function matches(want) {
     catch { return { refused: 'INVALID_SELECTOR', reason: `not a valid CSS selector: ${want.selector}`, next: 'Fix the selector, or wait for visible text instead.' }; }
     return found.some((element) => visible(element) && (!want.text || plain(element.innerText || element.value).includes(plain(want.text))));
   }
+  const pattern = want.pattern && new RegExp(want.pattern.source, want.pattern.flags.replace(/[gy]/g, ''));
   const wanted = plain(want.text);
   // Whole words: "sent for B-3" is not there because "sent for B-30" is.
   const letter = /[\p{L}\p{N}]/u;
-  const says = (text) => {
+  const says = (text, raw) => {
+    if (pattern) return pattern.test(String(raw || '')) ? 'yes' : '';
     if (!wanted) return 'yes';
     let answer = '';
     for (let at = text.indexOf(wanted); at >= 0 && answer !== 'yes'; at = text.indexOf(wanted, at + 1)) {
@@ -79,7 +81,8 @@ export function matches(want) {
     }
     return answer;
   };
-  const body = says(plain(document.body && document.body.innerText));
+  const whole = document.body && document.body.innerText;
+  const body = says(plain(whole), whole);
   if (body === 'yes') return true;
   // "4101Ship" is a number and the button beside it. Read again with a space between
   // the parts, which costs more and is needed only here.
@@ -101,8 +104,8 @@ export function matches(want) {
     return getComputedStyle(element).display === 'contents' && (!around || drawn(around));
   };
   return roots.slice(1).some((root) => drawn(root.host) && [...root.childNodes].some((node) => (
-    node.nodeType === 3 ? says(plain(node.data)) === 'yes'
-      : node.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(node.tagName) && drawn(node) && says(plain(node.innerText)) === 'yes')));
+    node.nodeType === 3 ? says(plain(node.data), node.data) === 'yes'
+      : node.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(node.tagName) && drawn(node) && says(plain(node.innerText), node.innerText) === 'yes')));
 }
 
 // --- checks before input -------------------------------------------------
