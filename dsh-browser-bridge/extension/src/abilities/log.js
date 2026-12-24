@@ -22,9 +22,11 @@ export function session(tab) {
   tab.hearers.add((method, params) => {
     if (method === 'Network.requestWillBeSent') {
       if (tab.traffic.size >= KEPT) tab.traffic.delete(tab.traffic.keys().next().value);
-      tab.traffic.set(params.requestId, { method: params.request.method, url: withoutSecrets(params.request.url), type: String(params.type || 'Other').toLowerCase(), at: params.timestamp });
+      tab.traffic.set(params.requestId, { method: params.request.method, url: withoutSecrets(params.request.url), type: String(params.type || 'Other').toLowerCase(), at: params.timestamp, begun: Date.now(), loader: params.loaderId });
       return;
     }
+    // What the page before had asked for is not awaited any more (settle.js).
+    if (method === 'Page.frameNavigated' && !params.frame.parentId) for (const one of tab.traffic.values()) if (one.loader !== params.frame.loaderId) one.left = true;
     const one = tab.traffic.get(params && params.requestId);
     if (!one) return;
     if (method === 'Network.responseReceived') Object.assign(one, { status: params.response.status });
@@ -63,7 +65,7 @@ async function messages(tab) {
     tab.hearers.delete(hear);
     for (const domain of ['Runtime', 'Log']) await send(tab, `${domain}.disable`).catch(() => {});
   }
-  return found.sort((a, b) => a.at - b.at).map(({ at, ...one }) => one);
+  return found.sort((a, b) => a.at - b.at).map(({ at, begun, loader, left, ...one }) => one);
 }
 
 export const commands = ({ readTab }) => ({
@@ -75,7 +77,7 @@ export const commands = ({ readTab }) => ({
 
   requests: (request) => readTab(request, async (tab) => {
     const { match, failed } = request.args;
-    const list = [...tab.traffic.values()].filter((one) => (!match || one.url.includes(match)) && (!failed || one.failed || one.status >= 400)).map(({ at, ...one }) => one);
+    const list = [...tab.traffic.values()].filter((one) => (!match || one.url.includes(match)) && (!failed || one.failed || one.status >= 400)).map(({ at, begun, loader, left, ...one }) => one);
     return { requests: list.slice(-100), total: list.length };
   }),
 });

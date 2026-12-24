@@ -34,6 +34,7 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `extension/src/new-tabs.js` | Tabs and windows a page opens; gives the user their place back |
 | `extension/src/debugger.js` | Debugger sessions, dialogs, frames, focus emulation |
 | `extension/src/snapshot.js` | The outline with references |
+| `extension/src/settle.js` | Waits until a page has shown what a step brought about |
 | `extension/src/words.js` | When words name a text and when only a part of another one |
 | `extension/src/targets.js` | Finds an element by role, name and row at the moment of a step |
 | `extension/src/clipboard.js` | The clipboard of an agent, apart from the one of the user |
@@ -116,6 +117,13 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
     "example.com" not "shop.example.com", "Room 2" not "Room 5" beside "2 beds". Words that
     once were a whole cell or name keep meaning exactly that: when "Anna Berg" is gone,
     "Anna Berg-Lind" does not take the place.
+18. **An answer comes when the page is done with the step.** The requests that began with a step
+    are waited for, at most two seconds, and older ones never. In sixteen logs agents lost some
+    twenty steps on "Saving…" and on old numbers under a new filter. A step that says what it
+    expects waits for that instead, so loops stay quick.
+19. **What is drawn anew is no news.** Many pages build a whole list again after every step. For
+    programs an element counts as changed only when no equal one went away; the separate tools
+    still get it, since they need the new references.
 
 ## Facts about Chrome behind the code
 

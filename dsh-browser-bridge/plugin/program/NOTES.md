@@ -53,7 +53,12 @@ code ── parse.mjs ── engine.mjs ── worker.mjs (a thread) ── Quic
    step returned, and would end as if all was well.
 9. **What pages say stands in a frame** with a number the page cannot know, marked as
    information.
-10. **The example in the help is the most powerful line of it.** In trials agents copied it
+10. **The row of an element is written only where it tells twins apart** (`line.mjs`). At every
+   element it was a third of all that agents read. It can be named for every element, and
+   `tab.look({row})` always shows it.
+11. **An open dialog comes first.** After a refusal only the dialog is shown and the page behind it
+   is counted; `tab.look({role: "dialog"})` gives all that stands in it.
+12. **The example in the help is the most powerful line of it.** In trials agents copied it
    word by word: a bad one spoiled 12 programs, and after it named the state of the row, so
    did 65 of 105 calls instead of none of 206. Change it only with a new trial.
 

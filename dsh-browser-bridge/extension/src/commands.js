@@ -9,8 +9,10 @@ import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
 import { cardsBefore, changesSince, forgetSnapshots, itemOf, resolveRef, takeSnapshot } from './snapshot.js';
+import { settled } from './settle.js';
 import { findFields, findTarget, forgetTargets, hasActed, look } from './targets.js';
-import { assertFrameAllowed } from './frames.js';
+import { assertFrameAllowed, callOnObject } from './frames.js';
+import { listClosed } from './in-page.js';
 import { clickTarget, hoverTarget, pressKeys, typeText } from './input.js';
 import { fileFieldFor, fillField, theOnlyFileField, uploadFiles } from './fields.js';
 import { alreadySo, assertReachable, checkWish, conditionMet, navigate, readPageText, screenshot, scroll, waitFor, waitLoaded, wouldResend } from './page.js';
@@ -21,6 +23,7 @@ import { clip, quietly, sleep } from './util.js';
 
 export const PROTOCOL_VERSION = 3;
 const SETTLE_MS = 120;
+const SUGGESTIONS_MS = 1000;
 const FOLLOW_NAVIGATION_MS = 10000;
 const LISTEN_MS = 3000; // how long closing a tab waits for the debugger
 const CLOSE_MS = 3000;
@@ -121,7 +124,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
           throw new BridgeError('UNCERTAIN', `the input was sent, but the answer was lost (${error.message})`, { next: 'Read the tab before you repeat anything: the action may already have happened.' });
         }
       }
-      const after = closed ? { closed: true } : await aftermath(tab, navigations, policy);
+      const after = closed ? { closed: true } : await aftermath(tab, navigations, policy, expect ? undefined : began);
       const copied = result.copied || (!closed && !after.closed && !tab.dialog && request.op !== 'navigate' ? await copiedBy(tab, owner) : undefined);
       delete result.copied;
       if (copied) after.copied = copied.slice(0, 5000);
@@ -130,7 +133,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       const answer = { outcome: 'dispatched', tabId, ...result, after };
       if (!closed) await lookFor(tab, request.args.expect, job, answer, before);
       if (request.args.program) hasActed(tab, owner);
-      if (!closed) answer.changes = await whatChanged(tab, owner, after);
+      if (!closed) answer.changes = await whatChanged(tab, owner, after, request.args.program);
       // Also tabs that came late, after the answer to the previous action.
       const newTabs = await openedTabs(tabId, policy);
       if (newTabs.length) after.newTabs = newTabs;
@@ -224,19 +227,21 @@ async function lookFor(tab, expect, job, answer, before) {
 const dialogOf = (tab) => ({ type: tab.dialog.type, message: tab.dialog.message.slice(0, 500) });
 
 // The page's news after an action. Reading them must never spoil the answer.
-async function whatChanged(tab, owner, after) {
+async function whatChanged(tab, owner, after, program) {
   if (tab.dialog || tab.gone || after.closed || after.warning || !/^https?:/i.test(after.url)) return undefined;
   try {
     assertAllowed((await chrome.tabs.get(tab.tabId)).url, tab.policy);
-    return await changesSince(tab, owner, { newPage: Boolean(after.navigated) }) || undefined;
+    return await changesSince(tab, owner, { newPage: Boolean(after.navigated), program }) || undefined;
   }
   catch { return undefined; }
 }
 
-async function aftermath(tab, navigations, policy) {
+// `since`: when the step began; without it nothing is waited for but the page itself.
+async function aftermath(tab, navigations, policy, since) {
   await sleep(SETTLE_MS);
   const end = Date.now() + FOLLOW_NAVIGATION_MS;
   while (tab.loading && !tab.dialog && !tab.gone && Date.now() < end) await sleep(50);
+  if (since !== undefined) await settled(tab, since, tab.navigations > navigations);
   const info = await quietly(() => chrome.tabs.get(tab.tabId));
   if (!info) return { closed: true };
   const after = { url: clip(info.pendingUrl || info.url, 300), title: clip(info.title, 120), navigated: tab.navigations > navigations };
@@ -361,6 +366,7 @@ export const commands = {
         // Many pages draw their content a moment after they are loaded.
         let changes = await changesSince(session, owner, { newPage: true });
         for (let i = 0; !changes.page.total && i < 8; i += 1) { await sleep(200); changes = await changesSince(session, owner, { newPage: true }); }
+        if (await settled(session, 0, true)) changes = await changesSince(session, owner, { newPage: true });
         if (args.program) await look(session, owner, args);
         return { ...brief(await tabInfo(tab.id)), loaded, changes };
       } catch (error) {
@@ -509,6 +515,8 @@ export const commands = {
     await typeText(tab, args.text, target, sending, (typed) => request.note({ typed }));
     request.note({ typed: args.text.length });
     if (args.submit) { request.note({ submitted: true }); await pressKeys(tab, 'ENTER', () => {}); }
+    // Suggestions come a moment after the last letter; whoever looks before sees none.
+    else if (target && !args.expect) for (const end = Date.now() + SUGGESTIONS_MS; Date.now() < end && await quietly(() => callOnObject(tab, target.frame, target.objectId, listClosed));) await sleep(100);
     return {};
   }),
 

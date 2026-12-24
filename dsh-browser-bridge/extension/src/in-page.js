@@ -333,6 +333,11 @@ export function toggleState() {
   return 'checked' in element && typeof element.checked === 'boolean' ? element.checked : element.getAttribute('aria-checked') === 'true';
 }
 
+// A search field that has not opened its list of suggestions yet.
+export function listClosed() {
+  return this.getAttribute && this.getAttribute('role') === 'combobox' && this.getAttribute('aria-expanded') === 'false';
+}
+
 // A real click activation: frameworks listen to it, unlike an assigned `checked`.
 export function clickElement() {
   (this instanceof Element ? this : this.parentElement).click();

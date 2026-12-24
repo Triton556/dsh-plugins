@@ -108,12 +108,13 @@ export async function keepOne(tab, owner, entry) {
   return kept.ref;
 }
 
-// An entry as data. `near` is only there where the row is needed to tell it from others.
+// An entry as data. `twin`: others have the same role and name, so its row counts.
 export const itemOf = (entry) => ({
   role: entry.role, name: entry.name || '',
   ...(entry.value !== undefined && entry.value !== null && entry.value !== '' ? { value: clip(entry.value, 200) } : {}),
   ...Object.fromEntries(Object.entries(entry.states || {}).filter(([state, value]) => value !== undefined && state !== 'level')),
   ...(entry.options ? { options: entry.options } : {}), ...(entry.href ? { href: entry.href } : {}), ...(entry.row ? { row: clip(entry.row, 200) } : {}),
+  ...(entry.near ? { twin: true } : {}), depth: entry.depth,
 });
 
 async function readTab(tab, mode, root) {
@@ -141,7 +142,7 @@ const known = (entries) => new Map(entries.filter((entry) => entry.backendNodeId
 
 // What an action changed, compared with what the agent saw last. It spares the
 // agent from reading the whole page again after every step.
-export async function changesSince(tab, owner, { newPage = false } = {}) {
+export async function changesSince(tab, owner, { newPage = false, program } = {}) {
   const key = `${owner.id}|${tab.tabId}`;
   const seen = views.get(key);
   if (!seen && !newPage) return null;
@@ -154,8 +155,22 @@ export async function changesSince(tab, owner, { newPage = false } = {}) {
     const snapshot = await keepSnapshot(key, small ? entries : (await readTab(tab, 'interactive', null)).entries);
     return { page: { ...page(snapshot, 0, NEW_PAGE_SHOWN), ...(small ? {} : { textsLeftOut: true }) } };
   }
-  const changed = entries.filter((entry) => seen.get(identity(entry)) !== words(entry));
-  const gone = [...seen].filter(([id]) => !now.has(id)).map(([, text]) => text.trim());
+  let changed = entries.filter((entry) => seen.get(identity(entry)) !== words(entry));
+  let gone = [...seen].filter(([id]) => !now.has(id)).map(([, text]) => text.trim());
+  // Many pages draw a whole list anew after every step. What stands there as before is no
+  // news to a program; the single tools need the new references. The same message a second
+  // time is news: "Could not save".
+  if (program) {
+    const drawn = new Map();
+    for (const text of gone) drawn.set(text, (drawn.get(text) || 0) + 1);
+    changed = changed.filter((entry) => {
+      const text = words(entry).trim();
+      if (seen.has(identity(entry)) || ['alert', 'status'].includes(entry.axRole) || !drawn.get(text)) return true;
+      drawn.set(text, drawn.get(text) - 1);
+      return false;
+    });
+    gone = [...drawn].flatMap(([text, times]) => Array(times).fill(text));
+  }
   if (!changed.length && !gone.length) return { none: true };
   const snapshot = await keepSnapshot(key, changed.map((entry) => ({ ...entry, depth: 0 })));
   return {
@@ -581,7 +596,8 @@ async function pageLayout(tab, frame) {
     let around = place === null ? null : wordsOf(place);
     if (one && place !== null && fieldsIn(place)) {
       const besideField = (i) => { for (let k = parentOf[i]; k > place; k = parentOf[k]) if (fieldsIn(k)) return true; return false; };
-      around = { ...around, parts: [], labels: [], cut: false, rest: 0, partly: true };
+      // `beside`: what is left out may still be named to say which place is meant.
+      around = { ...around, parts: [], labels: [], beside: [...around.parts, ...around.labels], cut: false, rest: 0, partly: true };
       for (let i = place + 1; i <= last[place] && around.parts.length < 40; i += 1) if (textAt(i).trim() && within[i] < place && !besideField(i)) around.parts.push(clip(textAt(i), 200));
     }
     const heading = one ? headingAbove(index) : null;
@@ -605,23 +621,32 @@ async function pageLayout(tab, frame) {
       cards: () => cardsOf(kindOf(at)),
     };
   };
-  return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, wordsOf, isLabel, around };
+  // The label of a field that stands elsewhere: the field is listed under the same name.
+  const fields = new Set(controls.filter(isField).map((i) => attribute(i, 'id')).filter(Boolean));
+  const isFieldLabel = (index) => isLabel(index) && fields.has(attribute(index, 'for'));
+  return { order, parentOf, candidates, backend: nodes.backendNodeId, textOf, wordsOf, isLabel, isFieldLabel, around };
 }
 
 function mergeClickable(entries, start, found, frame, mode) {
-  const { order, parentOf, candidates, backend, textOf, wordsOf, isLabel } = found;
+  const { order, parentOf, candidates, backend, textOf, wordsOf, isLabel, isFieldLabel } = found;
   const own = entries.slice(start).filter((entry) => entry.frame === frame && order.has(entry.backendNodeId));
   const actionable = new Set(own.filter((entry) => ACTIONABLE.has(entry.axRole)).map((entry) => order.get(entry.backendNodeId)));
   const inside = (index, set) => { for (let i = index; i >= 0; i = parentOf[i]) if (set.has(i)) return true; return false; };
   const holds = new Map();
   for (const index of actionable) for (let i = parentOf[index]; i >= 0; i = parentOf[i]) holds.set(i, (holds.get(i) || 0) + 1);
 
+  // The veil behind a dialog listens for clicks too. As one clickable thing it would swallow
+  // the text of the dialog.
+  const dialogs = own.filter((entry) => /dialog$/.test(entry.axRole)).map((entry) => order.get(entry.backendNodeId));
+  const aroundDialog = new Set();
+  for (const index of dialogs) for (let i = index; i >= 0; i = parentOf[i]) aroundDialog.add(i);
+
   const added = [];
   const chosen = new Set();
   for (const index of candidates.sort((a, b) => a - b)) {
     // Inside a real button, or a wrapper that only collects the clicks of many.
-    if (inside(index, actionable) || (holds.get(index) || 0) > 3 || inside(parentOf[index], chosen)) continue;
-    if (isLabel(index) && holds.has(index)) continue; // its field is listed already
+    if (aroundDialog.has(index) || inside(index, actionable) || (holds.get(index) || 0) > 3 || inside(parentOf[index], chosen)) continue;
+    if ((isLabel(index) && holds.has(index)) || isFieldLabel(index)) continue; // its field is listed already
     const name = textOf(index);
     if (!name) continue;
     chosen.add(index);

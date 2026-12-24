@@ -1,0 +1,32 @@
+// Waiting until a page has shown what a step brought about.
+//
+// Most pages answer a press at once and fetch the result afterwards. Whoever reads them in
+// between sees the new filter above the old numbers, or "Saving…". Agents took that for
+// "nothing happened" and looked again and again: some twenty steps in sixteen logs.
+//
+// So the bridge waits for the requests that began with the step. Older ones do not count,
+// or a page that keeps a line open to its server would hold up every step.
+
+import { sleep } from './util.js';
+
+const LIMIT_MS = 2000;
+const DRAW_MS = 100; // from the answer of the server to the picture on the page
+const FRESH_MS = 120;
+const DATA = new Set(['xhr', 'fetch']);
+
+const underWay = (tab, since) => [...tab.traffic.values()].some((one) => DATA.has(one.type) && one.begun >= since && one.ms === undefined && !one.left);
+
+// One request often leads to the next: saved, then the list again. Returns whether there
+// was anything to wait for.
+// `fresh`: a page has just come; what fetches its content begins a moment later.
+export async function settled(tab, since, fresh) {
+  if (fresh) await sleep(FRESH_MS);
+  const end = Date.now() + LIMIT_MS;
+  let waited = false;
+  while (Date.now() < end && !tab.dialog && !tab.gone && underWay(tab, since)) {
+    while (Date.now() < end && !tab.dialog && !tab.gone && underWay(tab, since)) await sleep(30);
+    await sleep(DRAW_MS);
+    waited = true;
+  }
+  return waited;
+}

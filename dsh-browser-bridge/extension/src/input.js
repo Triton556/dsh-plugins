@@ -367,6 +367,10 @@ async function hitAt(tab, target, x, y) {
 async function nameOfNode(tab, frame, backendNodeId) {
   try {
     const { nodes } = await send(tab, 'Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: true }, frame);
+    // What lies over it is the dialog, not the field in it that happens to be there.
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+    const own = nodes.find((node) => node.backendDOMNodeId === backendNodeId);
+    for (let node = own; node; node = byId.get(node.parentId)) if (/dialog$/.test(node.role?.value || '') && !node.ignored) return `${node.role.value}${node.name?.value ? ` ${said(node.name.value)}` : ''}`;
     const named = nodes.find((node) => !node.ignored && node.name && node.name.value && node.role.value !== 'RootWebArea');
     if (named) return `${named.role.value} ${said(named.name.value)}`;
     const { node } = await send(tab, 'DOM.describeNode', { backendNodeId }, frame);

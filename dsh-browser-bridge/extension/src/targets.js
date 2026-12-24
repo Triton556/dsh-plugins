@@ -40,7 +40,7 @@ export function learn({ names, texts }, entries) {
 
 // What a word of a row may stand in: a text, a line that a person reads as one ("Order #",
 // "1002"), the name of a picture or control, the heading above.
-const cellsOf = ({ inRow }) => (inRow ? [...textsIn(inRow), ...(inRow.labels || []), ...(inRow.title ? textsIn(inRow.title) : [])] : []);
+const cellsOf = ({ inRow }) => (inRow ? [...textsIn(inRow), ...(inRow.labels || []), ...(inRow.beside || []), ...(inRow.title ? textsIn(inRow.title) : [])] : []);
 
 // The pattern of a regular expression as the program sends it: { source, flags }.
 const pattern = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? new RegExp(value.source, String(value.flags || '').replace(/[gy]/g, '')) : null);

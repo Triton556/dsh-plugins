@@ -161,8 +161,13 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
       if (stopped?.code && NO_PAGE.has(stopped.code)) return '';
       try {
         const data = await ask('look', { program, shown: true }, tabId, { deadlineMs: 15000 });
-        const lines = data.items.map(line);
+        // Whatever was refused, an open dialog is what the agent has to deal with now.
+        const at = data.items.findLastIndex((item) => /dialog$/.test(item.role) && (item.modal || stopped?.code === 'TARGET_COVERED'));
+        const till = at < 0 ? -1 : data.items.findIndex((item, i) => i > at && item.depth <= data.items[at].depth);
+        const items = at < 0 ? data.items : data.items.slice(at, till < 0 ? undefined : till);
+        const lines = items.map((item) => line(item));
         if (!lines.length) return '';
+        if (items.length < data.items.length) lines.push(`(${data.items.length - items.length} lines of the page behind the dialog are left out)`);
         return `\nThe page now (tab ${tabId}, ${data.url}):\n${lines.slice(0, PAGE_LINES).join('\n')}${lines.length > PAGE_LINES ? `\n… and ${lines.length - PAGE_LINES} more lines: inspect(await browser.tab(${tabId}).look())` : ''}`;
       } catch (failed) {
         // An open question holds the whole page; the agent has to know that before all else.

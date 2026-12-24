@@ -30,7 +30,7 @@
   };
   const empty = (value) => value === undefined || value === null || value === '' || (Array.isArray(value) && (!value.length || value.some(empty)));
 
-  class Element { constructor(item, tab) { Object.assign(this, item); hidden(this, 'tab', tab); } }
+  class Element { constructor({ twin, depth, ...item }, tab) { Object.assign(this, item); hidden(this, 'tab', tab); hidden(this, 'twin', twin); hidden(this, 'depth', depth); } }
   const hidden = (object, key, value) => Object.defineProperty(object, key, { value, enumerable: false });
   /* line.mjs */
 
@@ -110,15 +110,24 @@
     for (const [key, value] of Object.entries(target)) if (empty(value)) fail('INVALID_ARGUMENT', `${where}: ${key} is ${value === '' ? 'empty' : String(value)}, so it does not say which element is meant. Nothing was done.`);
     return { target };
   };
-  const told = (target) => (typeof target === 'string' ? q(target) : target instanceof Element ? line(target) : [target.role, target.name && (target.name instanceof RegExp ? String(target.name) : q(target.name)), target.row !== undefined && `in ${[target.row].flat().map((one) => (one instanceof RegExp ? String(one) : q(String(one)))).join(' + ')}`].filter(Boolean).join(' '));
+  const told = (target) => (typeof target === 'string' ? q(target) : target instanceof Element ? line(target, true) : [target.role, target.name && (target.name instanceof RegExp ? String(target.name) : q(target.name)), target.row !== undefined && `in ${[target.row].flat().map((one) => (one instanceof RegExp ? String(one) : q(String(one)))).join(' + ')}`].filter(Boolean).join(' '));
 
+  const CHANGES_TOLD = 12; const GONE_TOLD = 4;
   const places = new Map(); // number of a tab -> what it showed last, for browser.tab(number)
   class Tab {
     constructor(data) { this.id = data.tabId ?? data.id; const met = places.get(this.id) || {}; this.url = data.url ?? met.url; this.title = data.title ?? met.title; places.set(this.id, { url: this.url, title: this.title }); if (data.control === 'you') this.yours = true; else if (data.control) this.heldBy = data.control; if (data.active) this.active = true; }
     _now(data) { if (data.url) this.url = data.url; if (data.title !== undefined) this.title = data.title; places.set(this.id, { url: this.url, title: this.title }); return data; }
-    async _items(what) { const data = this._now(await send('look', {}, this)); seen.add(this.id); return data.items.map((item) => new Element(item, this)).filter((e) => matches(e, what)); }
-    async look(what = {}) { const list = await this._items(known(what, ['role', 'name', 'row'], 'tab.look')); return list.length ? list.map(line).join('\n') : Object.keys(what).length ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
-    async all(what = {}) { return this._items(known(what, ['role', 'name', 'row'], 'tab.all')); }
+    async _items() { const data = this._now(await send('look', {}, this)); seen.add(this.id); return data.items.map((item) => new Element(item, this)); }
+    async look(what = {}) {
+      known(what, ['role', 'name', 'row'], 'tab.look'); const all = await this._items(); const list = [];
+      // A dialog is what stands in it.
+      let within = Infinity; // depth of the dialog that is being listed
+      for (const e of all) {
+        if (e.depth <= within) within = matches(e, what) && /dialog$/.test(e.role) ? e.depth : Infinity;
+        if (e.depth > within || matches(e, what)) list.push(e);
+      }
+      return list.length ? list.map((e) => line(e, what.row !== undefined)).join('\n') : Object.keys(what).length ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
+    async all(what = {}) { known(what, ['role', 'name', 'row'], 'tab.all'); return (await this._items()).filter((e) => matches(e, what)); }
     async text() { let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return all; }
     async picture(options = {}) { known(options, ['of', 'fullPage'], 'tab.picture'); const data = await send('shot', { ...(options.fullPage ? { fullPage: true } : {}), ...(options.of ? described(options.of, 'tab.picture: of') : {}) }, this); const image = {}; hidden(image, IMAGE, data.picture); return image; }
     async click(target, options = {}) { known(options, ['expect', 'button', 'double', 'modifiers', 'again'], 'tab.click'); const { expect, ...rest } = options;
@@ -179,7 +188,11 @@
       if (data.scroll) { if (data.scroll.stopped) out.stopped = data.scroll.stopped; const { top, view, height } = data.scroll; if (height) out.at = top + view >= height - 4 ? 'end' : `${top} of ${Math.max(height - view, 0)}`; }
       const other = (data.filled || []).filter((one) => one.note).map((one) => `${one.name}: ${one.note}`);
       if (other.length) out.note = other.join('; ');
-      if (data.changes?.changed) out.changed = data.changes.changed.map((one) => one.replace(/^\s*s\d+e\d+ /, '')).slice(0, 12);
+      if (data.changes?.changed?.length) {
+        const lines = data.changes.changed.map((one) => one.replace(/^\s*s\d+e\d+ /, '')); const more = lines.length - CHANGES_TOLD + (data.changes.more || 0);
+        out.changed = [...lines.slice(0, CHANGES_TOLD), ...(more > 0 ? [`… and ${more} more`] : [])];
+      }
+      if (data.changes?.gone) { const more = data.changes.goneTotal - GONE_TOLD; out.gone = [...data.changes.gone.slice(0, GONE_TOLD), ...(more > 0 ? [`… and ${more} more`] : [])]; }
       return out;
     }
   }
