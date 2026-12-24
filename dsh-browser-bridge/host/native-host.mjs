@@ -263,7 +263,9 @@ function forgetOldLog() {
 
 export async function main(argv = process.argv.slice(2)) {
   const { channel, pipe, log } = parseArguments(argv);
-  const address = pipe ? bridgeAddress(pipe) : channelAddress(channel);
+  // Chrome hands its environment on to the host. Only the dev channel listens to it.
+  const wanted = pipe || (channel === 'dev' ? process.env.DSH_BRIDGE_TEST_PIPE : '');
+  const address = wanted ? bridgeAddress(wanted) : channelAddress(channel);
   const file = log || logFile(channel);
   forgetOldLog();
   await startHost({ address, log: createLog(file), stdin: process.stdin, stdout: process.stdout }).finished;

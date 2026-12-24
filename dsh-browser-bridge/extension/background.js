@@ -7,6 +7,7 @@ import { keepUserPlace, listenForNewTabs } from './src/new-tabs.js';
 import * as owners from './src/owners.js';
 import { moveRequests } from './src/requests.js';
 import { forgetSnapshots } from './src/snapshot.js';
+import { forgetTargets } from './src/targets.js';
 
 const ALARM = 'dsh-bridge-keepalive';
 
@@ -19,6 +20,7 @@ listenForNewTabs();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   forgetSnapshots(tabId);
+  forgetTargets(tabId);
   owners.ready().then(() => owners.forgetTab(tabId));
 });
 chrome.tabs.onReplaced.addListener((to, from) => { tabMoved(from, to); moveRequests(from, to); owners.ready().then(() => owners.moveTab(from, to)); });

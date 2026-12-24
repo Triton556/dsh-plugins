@@ -22,8 +22,9 @@ const visible = process.argv.includes('--visible');
 const only = process.argv.find((item) => item.startsWith('--only='))?.slice(7);
 
 const pages = await startPages();
-const chrome = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible });
-const PIPE = 'dsh-browser-bridge-dev';
+// An address of its own: several runs do not disturb each other.
+const PIPE = `dsh-bridge-test-${process.pid}`;
+const chrome = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible, pipe: PIPE });
 const broker = createBroker({ pipe: PIPE });
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-files-'));
 fs.writeFileSync(path.join(workspace, 'a.txt'), 'alpha');

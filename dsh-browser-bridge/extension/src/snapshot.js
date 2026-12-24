@@ -95,6 +95,27 @@ export async function takeSnapshot(tab, owner, { mode = 'interactive', limit, cu
   return { ...page(snapshot, 0, size), ...(skipped.length ? { unreadFrames: skipped } : {}) };
 }
 
+// Everything on the page with its texts, for programs. With an owner it also counts as
+// what this agent has heard of the page last.
+export async function readAll(tab, owner) {
+  const read = await readTab(tab, 'content', null);
+  if (owner) views.set(`${owner.id}|${tab.tabId}`, known(read.entries));
+  return read;
+}
+
+export async function keepOne(tab, owner, entry) {
+  const { entries: [kept] } = await keepSnapshot(`${owner.id}|${tab.tabId}`, [{ ...entry, depth: 0 }]);
+  return kept.ref;
+}
+
+// An entry as data. `near` is only there where the row is needed to tell it from others.
+export const itemOf = (entry) => ({
+  role: entry.role, name: entry.name || '',
+  ...(entry.value !== undefined && entry.value !== null && entry.value !== '' ? { value: clip(entry.value, 200) } : {}),
+  ...Object.fromEntries(Object.entries(entry.states || {}).filter(([state, value]) => value !== undefined && state !== 'level')),
+  ...(entry.options ? { options: entry.options } : {}), ...(entry.href ? { href: entry.href } : {}), ...(entry.row ? { row: clip(entry.row, 200) } : {}),
+});
+
 async function readTab(tab, mode, root) {
   const { frames, skipped } = await listFrames(tab);
   const inside = root ? frames.filter((frame) => frame.frameId === root.frame.frameId) : frames.filter((frame) => !frame.parent);

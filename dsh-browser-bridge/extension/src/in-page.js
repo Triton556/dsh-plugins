@@ -66,7 +66,34 @@ export function matches(want) {
     return found.some((element) => visible(element) && (!want.text || plain(element.innerText || element.value).includes(plain(want.text))));
   }
   const wanted = plain(want.text);
-  if (plain(document.body && document.body.innerText).includes(wanted)) return true;
+  // Whole words: "sent for B-3" is not there because "sent for B-30" is.
+  const letter = /[\p{L}\p{N}]/u;
+  const says = (text) => {
+    if (!wanted) return 'yes';
+    let answer = '';
+    for (let at = text.indexOf(wanted); at >= 0 && answer !== 'yes'; at = text.indexOf(wanted, at + 1)) {
+      const before = text.slice(Math.max(0, at - 2), at);
+      const after = text.slice(at + wanted.length, at + wanted.length + 2);
+      const cut = (letter.test(wanted[0]) && /[\p{L}\p{N}]-?$/u.test(before)) || (letter.test(wanted.at(-1)) && /^-?[\p{L}\p{N}]/u.test(after));
+      answer = cut ? 'cut' : 'yes';
+    }
+    return answer;
+  };
+  const body = says(plain(document.body && document.body.innerText));
+  if (body === 'yes') return true;
+  // "4101Ship" is a number and the button beside it. Read again with a space between
+  // the parts, which costs more and is needed only here.
+  if (body === 'cut') {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const partOf = (node) => node.parentElement.closest('button, a, label, option, li, td, th, dt, dd, p, h1, h2, h3, h4, h5, h6, [role]');
+    let all = ''; let last = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.data.trim() || !node.parentElement.checkVisibility()) continue;
+      const part = partOf(node);
+      all += (part === last ? '' : ' ') + node.data; last = part;
+    }
+    if (says(plain(all)) === 'yes') return true;
+  }
   // innerText of something that is not drawn is its whole source text, styles included.
   const drawn = (element) => {
     if (element.checkVisibility()) return true;
@@ -74,8 +101,8 @@ export function matches(want) {
     return getComputedStyle(element).display === 'contents' && (!around || drawn(around));
   };
   return roots.slice(1).some((root) => drawn(root.host) && [...root.childNodes].some((node) => (
-    node.nodeType === 3 ? plain(node.data).includes(wanted)
-      : node.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(node.tagName) && drawn(node) && plain(node.innerText).includes(wanted))));
+    node.nodeType === 3 ? says(plain(node.data)) === 'yes'
+      : node.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(node.tagName) && drawn(node) && says(plain(node.innerText)) === 'yes')));
 }
 
 // --- checks before input -------------------------------------------------

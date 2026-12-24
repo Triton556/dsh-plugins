@@ -27,12 +27,19 @@ export const onlyNumbers = (before, now) => before.length === now.length && befo
 
 // How the words stand in a piece of text: as the whole of it, or inside. "Lamp" is a
 // piece of its own in one row and stands inside "Lamp XL" in the next.
+// Several words may be named for one row; then all of them have to stand there.
 export function spot(said, pieces) {
+  if (Array.isArray(said)) {
+    const each = said.map((one) => spot(one, pieces));
+    return each.length && each.every(Boolean) ? { alone: each.every((one) => one.alone), in: each.map((one) => one.in || '').join(' | ') } : null;
+  }
   const words = plain(said);
   if (!words) return null;
   if (pieces.some((piece) => plain(piece) === words)) return { alone: true };
   const piece = pieces.find((text) => ` ${plain(text)} `.includes(` ${words} `));
-  return piece === undefined ? null : { alone: false, in: numberless(piece) };
+  if (piece !== undefined) return { alone: false, in: numberless(piece) };
+  // "B-1 Nord": the words of two cells side by side.
+  return ` ${plain(pieces.join(' '))} `.includes(` ${words} `) ? { alone: false, in: 'several cells' } : null;
 }
 
 // Do the words the agent named still mean this row? They have to stand in it as they

@@ -4,7 +4,8 @@
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
-import { cardsBefore, changesSince, forgetSnapshots, resolveRef, takeSnapshot } from './snapshot.js';
+import { cardsBefore, changesSince, forgetSnapshots, itemOf, resolveRef, takeSnapshot } from './snapshot.js';
+import { findFields, findTarget, forgetTargets, hasActed, look } from './targets.js';
 import { assertFrameAllowed } from './frames.js';
 import { clickTarget, hoverTarget, pressKeys, typeText } from './input.js';
 import { fileFieldFor, fillField, theOnlyFileField, uploadFiles } from './fields.js';
@@ -104,7 +105,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       // What a command already knows survives when a dialog or a closing tab cuts it short.
       const result = {};
       request.note = (facts) => Object.assign(result, facts);
-      try { Object.assign(result, await run(tab, () => { job.check(); sent = true; }, info)); }
+      try { Object.assign(result, await run(tab, () => { job.check(); sent = true; request.sent = true; }, info)); }
       catch (error) {
         if (!sent || (error.data && error.data.settled)) throw error;
         if (error.code === 'TAB_CLOSED') closed = true;
@@ -116,6 +117,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       const after = closed ? { closed: true } : await aftermath(tab, navigations, policy);
       const answer = { outcome: 'dispatched', tabId, ...result, after };
       if (!closed) await lookFor(tab, request.args.expect, job, answer, before);
+      if (request.args.program) hasActed(tab, owner);
       if (!closed) answer.changes = await whatChanged(tab, owner, after);
       // Also tabs that came late, after the answer to the previous action.
       const newTabs = await openedTabs(tabId, policy);
@@ -246,6 +248,33 @@ const targetOf = async (tab, owner, ref, { row, filling } = {}) => {
 };
 const named = (target) => ({ ref: target.ref, role: target.role, name: target.name });
 
+// A page may need a moment: the menu opens, the button becomes free. As long as nothing
+// was sent, the step is tried again; what will not go away by itself is told at once.
+const PATIENCE_MS = 5000;
+const NEAR_MS = 700; // the row is there, only the button in it has another name
+const MAY_COME = new Set(['NOT_FOUND', 'TARGET_DISABLED', 'TARGET_HIDDEN', 'PAGE_NOT_RESPONDING']);
+
+// Runs a step on the element that the arguments mean: a reference, or a description that
+// is looked up now. `step(find)` calls find() for the target, also once more right before
+// it presses.
+async function onTarget(request, tab, step) {
+  const { args, owner, job } = request;
+  if (!args.target) return step(() => targetOf(tab, owner, args.ref, args));
+  const began = Date.now();
+  for (;;) {
+    try {
+      const { ref, row } = await findTarget(tab, owner, args.target, args);
+      return await step(() => targetOf(tab, owner, ref, { row }));
+    } catch (error) {
+      const moved = error.code === 'STALE_REF' && args.target.row !== undefined;
+      const patience = error.data && error.data.near && error.data.near.length ? NEAR_MS : PATIENCE_MS;
+      if (request.sent || !(moved || MAY_COME.has(error.code)) || Date.now() - began > patience) throw error;
+      job.check();
+      await sleep(150);
+    }
+  }
+}
+
 // --- commands ------------------------------------------------------------
 
 // Every Chrome profile has its own sign-ins, so DSH has to notice when another one
@@ -363,8 +392,16 @@ export const commands = {
 
   ax: (request) => readTab(request, async (tab, info) => ({ ...brief(info), ...(await takeSnapshot(tab, request.owner, request.args)) })),
 
+  // The whole page as data, for programs.
+  look: (request) => readTab(request, async (tab, info) => {
+    const { entries, skipped } = await look(tab, request.owner, request.args);
+    return { ...brief(info), items: entries.map(itemOf), ...(skipped.length ? { unreadFrames: skipped } : {}) };
+  }),
+
   text: (request) => readTab(request, async (tab, info) => {
     const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref, LOOKING) : null;
+    // A program that reads the text has seen the page.
+    if (request.args.program) await look(tab, request.owner, request.args);
     return { ...brief(info), ...(await readPageText(tab, target, request.args)) };
   }),
 
@@ -399,23 +436,27 @@ export const commands = {
   }),
 
   click: (request) => actOnTab(request, async (tab, sending) => {
-    const { args, owner } = request;
-    const target = await targetOf(tab, owner, args.ref, args);
-    request.note({ target: named(target) });
-    tab.fileChooser = null;
-    await clickTarget(tab, target, { button: args.button, count: args.double ? 2 : 1, modifiers: args.modifiers }, sending, () => targetOf(tab, owner, args.ref, args));
-    return { target: named(target) };
+    const { args } = request;
+    return onTarget(request, tab, async (find) => {
+      const target = await find();
+      request.note({ target: named(target) });
+      tab.fileChooser = null;
+      await clickTarget(tab, target, { button: args.button, count: args.double ? 2 : 1, modifiers: args.modifiers }, sending, find);
+      return { target: named(target) };
+    });
   }),
 
-  hover: (request) => actOnTab(request, async (tab, sending) => {
-    const target = await targetOf(tab, request.owner, request.args.ref, request.args);
+  hover: (request) => actOnTab(request, (tab, sending) => onTarget(request, tab, async (find) => {
+    const target = await find();
     await hoverTarget(tab, target, sending);
     return { target: named(target) };
-  }),
+  })),
 
   fill: (request) => actOnTab(request, async (tab, sending) => {
     const fields = Array.isArray(request.args.fields) ? request.args.fields : [];
     if (!fields.length) throw new BridgeError('INVALID_ARGUMENT', 'fields is empty', { next: 'Pass fields: [{"ref": "s3e2", "value": "text"}].' });
+    // Fields named by their label get their references first, all of them or none.
+    if (fields.some((field) => field.ref === undefined)) { const refs = await findFields(tab, request.owner, fields, request.args); fields.forEach((field, i) => { field.ref = refs[i]; delete field.row; }); }
     // All of them first, so that a wrong reference leaves the whole form untouched.
     const targets = [];
     if (fields.length > 1) for (const field of fields) targets.push(await targetOf(tab, request.owner, field.ref, { row: field.row }));
@@ -442,7 +483,7 @@ export const commands = {
   type: (request) => actOnTab(request, async (tab, sending) => {
     const { args, owner } = request;
     if (typeof args.text !== 'string' || !args.text) throw new BridgeError('INVALID_ARGUMENT', 'text is empty', { next: 'To clear a field use browser_fill with an empty value.' });
-    const target = args.ref ? await targetOf(tab, owner, args.ref, args) : null;
+    const target = args.target ? await onTarget(request, tab, (find) => find()) : args.ref ? await targetOf(tab, owner, args.ref, args) : null;
     request.note({ typed: 0, asked: args.text.length, ...(target ? { target: named(target) } : {}), ...(args.submit ? { submitted: false } : {}) });
     await typeText(tab, args.text, target, sending, (typed) => request.note({ typed }));
     request.note({ typed: args.text.length });
@@ -498,7 +539,7 @@ export const commands = {
   upload: (request) => actOnTab(request, async (tab, sending) => {
     const { args, owner } = request;
     let target;
-    if (args.ref) target = await fileFieldFor(tab, await targetOf(tab, owner, args.ref, args), sending, (button) => request.note({ pressed: named(button) }), () => targetOf(tab, owner, args.ref, args));
+    if (args.ref || args.target) target = await onTarget(request, tab, async (find) => fileFieldFor(tab, await find(), sending, (button) => request.note({ pressed: named(button) }), find));
     else if (tab.fileChooser) target = { ...tab.fileChooser };
     else target = await theOnlyFileField(tab);
     const result = await uploadFiles(tab, target, args.files, sending, (files) => { request.note({ files }); tab.fileChooser = null; });
@@ -511,6 +552,7 @@ export const commands = {
     await owners.ready();
     const freed = await owners.endAgent(args.agent);
     forgetSnapshots(undefined, args.agent);
+    forgetTargets(undefined, args.agent);
     await Promise.all(freed.map((tabId) => (queues.has(tabId) ? null : detach(tabId))));
     return { released: freed.length };
   },

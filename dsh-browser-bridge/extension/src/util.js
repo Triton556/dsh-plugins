@@ -11,4 +11,4 @@ export async function quietly(fn) {
 }
 
 // Text that the page chose, for use inside a message: one line, short, in quotes.
-export const said = (value, max = 80) => JSON.stringify(clip(value, max));
+export const said = (value, max = 80) => (Array.isArray(value) ? value.map((one) => said(one, max)).join(' and ') : JSON.stringify(clip(value, max)));

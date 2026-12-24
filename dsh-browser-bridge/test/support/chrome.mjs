@@ -10,10 +10,12 @@ import path from 'node:path';
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Chrome leaves helper processes behind when its main process is killed, and they
-// keep the profile folder locked.
+// keep the profile folder locked. Windows gives the number of a dead process to a new one,
+// and "taskkill /T" goes by that number alone: it once ended a program of the user that had
+// nothing to do with the test. So a child counts only when it is younger than its parent.
 function killTree(pid) {
-  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-  else { try { process.kill(pid, 'SIGKILL'); } catch {} }
+  if (process.platform !== 'win32') { try { process.kill(pid, 'SIGKILL'); } catch {} return; }
+  spawnSync('powershell', ['-NoProfile', '-Command', `$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CreationDate; $next = @($all | Where-Object { $_.ProcessId -eq ${Number(pid)} }); $mine = @(); while ($next.Count) { $mine += $next; $next = @(foreach ($p in $next) { $all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.ProcessId -ne $p.ProcessId -and $_.CreationDate -ge $p.CreationDate } }) }; $mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { stdio: 'ignore', windowsHide: true });
 }
 
 export function findChrome() {
@@ -28,7 +30,9 @@ export function findChrome() {
   ].filter(Boolean).find((file) => fs.existsSync(file)) || null;
 }
 
-export async function startChrome({ extensionDir, nativeHost, visible = false, args = [], profile } = {}) {
+// `pipe`: an address of its own for the bridge of this Chrome, so that several can be
+// tested side by side.
+export async function startChrome({ extensionDir, nativeHost, visible = false, args = [], profile, pipe } = {}) {
   const exe = findChrome();
   if (!exe) throw new Error('Chrome not found; set CHROME_PATH');
   const userDataDir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-test-'));
@@ -43,7 +47,7 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
     '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
     '--no-first-run', '--no-default-browser-check', '--disable-default-apps', '--disable-search-engine-choice-screen',
     `--user-data-dir=${userDataDir}`, ...args, 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: !visible });
+  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: !visible, env: { ...process.env, ...(pipe ? { DSH_BRIDGE_TEST_PIPE: pipe } : {}) } });
   let exited = false;
   child.once('close', () => { exited = true; });
 
