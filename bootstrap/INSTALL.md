@@ -43,7 +43,7 @@ Ask for both in one message:
 
 ## 5. Check in the next session
 
-`node bootstrap/dsh-plugins.mjs check`, again outside the sandbox, ends with `Ready.` Then open a page with `browser_open`,
+`node bootstrap/dsh-plugins.mjs check`, again outside the sandbox, ends with `Ready.` Then open a page with `browser_run`,
 read it, and close it. Tell the user what works, and that "update the plugins from the
 repository" is all they need to say later.
 

@@ -43,7 +43,7 @@ The same rule is injected into the system prompt (`tool:computer-use` section).
 
 Removed as duplicates of the built-in stack: `computer_uitree`,
 `computer_ui_action`, `computer_focus` (use `cua_run_code`) and
-`computer_tabs` / `computer_tab` (use `browser_tabs` of `dsh-browser-bridge`
+`computer_tabs` / `computer_tab` (use `browser_run` of `dsh-browser-bridge`
 or the built-in accessibility tree). The engine `tools/cua.ps1` still keeps
 those actions for the QA matrix (`docs/qa/cua-matrix.mjs`).
 
