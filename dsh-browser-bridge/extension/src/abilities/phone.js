@@ -16,7 +16,7 @@ export const commands = ({ actOnTab }) => ({
       await send(tab, 'Emulation.clearDeviceMetricsOverride');
       await send(tab, 'Emulation.setTouchEmulationEnabled', { enabled: false });
       await send(tab, 'Emulation.setUserAgentOverride', { userAgent: '' });
-      tab.keep = false;
+      tab.keep.delete('phone');
     } else {
       const version = chromeVersion();
       const size = { width: Math.min(Math.max(Number(width) || PHONE.width, 200), 2000), height: Math.min(Math.max(Number(height) || PHONE.height, 200), 3000) };
@@ -26,7 +26,7 @@ export const commands = ({ actOnTab }) => ({
         userAgent: `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version.split('.')[0]}.0.0.0 Mobile Safari/537.36`,
         userAgentMetadata: { brands: [{ brand: 'Chromium', version: version.split('.')[0] }, { brand: 'Google Chrome', version: version.split('.')[0] }], fullVersion: version, platform: 'Android', platformVersion: '14.0.0', architecture: '', model: 'K', mobile: true },
       });
-      tab.keep = true;
+      tab.keep.add('phone');
     }
     // The server and the page learn of it only when the page is loaded anew.
     return { ...(await navigate(tab, { action: 'reload' }, request.job, () => {})), opened: true };

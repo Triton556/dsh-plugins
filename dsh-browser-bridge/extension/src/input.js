@@ -211,6 +211,7 @@ export async function clickTarget(tab, target, { button = 'left', count = 1, mod
   }
   for (let n = 1; n <= count; n += 1) {
     const press = { x, y, button, modifiers: mask, clickCount: n };
+    if (!sessionId) tab.recording?.mark(x, y);
     await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mousePressed', buttons: { left: 1, right: 2, middle: 4 }[button] }, { sessionId });
     await send(tab, 'Input.dispatchMouseEvent', { ...press, type: 'mouseReleased', buttons: 0 }, { sessionId });
   }

@@ -187,7 +187,7 @@ export const TOOLS = [
   },
 ];
 
-const DEADLINES = { download: 100000, pdf: 60000, phone: 60000, drag: 45000, scroll: 60000, open: 45000, navigate: 60000, upload: 40000, type: 60000, shot: 40000, ax: 40000 };
+const DEADLINES = { record: 100000, download: 100000, pdf: 60000, phone: 60000, drag: 45000, scroll: 60000, open: 45000, navigate: 60000, upload: 40000, type: 60000, shot: 40000, ax: 40000 };
 
 export function deadlineFor(op, args) {
   const wait = op === 'wait' ? Number(args.timeoutMs) || 10000 : args.expect ? Number(args.expect.timeoutMs) || 10000 : 0;

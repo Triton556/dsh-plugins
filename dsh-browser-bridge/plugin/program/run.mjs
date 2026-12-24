@@ -14,7 +14,7 @@ import { prepare, ProgramError, shown } from './parse.mjs';
 
 // What a program may ask of the bridge. Everything else is refused.
 const OPS = { open: 'tab', tabs: 'read', claim: 'tab', release: 'tab', close: 'tab', navigate: 'act', look: 'read', text: 'read', shot: 'read', click: 'act', hover: 'act', fill: 'act', type: 'act', key: 'act', scroll: 'act', wait: 'read', dialog: 'act', upload: 'act', status: 'read',
-  download: 'act', drag: 'act', point: 'act', log: 'read', requests: 'read', pdf: 'read', phone: 'act' };
+  download: 'act', drag: 'act', point: 'act', log: 'read', requests: 'read', pdf: 'read', phone: 'act', record: 'act', history: 'read' };
 // What the step is called in a program.
 const METHOD = { navigate: 'goto', shot: 'picture', point: 'click' };
 
@@ -48,6 +48,8 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
   const functions = await readFile(new URL('./api.js', import.meta.url), 'utf8');
   const engine = createEngine(functions.replace('/* line.mjs */', () => line.toString()));
 
+  const films = new Map(); // agent and tab -> where the film that is being made will go
+
   async function run({ code }, exec) {
     const owner = ownerOf(exec);
     const program = randomBytes(6).toString('hex');
@@ -74,13 +76,24 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (op === 'status') return q({ data: { text: await statusText(owner, args) } });
         const files = op === 'upload' ? { files: await filesOf(args.files, exec) } : {};
         // A name that cannot be used is refused before anything is fetched.
-        const place = args.to !== undefined && (op === 'download' || op === 'pdf') ? await keepFile.check(args.to, exec) : null;
+        const place = args.to !== undefined && ['download', 'pdf', 'record'].includes(op) ? await keepFile.check(args.to, exec) : null;
         if (tabId !== undefined) last = { tabId, owner, acted: last?.acted || OPS[op] === 'act' };
         const data = await ask(op, { ...args, ...files, program, saw }, tabId);
         if (op === 'open') last = { tabId: data.tabId, owner, acted: true };
         if (op === 'fill') { const { values = {}, sent: before = new Set() } = form || {}; for (const field of args.fields) values[`${field.name} ${q(field.row ?? '')}`] = field.value; forms.set(tabId, { values, fresh: true, sent: before }); }
         if (sent) { form.sent.add(sent); form.fresh = false; }
         if (op === 'close') last = null;
+        if (op === 'record') {
+          const film = `${owner.id} ${tabId}`;
+          if (place) films.set(film, place);
+          if (note) note.state = 'done';
+          if (!data.film) return q({ data });
+          const parts = [];
+          for (let from = 0, first = true; first || from; first = false) { const part = await ask('record.part', { film: data.film, from }); parts.push(Buffer.from(part.data, 'base64')); from = part.next; }
+          const { path } = await keepFile.write(films.get(film), Buffer.concat(parts));
+          films.delete(film);
+          return q({ data: { path, seconds: data.seconds, size: data.size, ...(data.cut ? { cut: true } : {}) } });
+        }
         if (op === 'pdf') return q({ data: await keepFile.write(place, data.data) });
         if (place && data.file) { data.file = { ...data.file, ...await keepFile.copy(place, data.file.path) }; await ask('download.moved', { id: data.file.id }); }
         if (op === 'shot') { pictures.push(await savePicture(data)); return q({ data: { picture: pictures.length } }); }

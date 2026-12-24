@@ -80,6 +80,8 @@ export const HINTS = {
   CAPTURE_UNAVAILABLE: () => 'Read the page with tab.look() or tab.text().',
   FILE_EXISTS: () => 'Nothing was written over. Choose another name.',
   DOWNLOAD_NOT_STARTED: (error) => (error.data?.clicked ? `The click itself is done. ${LOOK}` : 'Name the link or button: tab.download({name: "…"}).'),
+  HISTORY_OFF: () => 'Only the user can open it: right click on the icon of DSH Browser Bridge in Chrome, Options, "Agents may search the browsing history". Tell the user, or go on without it.',
+  VIDEO_FAILED: () => 'What was done in the tab stays done. Go on without a video, or try once more.',
   DOWNLOAD_FAILED: () => 'Say so to the user, or try the link once more.',
   USER_COMMENTING: () => `${NOTHING} Work in another tab, or wait: await pause(10000), then try again. Do not reload the page: the comment would be lost.`,
   // --- the connection ---

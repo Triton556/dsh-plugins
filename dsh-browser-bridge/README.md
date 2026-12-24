@@ -60,9 +60,11 @@ models may find it easier.
 Agents can read pages and frames, click, type, fill forms, drag, scroll, answer page
 dialogs, upload files from their working folder, fetch files into it, take screenshots and
 save a page as a PDF. For a site you are developing they also see its messages, errors and
-failed requests, and can look at it as a phone does. What an agent copies stays with the
-agent; your clipboard is not touched. They cannot open Chrome's own pages, the Web Store or
-PDF files, or read cookies, history and saved passwords.
+failed requests, and can look at it as a phone does. They can film a tab into a `.webm`
+file. What an agent copies stays with the agent; your clipboard is not touched. They cannot
+open Chrome's own pages, the Web Store or PDF files, or read cookies and saved passwords.
+The browsing history stays closed until you open it: right click on the icon of the
+extension, **Options**.
 
 The bridge keeps agents out of each other's tabs. It is not a wall against other programs:
 anything that runs under your account can talk to the bridge, as it can to your files.

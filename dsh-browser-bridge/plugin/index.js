@@ -63,7 +63,7 @@ const keepFile = {
     return { full, name: path.relative(root, full).split(path.sep).join('/') };
   },
   async copy({ full, name }, from) { await copyFile(from, full, constants.COPYFILE_EXCL); return { path: full, name }; },
-  async write({ full, name }, base64) { const bytes = Buffer.from(base64, 'base64'); await writeFile(full, bytes, { flag: 'wx' }); return { path: full, name, size: bytes.length }; },
+  async write({ full, name }, content) { const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content, 'base64'); await writeFile(full, bytes, { flag: 'wx' }); return { path: full, name, size: bytes.length }; },
 };
 
 async function saveImage(ctx, data) {

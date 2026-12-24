@@ -200,6 +200,23 @@ it('messages, errors and requests of a page, without its keys', async () => {
   assert.doesNotMatch((await run('inspect(await tab.log({errors: true}))')).text, /hello/);
 });
 
+it('a video of a tab, that players can jump in', async () => {
+  const { run } = await open('/list');
+  await run('await tab.record("demo"); await tab.click({name: "Send", row: "B-3"}); await pause(700); await tab.click({name: "Send", row: "B-30"}); await pause(500)');
+  const { text } = await run('await tab.goto("' + base + '/form?film"); await tab.fill({Name: "Eva"}); await pause(300); inspect(await tab.record(false))');
+  assert.match(text, /seconds: \d/);
+  const film = fs.readFileSync(path.join(folder, 'demo.webm')).toString('base64');
+  if (process.env.KEEP_FILM) fs.copyFileSync(path.join(folder, "demo.webm"), process.env.KEEP_FILM);
+  const [seconds, width, late] = await chrome.pageEval('/form?film', `(async () => { const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(new Blob([Uint8Array.from(atob('${film}'), (c) => c.charCodeAt(0))], { type: 'video/webm' })); await new Promise((done, failed) => { v.onloadeddata = done; v.onerror = () => failed(new Error(v.error.message)); }); v.currentTime = 1.4; await new Promise((done) => { v.onseeked = done; }); return [v.duration, v.videoWidth, v.currentTime]; })()`);
+  assert.ok(seconds > 1.5 && seconds < 40 && width > 300 && Math.abs(late - 1.4) < 0.1, JSON.stringify([seconds, width, late]));
+  assert.match((await run('await tab.record(false)')).text, /INVALID_ARGUMENT: nothing is being recorded/);
+});
+
+it('the browsing history is closed until the user opens it', async () => {
+  const { run } = await open('/list');
+  assert.match((await run('await browser.history("bills")')).text, /HISTORY_OFF[\s\S]*Only the user can open it/);
+});
+
 it('a phone view in one tab, and a page as a PDF', async () => {
   const { run, page } = await open('/wide');
   await run('await tab.phone()');

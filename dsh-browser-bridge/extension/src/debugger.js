@@ -43,7 +43,8 @@ class TabSession {
     this.loading = false;
     this.frameNews = 0;          // grows whenever a frame comes or changes its page
     this.busy = 0;
-    this.keep = false;           // something in this tab lasts only as long as the session
+    this.keep = new Set();       // what in this tab lasts only as long as the session
+    this.recording = null;       // the film that is being made of it (abilities/video.js)
     this.hearers = new Set();    // abilities that listen to the events of this tab
     this.idleTimer = null;
     this.gone = null;            // BridgeError once the session is over
@@ -127,7 +128,7 @@ export async function withSession(tabId, fn) {
 function scheduleDetach(tab) {
   clearTimeout(tab.idleTimer);
   tab.idleTimer = setTimeout(() => {
-    if (tab.busy > 0 || tab.dialog || tab.keep) scheduleDetach(tab);
+    if (tab.busy > 0 || tab.dialog || tab.keep.size) scheduleDetach(tab);
     else detach(tab.tabId);
   }, IDLE_DETACH_MS);
 }

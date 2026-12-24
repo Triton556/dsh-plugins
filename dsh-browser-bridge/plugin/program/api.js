@@ -127,6 +127,8 @@
     async log(options = {}) { known(options, ['errors'], 'tab.log'); return (await send('log', options, this)).messages; }
     async requests(options = {}) { known(options, ['match', 'failed'], 'tab.requests'); return (await send('requests', options, this)).requests; }
     async pdf(name, options = {}) { known(options, ['landscape'], 'tab.pdf'); if (empty(name)) fail('INVALID_ARGUMENT', 'tab.pdf needs a name for the file: tab.pdf("page.pdf"). Nothing was done.'); const { path, size } = await send('pdf', { to: String(name), ...options }, this); return { path, size }; }
+    // A name begins a film, false ends it and gives { path, seconds, size }.
+    async record(name) { if (name !== false && (typeof name !== 'string' || !name)) fail('INVALID_ARGUMENT', 'tab.record: give a name to begin, tab.record("demo.webm"), and tab.record(false) to end. Nothing was done.'); return send('record', name === false ? { on: false } : { on: true, to: /\.webm$/i.test(name) ? name : `${name}.webm` }, this, name === false ? 'end the recording' : `record ${name}`); }
     async phone(size = true) { if (typeof size !== 'boolean') known(size, ['width', 'height'], 'tab.phone'); return this._step('phone', size === false ? { on: false } : { on: true, ...(size === true ? {} : size) }, size === false ? 'leave the phone view' : 'phone view'); }
     async hover(target, options = {}) { known(options, ['expect'], 'tab.hover'); return this._step('hover', { ...described(target, 'tab.hover'), ...expected(options.expect, 'tab.hover') }, `hover ${told(target)}`); }
     async fill(values, options = {}) {
@@ -173,15 +175,16 @@
     const has = (value, want) => (want instanceof RegExp ? new RegExp(want.source, want.flags.replace(/[gy]/g, '')).test(value || '') : ` ${words(value)} `.includes(` ${words(want)} `));
     return (what.role === undefined || e.role === String(what.role).toLowerCase()) && (what.name === undefined || has(e.name, what.name)) && (what.row === undefined || [what.row].flat().every((want) => has(e.row, want)));
   };
-  const ACTIONS = ['look', 'all', 'text', 'picture', 'click', 'hover', 'fill', 'type', 'key', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'upload', 'claim', 'release', 'close', 'download', 'drag', 'log', 'requests', 'pdf', 'phone'];
+  const ACTIONS = ['look', 'all', 'text', 'picture', 'click', 'hover', 'fill', 'type', 'key', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'upload', 'claim', 'release', 'close', 'download', 'drag', 'log', 'requests', 'pdf', 'phone', 'record'];
   steps(Tab, 'tab', ACTIONS);
-  const TAB_ALSO = { find: 'tab.all({role, name, row})', query: 'tab.all({role, name, row})', querySelector: 'tab.all({role, name, row})', locator: 'tab.all({role, name, row})', getByRole: 'tab.click({role, name, row})', getByText: 'tab.all({name})', press: 'tab.key("ENTER")', check: 'tab.fill({"Label": true})', select: 'tab.fill({"Label": "option"})', selectOption: 'tab.fill({"Label": "option"})', screenshot: 'tab.picture()', content: 'tab.look() or tab.text()', html: 'tab.look() or tab.text()', evaluate: 'tab.all({role, name, row}) and plain JavaScript on the list', waitFor: 'tab.wait("text")', waitForSelector: 'tab.wait("text")', innerText: 'tab.text()', navigate: 'tab.goto(url)', open: 'tab.goto(url)', refresh: 'tab.reload()', accept: 'tab.dialog(true)', dragTo: 'tab.drag(from, to)', dragAndDrop: 'tab.drag(from, to)', console: 'tab.log()', errors: 'tab.log({errors: true})', network: 'tab.requests()', mobile: 'tab.phone()', viewport: 'tab.phone({width, height})', resize: 'tab.phone({width, height})', print: 'tab.pdf("name.pdf")' };
+  const TAB_ALSO = { find: 'tab.all({role, name, row})', query: 'tab.all({role, name, row})', querySelector: 'tab.all({role, name, row})', locator: 'tab.all({role, name, row})', getByRole: 'tab.click({role, name, row})', getByText: 'tab.all({name})', press: 'tab.key("ENTER")', check: 'tab.fill({"Label": true})', select: 'tab.fill({"Label": "option"})', selectOption: 'tab.fill({"Label": "option"})', screenshot: 'tab.picture()', content: 'tab.look() or tab.text()', html: 'tab.look() or tab.text()', evaluate: 'tab.all({role, name, row}) and plain JavaScript on the list', waitFor: 'tab.wait("text")', waitForSelector: 'tab.wait("text")', innerText: 'tab.text()', navigate: 'tab.goto(url)', open: 'tab.goto(url)', refresh: 'tab.reload()', accept: 'tab.dialog(true)', dragTo: 'tab.drag(from, to)', dragAndDrop: 'tab.drag(from, to)', console: 'tab.log()', errors: 'tab.log({errors: true})', network: 'tab.requests()', mobile: 'tab.phone()', viewport: 'tab.phone({width, height})', resize: 'tab.phone({width, height})', print: 'tab.pdf("name.pdf")', video: 'tab.record("name.webm")', stopRecording: 'tab.record(false)' };
   const handle = (data) => guard(new Tab(data), 'tab', TAB_ALSO);
 
   class Browser {
     async open(url, options = {}) { known(options, ['label', 'resume'], 'browser.open'); const data = await send('open', { url: String(url), ...options }, undefined, `open ${url}`); seen.add(data.tabId); const tab = handle(data); if (data.after?.dialog) hidden(tab, 'question', data.after.dialog.message); return tab; }
     tab(id) { const number = Number(id?.id ?? id); if (!Number.isInteger(number)) fail('INVALID_ARGUMENT', 'browser.tab takes the number of a tab, as browser.tabs() shows it'); return handle({ tabId: number }); }
     async tabs(match) { const data = await send('tabs', match ? { match: String(match) } : {}); return data.tabs.filter((tab) => match || tab.control === 'you').map(handle); }
+    async history(match, options = {}) { known(options, ['days'], 'browser.history'); return (await send('history', { match: match === undefined ? '' : String(match), ...options })).pages; }
     async read(urls, options = {}) {
       known(options, ['wait'], 'browser.read'); if (!Array.isArray(urls)) fail('INVALID_ARGUMENT', 'browser.read takes a list: [url, …]');
       const out = Array(urls.length); let next = 0;
@@ -197,7 +200,7 @@
     }
     async status(accept) { return (await send('status', accept ? { accept: String(accept) } : {})).text; }
   }
-  steps(Browser, 'browser', ['open', 'tabs', 'read', 'status']);
+  steps(Browser, 'browser', ['open', 'tabs', 'history', 'read', 'status']);
   const browser = guard(new Browser(), 'browser', { newPage: 'browser.open(url)', goto: 'browser.open(url)', page: 'browser.tab(id)', pages: 'browser.tabs()', close: 'tab.close()', claim: 'browser.tab(id).claim()' });
 
   const pause = (ms) => wait(Number(ms) || 0);

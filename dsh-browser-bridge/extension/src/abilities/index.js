@@ -9,11 +9,13 @@
 
 import * as downloads from './downloads.js';
 import * as drag from './drag.js';
+import * as history from './history.js';
 import * as log from './log.js';
 import * as pdf from './pdf.js';
 import * as phone from './phone.js';
+import * as video from './video.js';
 
-const ALL = [downloads, drag, log, pdf, phone];
+const ALL = [downloads, drag, history, log, pdf, phone, video];
 
 export const abilityCommands = (kit) => Object.assign({}, ...ALL.map((ability) => ability.commands(kit)));
 export const abilitySession = (tab) => { for (const ability of ALL) ability.session?.(tab); };

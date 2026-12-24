@@ -1,6 +1,7 @@
 # Abilities
 
-Downloads, dragging, messages and requests of a page, phone view, PDF. Each is one file that
+Downloads, dragging, messages and requests of a page, phone view, PDF, video, browsing
+history. Each is one file that
 brings its own commands and, if it listens to a tab, a `session(tab)` function. `index.js`
 names them; nothing else in the extension knows of them, so one can be taken out again.
 
@@ -23,5 +24,9 @@ What must stay true:
   headers and bodies of requests are not read at all.
 - **An object in a console message is written out with `throwOnSideEffect`**, so looking at it
   cannot run code of the page.
-- **A phone tab keeps its debugger session** (`tab.keep`), because Chrome ends the emulation
-  together with it.
+- **A phone tab and a tab that is filmed keep their debugger session** (`tab.keep`), because
+  Chrome ends both together with it.
+- **A film keeps the last picture of every short moment.** Taking every fourth picture lost the
+  one before a pause, and with it what a click had done.
+- **The history is opened by the user alone**, in the options of the extension, where Chrome
+  asks once more. It is an optional permission, so nobody is asked for it at the installation.
