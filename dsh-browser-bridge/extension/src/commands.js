@@ -341,6 +341,7 @@ export const commands = {
         // Many pages draw their content a moment after they are loaded.
         let changes = await changesSince(session, owner, { newPage: true });
         for (let i = 0; !changes.page.total && i < 8; i += 1) { await sleep(200); changes = await changesSince(session, owner, { newPage: true }); }
+        if (args.program) await look(session, owner, args);
         return { ...brief(await tabInfo(tab.id)), loaded, changes };
       } catch (error) {
         if (error.code === 'DIALOG_OPEN') return { ...brief(await tabInfo(tab.id)), loaded: false, after: { dialog: dialogOf(session) } };

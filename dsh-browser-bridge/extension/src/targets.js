@@ -26,7 +26,6 @@ const has = (text, want) => { const words = plain(want); return words ? ` ${plai
 const same = (text, want) => (plain(want) ? plain(text) === plain(want) : String(text ?? '').trim() === String(want).trim());
 
 const cellsOf = ({ inRow }) => (inRow ? [...inRow.parts, ...(inRow.labels || []), ...(inRow.title ? inRow.title.parts : [])] : []);
-const textsOf = ({ inRow }) => (inRow ? [...inRow.parts, ...(inRow.title ? inRow.title.parts : [])] : []);
 
 // The pattern of a regular expression as the program sends it: { source, flags }.
 const pattern = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? new RegExp(value.source, String(value.flags || '').replace(/[gy]/g, '')) : null);
@@ -65,7 +64,11 @@ export function pick(entries, target, whole = new Set()) {
 // Has the row become another one since the agent looked? Returns the texts it had then.
 export function changedSince(then, now, target) {
   if (!then || !then.inRow || !now.inRow || then.inRow.cut || now.inRow.cut) return null;
-  const before = textsOf(then).map(numberless);
+  // The heading above counts only when both have one: a button that is the last of its
+  // kind is told by a larger block than one among many.
+  const both = Boolean(then.inRow.title && now.inRow.title);
+  const textsOf = ({ inRow }) => [...inRow.parts, ...(both ? inRow.title.parts : [])];
+  const before = [...textsOf(then), ...cellsOf(then)].map(numberless);
   const named = [target.row].flat().filter((word) => typeof word === 'string');
   const id = named[0];
   const other = textsOf(now).filter((text) => !before.includes(numberless(text)) && !named.some((word) => word !== id && has(text, word)) && !(named.length === 1 && String(id).split(/\s+/).slice(1).some((word) => plain(word) && same(text, word))));

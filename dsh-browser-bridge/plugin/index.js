@@ -7,6 +7,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBroker, BridgeFailure } from './broker.mjs';
+import { createProgramRunner, PROGRAM_MS } from './program/run.mjs';
 import { registerSkill } from './skill.mjs';
 import { createStatusReader } from './status.mjs';
 import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from './tools.mjs';
@@ -59,16 +60,32 @@ export function siteList(value, name) {
   return list.filter(Boolean);
 }
 
+const policyOf = (config) => ({ blockedSites: siteList(config.blockedSites, 'blockedSites'), readOnlySites: siteList(config.readOnlySites, 'readOnlySites') });
+
+async function statusText(broker, owner, policy, accept) {
+  const [status, versions, host] = [await broker.request({ op: 'status', owner, policy, accept }), await broker.versions(), await broker.hostInfo()];
+  return renderStatus(status, { plugin: VERSION, extension: versions.extension }, host);
+}
+
+// The one tool that takes programs.
+export const createPrograms = (ctx, broker, config = {}) => {
+  const policy = policyOf(config);
+  return createProgramRunner({
+    broker, policy, deadlineFor,
+    ownerOf: (exec) => agentOf(ctx, exec),
+    filesOf: (files, exec) => workspaceFiles(files, exec.agent.session.header?.cwd),
+    savePicture: (data) => saveImage(ctx, data),
+    statusText: (owner, args) => statusText(broker, owner, policy, args.accept),
+  });
+};
+
 export function createRunner(ctx, broker, config = {}) {
-  const policy = { blockedSites: siteList(config.blockedSites, 'blockedSites'), readOnlySites: siteList(config.readOnlySites, 'readOnlySites') };
+  const policy = policyOf(config);
   return async function run(tool, args, exec) {
     const { tabId, ...rest } = args || {};
     try {
       const owner = agentOf(ctx, exec);
-      if (tool.op === 'status') {
-        const [status, versions, host] = [await broker.request({ op: 'status', owner, policy, accept: rest.accept }), await broker.versions(), await broker.hostInfo()];
-        return { text: renderStatus(status, { plugin: VERSION, extension: versions.extension }, host) };
-      }
+      if (tool.op === 'status') return { text: await statusText(broker, owner, policy, rest.accept) };
       if (tool.op === 'upload') rest.files = await workspaceFiles(rest.files, exec.agent.session.header?.cwd);
       const data = await broker.request({ op: tool.op, owner, policy, args: rest, ...(tabId === undefined ? {} : { tabId }) }, {
         signal: exec.signal, acting: tool.kind !== 'read', deadlineMs: deadlineFor(tool.op, rest),
@@ -102,7 +119,25 @@ async function loadToolsModule(ctx) {
   return import('@deepseek-ai/dsh-tools');
 }
 
+const PROGRAM_OUTPUT = {
+  schema: {
+    type: 'object', additionalProperties: false,
+    properties: { text: { type: 'string', required: true }, images: { type: 'array', required: true, items: { type: 'object', additionalProperties: true, properties: {} } } },
+  },
+  render: (_args, value) => [{ type: 'text', text: value.text }, ...value.images.map((attachment) => ({ type: 'image', attachment }))],
+};
+
+// "script": one tool, browser_run, that takes short programs. "separate": one tool for
+// each step. An agent gets one of the two sets, never both: side by side they only make
+// it choose, and it chose badly (DESIGN.md).
+export function toolSet(config) {
+  const wanted = config.tools ?? 'script';
+  if (!['script', 'separate'].includes(wanted)) throw new Error(`dsh-browser-bridge: tools is ${JSON.stringify(wanted)}; it can be "script" or "separate"`);
+  return wanted;
+}
+
 export function apply(ctx, config = {}) {
+  const set = toolSet(config);
   const broker = createBroker({ pipe: config.pipe });
   ctx.effect(() => () => broker.close(), 'dsh-browser-bridge: connection');
 
@@ -110,9 +145,12 @@ export function apply(ctx, config = {}) {
     const id = agent && agent.session && agent.session.id;
     // Without a running browser there is nothing to release.
     if (id) broker.request({ op: 'agent.end', args: { agent: id } }).catch(() => {});
+    if (id) programs?.drop(id);
   });
 
-  registerSkill(ctx, 'dsh-browser-bridge');
+  let programs = null;
+  // The skill explains the separate tools; browser_run carries its own help.
+  if (set === 'separate') registerSkill(ctx, 'dsh-browser-bridge');
 
   ctx.inject(['webServer'], (webCtx) => {
     import('../../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ });
@@ -127,7 +165,25 @@ export function apply(ctx, config = {}) {
     }), 'dsh-browser-bridge: status route');
   });
 
-  ctx.inject(['tools'], async (toolCtx) => {
+  if (set === 'script') ctx.inject(['tools'], async (toolCtx) => {
+    const [help, { defineTool }] = [await readFile(path.join(HERE, 'program', 'help.txt'), 'utf8'), await loadToolsModule(ctx)];
+    programs = await createPrograms(ctx, broker, config);
+    const dispose = toolCtx.get('tools').register(defineTool({
+      name: 'browser_run', description: help.trim(),
+      parameters: {
+        code: { type: 'string', required: true, description: 'The JavaScript program; await stands at the top level' },
+        description: { type: 'string', description: 'What it does, in a few words; the user sees this' },
+      },
+      timeoutMs: PROGRAM_MS + 2 * TOOL_GRACE_MS,
+      // Programs of one agent share their variables and tabs, so they run one after the other.
+      isConcurrencySafe: () => false,
+      output: PROGRAM_OUTPUT,
+      execute: (args, exec) => programs.run(args, exec),
+    }));
+    return () => { dispose(); programs.close(); };
+  });
+
+  if (set === 'separate') ctx.inject(['tools'], async (toolCtx) => {
     const run = createRunner(ctx, broker, config);
     const { defineTool } = await loadToolsModule(ctx);
     const disposers = TOOLS.map((tool) => toolCtx.get('tools').register(defineTool({
