@@ -183,6 +183,7 @@ test('the functions named in the help are there, and its example runs', async ()
     assert.match(await run('inspect(tab.look().split("\\n").length)'), /\n\d+\n/);
     assert.match(await run('const lines = () => tab.look().split("\\n"); lines()'), /NO_AWAIT.*put await before tab\.look/);
     assert.match(await run('inspect(browser.tab().id === tab.id)'), /\ntrue\n/);
+    assert.match(await run('inspect(tab.url())'), /url is a value, not a function: write \.url without brackets/);
     assert.match(await run('fetch("x")'), /There is no fetch here/);
     assert.match(await run('tab.id + 1'), /inspect\(tab\.id \+ 1\)/);
   } finally { programs.close(); }

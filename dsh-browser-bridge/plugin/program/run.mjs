@@ -193,7 +193,7 @@ function whatStopped(error, code, known) {
   const at = [...String(error.stack || '').matchAll(/program:(\d+)/g)].map((one) => Number(one[1])).find((number) => number >= 1 && number <= code.split('\n').length);
   const place = at ? `\n${shown(code, at)}` : '';
   if (error.code) return `${error.message}${place}`;
-  const hint = programHint(error.name, error.message);
+  const hint = programHint(error.name, error.message, at ? code.split('\n')[at - 1] : code);
   const fresh = !known && /is not defined/.test(error.message) ? ' This is the first program in a new sandbox: nothing of earlier ones is left.' : '';
   return `${error.name || 'Error'}: ${error.message}.${hint ? ` ${hint}` : ''}${fresh}${place}`;
 }

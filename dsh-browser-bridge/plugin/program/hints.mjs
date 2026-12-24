@@ -126,10 +126,13 @@ const ELSEWHERE = {
   Buffer: 'There are no modules, files or network here, only browser, inspect and plain JavaScript.',
   URL: 'There is no URL class here. Put the address together as a text.',
 };
-export function programHint(name, message) {
+// `text`: the line of the program where it happened, if it is known.
+export function programHint(name, message, text = '') {
   const missing = /^'?([\w$]+)'? is not defined/.exec(message);
   if (missing) return ELSEWHERE[missing[1]] || `Nothing is called "${missing[1]}". Variables of earlier programs stay, unless that program stopped before it set them.`;
   if (name === 'TypeError' && /of (undefined|null)/.test(message)) return 'Something is empty there: a search without a result, or a missing await. inspect(...) the value before it.';
+  const value = /\.(url|title|id|name|role|value|row|href)\(\)/.exec(text);
+  if (name === 'TypeError' && value && /not a function/.test(message)) return `${value[1]} is a value, not a function: write .${value[1]} without brackets.`;
   if (name === 'TypeError' && /not a function|not iterable/.test(message)) return 'A missing await is the usual reason: tab.look(), tab.text(), tab.all() and browser.tabs() all need one.';
   if (/out of memory/.test(message)) return 'The program collected too much. Keep only what you need from each page.';
   return '';
