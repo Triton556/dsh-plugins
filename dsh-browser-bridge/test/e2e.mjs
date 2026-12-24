@@ -19,6 +19,7 @@ import { startPages } from './support/pages.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const visible = process.argv.includes('--visible');
+const { version: VERSION } = JSON.parse(fs.readFileSync(new URL('../plugin/package.json', import.meta.url), 'utf8'));
 const only = process.argv.find((item) => item.startsWith('--only='))?.slice(7);
 
 const pages = await startPages();
@@ -90,7 +91,7 @@ const userTab = await activeTab();
 
 test('status names all three versions', async () => {
   const text = await one.call('status');
-  assert.match(text, /Plugin 2\.0\.0, extension 2\.0\.0, host 2\.0\.0/);
+  assert.ok(text.includes(`Plugin ${VERSION}, extension ${VERSION}, host ${VERSION}`), text);
 });
 
 test('form: several fields in one call, every value read back', async () => {

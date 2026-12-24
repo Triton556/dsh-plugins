@@ -191,7 +191,9 @@ const DEADLINES = { record: 100000, download: 100000, pdf: 60000, phone: 60000, 
 
 export function deadlineFor(op, args) {
   const wait = op === 'wait' ? Number(args.timeoutMs) || 10000 : args.expect ? Number(args.expect.timeoutMs) || 10000 : 0;
-  return Math.min((DEADLINES[op] || 30000) + Math.min(wait, 60000), 110000);
+  // On a computer that is busy with other work a click took up to 45 s and then succeeded.
+  // An answer that comes late is worth more than "nobody knows whether it happened".
+  return Math.min((DEADLINES[op] || 45000) + Math.min(wait, 60000), 110000);
 }
 
 // --- answers -------------------------------------------------------------
