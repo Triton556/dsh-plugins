@@ -7,7 +7,8 @@
 const q = (value) => JSON.stringify(value);
 // A description as the agent would write it.
 export const written = (target) => `{${[target.role && `role: ${q(target.role)}`, target.name && `name: ${q(target.name)}`, target.row !== undefined && target.row !== '' && `row: ${q(target.row)}`].filter(Boolean).join(', ')}}`;
-const call = (step, target) => `tab.${step.method || step.op}(${written(target)}${step.method === 'type' ? ', …' : ''})`;
+const FORMS = { type: (target) => `"text", {into: ${target}}`, upload: (target) => `"file", {into: ${target}}`, scroll: (target) => `{in: ${target}}`, picture: (target) => `{of: ${target}}`, drag: (target) => `${target}, …` };
+const call = (step, target) => { const method = step.method || step.op; return `tab.${method}(${(FORMS[method] || ((one) => one))(written(target))})`; };
 const rowFor = (step, near) => (step.target && step.target.row !== undefined && !step.target.row.source ? step.target.row : near.row);
 
 const NOTHING = 'Nothing was pressed or filled in by this step.';

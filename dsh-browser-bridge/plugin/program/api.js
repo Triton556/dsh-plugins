@@ -61,22 +61,27 @@
   const inspect = (...values) => {
     const pictures = []; const find = (value) => { if (value && typeof value === 'object') { if (value[IMAGE]) pictures.push(value[IMAGE]); else if (Array.isArray(value)) value.forEach(find); } };
     values.forEach(find);
-    // A whole page goes out by itself, so that the other side can leave out what was seen.
-    print(q({ parts: values.map((value) => (typeof value === 'string' && pageTexts.has(value) ? { page: pageTexts.get(value), text: value } : { text: text(value, 0, []) })), pictures }));
+    print(q({ text: values.map((value) => text(value, 0, [])).join(' '), pictures }));
   };
-  const pageTexts = new Map(); // text of a whole page -> { tab, kind, whole }
-  const pageText = (all, page) => { if (pageTexts.size > 20) pageTexts.delete(pageTexts.keys().next().value); pageTexts.delete(all); pageTexts.set(all, page); return all; };
+
+  // Steps that were refused while nobody waited for them. The program would end as if all
+  // was well, so they are told at its end.
+  let refused = [];
+  globalThis.__lost = () => { const lost = refused.filter((one) => !one.received()).map((one) => one.message); refused = []; return lost.join('\n'); };
 
   // An answer that is not waited for must not look like an empty one.
-  const awaited = (name, promise) => new Proxy(promise, { get(own, key) {
-    if (['then', 'catch', 'finally'].includes(key)) return own[key].bind(own);
+  const awaited = (name, promise, taken) => new Proxy(promise, { get(own, key) {
+    if (['then', 'catch', 'finally'].includes(key)) { taken(); return own[key].bind(own); }
     if (typeof key === 'symbol' || key === 'constructor' || key === 'toJSON') return own[key];
     return fail('NO_AWAIT', `put await before ${name}(…): what it returns is not there yet, so "${key}" cannot be read`);
   } });
   const steps = (type, name, methods) => { for (const method of methods) { const run = type.prototype[method]; type.prototype[method] = function step(...given) {
     // After an await the engine no longer knows from which line a step was called.
     const { stack } = new Error();
-    return awaited(`${name}.${method}`, run.apply(this, given).catch((error) => { if (!/program:/.test(error.stack)) error.stack = stack; throw error; }));
+    let taken = false;
+    const done = run.apply(this, given).catch((error) => { if (!/program:/.test(error.stack)) error.stack = stack; throw error; });
+    done.catch((error) => { if (!taken) refused.push({ message: error.message, received: () => taken }); });
+    return awaited(`${name}.${method}`, done, () => { taken = true; });
   }; } };
   // A name that does not exist is answered with those that do.
   const guard = (object, name, also) => new Proxy(object, { get(own, key) {
@@ -105,13 +110,14 @@
   };
   const told = (target) => (typeof target === 'string' ? q(target) : target instanceof Element ? line(target) : [target.role, target.name && (target.name instanceof RegExp ? String(target.name) : q(target.name)), target.row !== undefined && `in ${[target.row].flat().map((one) => (one instanceof RegExp ? String(one) : q(String(one)))).join(' + ')}`].filter(Boolean).join(' '));
 
+  const places = new Map(); // number of a tab -> what it showed last, for browser.tab(number)
   class Tab {
-    constructor(data) { this.id = data.tabId ?? data.id; this.url = data.url; this.title = data.title; if (data.control === 'you') this.yours = true; else if (data.control) this.heldBy = data.control; if (data.active) this.active = true; }
-    _now(data) { if (data.url) this.url = data.url; if (data.title !== undefined) this.title = data.title; return data; }
+    constructor(data) { this.id = data.tabId ?? data.id; const met = places.get(this.id) || {}; this.url = data.url ?? met.url; this.title = data.title ?? met.title; places.set(this.id, { url: this.url, title: this.title }); if (data.control === 'you') this.yours = true; else if (data.control) this.heldBy = data.control; if (data.active) this.active = true; }
+    _now(data) { if (data.url) this.url = data.url; if (data.title !== undefined) this.title = data.title; places.set(this.id, { url: this.url, title: this.title }); return data; }
     async _items(what) { const data = this._now(await send('look', {}, this)); seen.add(this.id); return data.items.map((item) => new Element(item, this)).filter((e) => matches(e, what)); }
-    async look({ all, ...what } = {}) { const list = await this._items(known(what, ['role', 'name', 'row'], 'tab.look')); const part = Object.keys(what).length; const shown = list.map(line).join('\n'); return list.length ? (part ? shown : pageText(shown, { tab: this.id, kind: 'look', whole: Boolean(all) })) : part ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
+    async look(what = {}) { const list = await this._items(known(what, ['role', 'name', 'row'], 'tab.look')); return list.length ? list.map(line).join('\n') : Object.keys(what).length ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
     async all(what = {}) { return this._items(known(what, ['role', 'name', 'row'], 'tab.all')); }
-    async text(options = {}) { known(options, ['all'], 'tab.text'); let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return pageText(all, { tab: this.id, kind: 'text', whole: Boolean(options.all) }); }
+    async text() { let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return all; }
     async picture(options = {}) { known(options, ['of', 'fullPage'], 'tab.picture'); const data = await send('shot', { ...(options.fullPage ? { fullPage: true } : {}), ...(options.of ? described(options.of, 'tab.picture: of') : {}) }, this); const image = {}; hidden(image, IMAGE, data.picture); return image; }
     async click(target, options = {}) { known(options, ['expect', 'button', 'double', 'modifiers', 'again'], 'tab.click'); const { expect, ...rest } = options;
       // A point in the visible part, as tab.picture() shows it: for maps and drawings.
@@ -143,9 +149,9 @@
       const fields = list.map((field) => { known(field, ['name', 'role', 'row', 'value'], 'tab.fill'); if (empty(field.name)) fail('INVALID_ARGUMENT', 'tab.fill: a field has no name. Nothing was done.'); if (field.value === undefined || field.value === null) fail('INVALID_ARGUMENT', `tab.fill: the value for ${q(field.name)} is ${field.value}. Nothing was done.`); return { ...field, value: String(field.value) }; });
       return this._step('fill', { fields, ...expected(options.expect, 'tab.fill') }, `fill ${fields.map((field) => q(field.name)).join(', ')}`);
     }
-    async type(value, options = {}) { known(options, ['into', 'submit', 'expect', 'again'], 'tab.type'); if (empty(value)) fail('INVALID_ARGUMENT', 'tab.type: the text is empty. Nothing was done.'); return this._step('type', { text: String(value), ...(options.into ? described(options.into, 'tab.type: into') : {}), ...(options.submit ? { submit: true } : {}), ...(options.again ? { again: true } : {}), ...expected(options.expect, 'tab.type') }, `type${options.into ? ` into ${told(options.into)}` : ''}${options.submit ? ' and press Enter' : ''}`); }
-    async key(keys, options = {}) { known(options, ['expect'], 'tab.key'); return this._step('key', { keys: String(keys), ...expected(options.expect, 'tab.key') }, `press ${keys}`); }
-    async scroll(options = {}) { known(options, ['to', 'by', 'find', 'in', 'direction', 'amount'], 'tab.scroll'); const { find, in: inside, by, ...rest } = options; return this._step('scroll', { ...rest, ...(by !== undefined ? { amount: Math.abs(by), direction: by < 0 ? 'up' : 'down' } : {}), ...(find ? { to: 'end', ...expected(find, 'tab.scroll') } : {}), ...(inside ? described(inside, 'tab.scroll: in') : {}) }); }
+    async type(value, options = {}) { known(options, ['into', 'submit', 'expect', 'again'], 'tab.type'); if (typeof value === 'object' && value) fail('INVALID_ARGUMENT', 'tab.type: the text comes first, then the field: tab.type("text", {into: {name: "…"}}). Nothing was done.'); if (empty(value)) fail('INVALID_ARGUMENT', 'tab.type: the text is empty. Nothing was done.'); return this._step('type', { text: String(value), ...(options.into ? described(options.into, 'tab.type: into') : {}), ...(options.submit ? { submit: true } : {}), ...(options.again ? { again: true } : {}), ...expected(options.expect, 'tab.type') }, `type${options.into ? ` into ${told(options.into)}` : ''}${options.submit ? ' and press Enter' : ''}`); }
+    async key(keys, options = {}) { known(options, ['expect', 'again'], 'tab.key'); return this._step('key', { keys: String(keys), ...(options.again ? { again: true } : {}), ...expected(options.expect, 'tab.key') }, `press ${keys}`); }
+    async scroll(options = {}) { known(options, ['to', 'by', 'find', 'in'], 'tab.scroll'); const { find, in: inside, by, ...rest } = options; return this._step('scroll', { ...rest, ...(by !== undefined ? { by } : {}), ...(find ? { to: 'end', ...expected(find, 'tab.scroll') } : {}), ...(inside ? described(inside, 'tab.scroll: in') : {}) }); }
     async wait(expect, options = {}) { const { expect: e } = expected(plainObject(expect) ? { ...expect, ...options } : { text: expect, ...options }, 'tab.wait'); const data = this._now(await send('wait', e, this)); if (!data.met) fail('NOT_YET', `${q(e.text || e.url || e.selector)} ${e.gone ? 'is still there' : 'did not appear'} after ${Math.round(data.elapsedMs / 1000)} s. Look at the page: inspect(await tab.look()).`); return true; }
     async dialog(accept, value) { if (typeof accept !== 'boolean') fail('INVALID_ARGUMENT', 'tab.dialog takes true for OK or false for Cancel, and the text of a prompt as the second value. Nothing was done.'); return this._step('dialog', { accept, ...(value === undefined ? {} : { text: String(value) }) }, `answer ${accept ? 'OK' : 'Cancel'}`); }
     async goto(url) { return this._step('navigate', { url: String(url) }, `open ${url}`); }
@@ -175,10 +181,10 @@
       return out;
     }
   }
+  const { has } = (/* words.mjs */)();
   const matches = (e, what) => {
-    const words = (value) => (String(value ?? '').toLowerCase().match(/[\p{L}\p{N}]+(?:[-_'’][\p{L}\p{N}]+)*/gu) || []).join(' ');
-    const has = (value, want) => (want instanceof RegExp ? new RegExp(want.source, want.flags.replace(/[gy]/g, '')).test(value || '') : ` ${words(value)} `.includes(` ${words(want)} `));
-    return (what.role === undefined || e.role === String(what.role).toLowerCase()) && (what.name === undefined || has(e.name, what.name)) && (what.row === undefined || [what.row].flat().every((want) => has(e.row, want)));
+    const fits = (value, want) => (want instanceof RegExp ? new RegExp(want.source, want.flags.replace(/[gy]/g, '')).test(value || '') : has(value, want));
+    return (what.role === undefined || e.role === String(what.role).toLowerCase()) && (what.name === undefined || fits(e.name, what.name)) && (what.row === undefined || [what.row].flat().every((want) => fits(e.row, want)));
   };
   const ACTIONS = ['look', 'all', 'text', 'picture', 'click', 'hover', 'fill', 'type', 'key', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'upload', 'claim', 'release', 'close', 'download', 'drag', 'log', 'requests', 'pdf', 'phone', 'record'];
   steps(Tab, 'tab', ACTIONS);
@@ -203,7 +209,7 @@
       }));
       return out;
     }
-    async status(accept) { return (await send('status', accept ? { accept: String(accept) } : {})).text; }
+    async status(accept) { const code = accept?.accept ?? accept; return (await send('status', code ? { accept: String(code) } : {})).text; }
   }
   steps(Browser, 'browser', ['open', 'tabs', 'history', 'read', 'status']);
   const browser = guard(new Browser(), 'browser', { newPage: 'browser.open(url)', goto: 'browser.open(url)', page: 'browser.tab(id)', pages: 'browser.tabs()', close: 'tab.close()', claim: 'browser.tab(id).claim()' });

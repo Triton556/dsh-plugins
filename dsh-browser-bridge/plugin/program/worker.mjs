@@ -3,7 +3,7 @@
 // below. It has no files, no network and no processes, because nothing hands them in.
 //
 // Messages in:  run { id, source, deadline }, answer { call, text }, stop { id }
-// Messages out: ready, call { call, op, text }, print { text }, done { id, error?, floating }
+// Messages out: ready, call { call, op, text }, print { text }, done { id, error?, floating, lost }
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { QuickJS } from './vendor/quickjs/index.js';
@@ -15,15 +15,20 @@ const STACK = 192 * 1024;
 const { wasm, api, stop } = workerData;
 const stopped = new Int32Array(stop);
 
-let running = null; // { id, deadline, finish }
+let running = null; // { id, deadline, finish, closed }
+let rest = Infinity; // until when work that an ended program left behind may run out
 let calls = 0;
 const open = new Map(); // calls and timers that the program waits for
 
 const vm = await QuickJS.create({
   wasm, memoryLimit: MEMORY, maxStackSize: STACK,
-  interruptHandler: () => Boolean(running) && (Atomics.load(stopped, 0) === running.id || Date.now() > running.deadline),
+  interruptHandler: () => (running ? Atomics.load(stopped, 0) === running.id || Date.now() > running.deadline : Date.now() > rest),
 });
 
+// A program that has ended, or that ends with an error, begins nothing new: not in a loop
+// that ran beside the one that failed, and not in what was left behind when it was cut off.
+const ended = () => !running || running.closed;
+const never = () => vm.newPromise().handle;
 const wait = (what) => { const deferred = vm.newPromise(); const id = (calls += 1); open.set(id, { deferred, what }); return { id, handle: deferred.handle }; };
 const settle = (id, text) => {
   const entry = open.get(id); if (!entry) return;
@@ -35,12 +40,14 @@ const settle = (id, text) => {
 const give = (name, fn) => { const handle = vm.newFunction(name, fn); vm.setProp(vm.global, name, handle); handle.dispose(); };
 
 give('__call', (op, text) => {
+  if (ended()) return never();
   const { id, handle } = wait('call');
   parentPort.postMessage({ type: 'call', call: id, op: op.toString(), text: text.toString() });
   return handle;
 });
 give('__print', (text) => { parentPort.postMessage({ type: 'print', text: text.toString() }); return vm.undefined; });
 give('__pause', (ms) => {
+  if (ended()) return never();
   const { id, handle } = wait('timer');
   open.get(id).timer = setTimeout(() => settle(id, ''), Math.min(Math.max(0, ms.toNumber() || 0), 120000));
   return handle;
@@ -64,7 +71,17 @@ const described = (handle) => {
   return { kind: 'error', name: read('name'), code: read('code'), message: read('message'), stack: read('stack') };
 };
 
+// Refusals that no line of the program received (api.js keeps them).
+function lostSteps() {
+  try { const handle = vm.evalCode('__lost()', 'end'); const text = handle.toString(); handle.dispose(); return text; }
+  catch (error) { if (error instanceof WebAssembly.RuntimeError) throw error; return ''; }
+}
+
 function run({ id, source, deadline }) {
+  // What a program that was cut off left in the queue ends here, before the next one begins.
+  rest = Date.now() + 200;
+  if (vm.hasPendingJob()) pump();
+  rest = Infinity;
   let promise;
   let floating = 0;
   const finish = (error) => {
@@ -76,14 +93,16 @@ function run({ id, source, deadline }) {
     for (const entry of open.values()) clearTimeout(entry.timer);
     open.clear();
     running = null;
-    parentPort.postMessage({ type: 'done', id, floating, ...(error ? { error } : {}) });
+    parentPort.postMessage({ type: 'done', id, floating, lost: error ? '' : lostSteps(), ...(error ? { error } : {}) });
   };
-  // The program has ended, but steps it did not wait for are under way: see them through.
+  // The program has ended, but steps are under way that it did not wait for: see them
+  // through, so that their outcome is known. After an error nothing new begins.
   const end = (error) => {
     if (running?.id !== id) return;
-    const calls = () => [...open.values()].filter((entry) => entry.what === 'call').length;
-    floating = calls();
-    if (!floating) { finish(error); return; }
+    if (error) { running.closed = true; for (const [key, entry] of open) if (entry.what === 'timer') { clearTimeout(entry.timer); open.delete(key); } }
+    const calls = [...open.values()].filter((entry) => entry.what === 'call').length;
+    if (!calls) { finish(error); return; }
+    if (!error) floating = calls;
     running.idle = () => finish(error);
   };
   running = { id, deadline, finish, idle: () => finish({ kind: 'stuck' }), settled: false };

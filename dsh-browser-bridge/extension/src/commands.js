@@ -287,6 +287,14 @@ async function onTarget(request, tab, step) {
   }
 }
 
+// The element that a picture or a scroll is about, by reference or by words, or null.
+async function toLookAt({ args, owner }, tab) {
+  if (args.ref) return resolveRef(tab, owner, args.ref, LOOKING);
+  if (!args.target) return null;
+  const { ref } = await findTarget(tab, owner, args.target, args, { looking: true });
+  return resolveRef(tab, owner, ref, LOOKING);
+}
+
 // --- commands ------------------------------------------------------------
 
 // Every Chrome profile has its own sign-ins, so DSH has to notice when another one
@@ -419,7 +427,7 @@ export const commands = {
   }),
 
   shot: (request) => readTab(request, async (tab, info) => {
-    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref, LOOKING) : null;
+    const target = await toLookAt(request, tab);
     return { ...brief(info), ...(await screenshot(tab, target, request.args, owners.ownerOf(request.tabId) === request.owner.id)) };
   }),
 
@@ -441,7 +449,7 @@ export const commands = {
 
   scroll: (request) => actOnTab(request, async (tab) => {
     await emulateFocus(tab);
-    const target = request.args.ref ? await resolveRef(tab, request.owner, request.args.ref, LOOKING) : null;
+    const target = await toLookAt(request, tab);
     const result = await scroll(tab, target, request.args, request.job);
     // Looking for something and reaching the end without it is an answer already.
     if (result.stopped === 'end') request.args = { ...request.args, expect: request.args.expect && { ...request.args.expect, timeoutMs: 300 } };

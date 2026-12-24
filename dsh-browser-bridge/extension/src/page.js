@@ -67,18 +67,21 @@ export async function waitFor(tab, want, job, timeoutMs = DEFAULT_WAIT_MS) {
   }
 }
 
-// null: the page is changing right now, so there is no answer yet.
+// null: the page is changing right now or too busy to answer. That is no answer, neither
+// "it is there" nor "it is gone".
 export async function conditionMet(tab, want, timeoutMs) {
   try {
     const { frames } = await listFrames(tab);
     if (!frames.length) return null;
     if (want.url && !frames[0].url.includes(want.url)) return false;
     if (!want.text && !want.selector) return true;
+    let unknown = false;
     for (const frame of frames) {
-      const hit = await Promise.race([callInFrame(tab, frame, inPage.matches, { text: want.text, pattern: want.pattern, selector: want.selector }), sleep(timeoutMs).then(() => false)]);
+      const hit = await Promise.race([callInFrame(tab, frame, inPage.matches, { text: want.text, pattern: want.pattern, selector: want.selector }), sleep(timeoutMs).then(() => null)]);
       if (hit) return true;
+      if (hit === null) unknown = true;
     }
-    return false;
+    return unknown ? null : false;
   } catch (error) {
     if (['CHROME_ERROR', 'PAGE_SCRIPT_FAILED', 'PAGE_NOT_RESPONDING'].includes(error.code)) return null;
     throw error;
@@ -164,8 +167,10 @@ export function wouldResend(url, policy, perhaps = false) {
   });
 }
 
-export async function scroll(tab, target, { to = 'down', pages = 1, expect } = {}, job) {
-  const amount = Math.min(Math.max(Number(pages) || 1, 0.1), 50);
+// `by`: pixels, upwards when negative.
+export async function scroll(tab, target, { to: where, pages = 1, by, expect } = {}, job) {
+  const to = by === undefined ? where || 'down' : by < 0 ? 'up' : 'down';
+  const amount = by === undefined ? Math.min(Math.max(Number(pages) || 1, 0.1), 50) : { pixels: Math.abs(Number(by) || 0) };
   const step = async (way) => {
     if (target) return callOnObject(tab, target.frame, target.objectId, inPage.scrollPage, way, amount);
     const { frames } = await listFrames(tab);

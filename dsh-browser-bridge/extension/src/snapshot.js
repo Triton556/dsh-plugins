@@ -291,7 +291,7 @@ function describe(node, role, frame, depth, mode) {
   const url = mode !== 'interactive' && role === 'link' ? property(node, 'url') : undefined;
   return {
     role: ROLE_NAMES[role] || role, axRole: role, name: nameOf(node), value: node.value ? node.value.value : undefined,
-    states, depth, frame, backendNodeId: node.backendDOMNodeId, ...(url ? { href: clip(url, 120) } : {}),
+    states, depth, frame, backendNodeId: node.backendDOMNodeId, ...(url ? { href: clip(url, 120), link: url } : {}), // `link` for comparing, `href` for showing
   };
 }
 
@@ -374,7 +374,7 @@ async function pageLayout(tab, frame) {
   const words = new Map();
   const wordsOf = (root, max = 600) => {
     if (max === 600 && words.has(root)) return words.get(root);
-    const found = { parts: [], lines: [], labels: [], cut: false, rest: 0, node: nodes.backendNodeId[root], head: '' };
+    const found = { parts: [], lines: [], labels: [], cut: false, rest: 0, tail: 0, node: nodes.backendNodeId[root], head: '' };
     let length = 0;
     let line = { block: -1, texts: [] };
     const close = () => { const text = clip(line.texts.join(''), 300); if (line.texts.length && !found.head) found.head = text.toLowerCase(); if (line.texts.length > 1) found.lines.push(text); };
@@ -383,7 +383,7 @@ async function pageLayout(tab, frame) {
       if (nodes.nodeType[i] === 1 && !found.cut) for (const name of ['alt', 'aria-label']) { const label = clip(attribute(i, name), 200); if (label) found.labels.push(label); }
       if (!textAt(i)) continue;
       const text = clip(textAt(i), 200);
-      if (length > max) { found.cut = true; found.rest = hashOf(found.rest, textAt(i)); continue; }
+      if (length > max) { found.cut = true; found.rest = hashOf(found.rest, textAt(i)); found.tail = hashOf(found.tail, numberless(textAt(i))); continue; }
       if (lineOf(i) !== line.block) { close(); line = { block: lineOf(i), texts: [] }; }
       line.texts.push(textAt(i));
       if (!text) continue;

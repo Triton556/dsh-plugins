@@ -34,6 +34,7 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `extension/src/new-tabs.js` | Tabs and windows a page opens; gives the user their place back |
 | `extension/src/debugger.js` | Debugger sessions, dialogs, frames, focus emulation |
 | `extension/src/snapshot.js` | The outline with references |
+| `extension/src/words.js` | When words name a text and when only a part of another one |
 | `extension/src/targets.js` | Finds an element by role, name and row at the moment of a step |
 | `extension/src/clipboard.js` | The clipboard of an agent, apart from the one of the user |
 | `extension/src/abilities/` | Downloads, dragging, messages and requests, phone view, PDF; one file each ([NOTES.md](extension/src/abilities/NOTES.md)) |
@@ -110,9 +111,11 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
     out as page events, and while an agent works in a tab, the clipboard functions of the page
     lead to a clipboard of that agent. A real `MOD+C` would replace what the user copied a
     minute ago, and a "Paste" button would hand it to a page.
-17. **An element named by words must be the only one that fits.** Whole words count, and words
-    that once were a whole cell or label keep meaning exactly that: "B-3" is not "B-30", and
-    when "Anna Berg" is gone, "Anna Berg-Lind" does not take the place.
+17. **An element named by words must be the only one that fits.** What a whole word is stands in
+    one place (`words.js`) for the extension, the page and the programs: "B-3" is not "B-30",
+    "example.com" not "shop.example.com", "Room 2" not "Room 5" beside "2 beds". Words that
+    once were a whole cell or name keep meaning exactly that: when "Anna Berg" is gone,
+    "Anna Berg-Lind" does not take the place.
 
 ## Facts about Chrome behind the code
 

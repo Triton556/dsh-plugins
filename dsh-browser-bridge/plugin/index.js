@@ -96,7 +96,8 @@ export const createPrograms = (ctx, broker, config = {}) => {
     filesOf: (files, exec) => workspaceFiles(files, exec.agent.session.header?.cwd),
     keepFile,
     savePicture: (data) => saveImage(ctx, data),
-    statusText: (owner, args) => statusText(broker, owner, policy, args.accept),
+    // The text was written for the separate tools; a program has a function instead.
+    statusText: async (owner, args) => (await statusText(broker, owner, policy, args.accept)).replace(/browser_status \{"accept": "(\w+)"\}/g, 'browser.status("$1")'),
   });
 };
 

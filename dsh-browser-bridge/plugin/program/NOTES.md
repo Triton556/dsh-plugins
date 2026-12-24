@@ -19,7 +19,8 @@ code ── parse.mjs ── engine.mjs ── worker.mjs (a thread) ── Quic
 | `worker.mjs`, `engine.mjs` | One sandbox per agent, with limits for time and memory |
 | `run.mjs` | Carries out the steps, keeps the list of what was done, frames what pages say |
 | `hints.mjs` | For every refusal: did anything reach the page, and what to write next |
-| `pages.mjs` | What an agent has seen of a page: printed again, it shows only what changed |
+| `attempts.mjs` | Notices when a loop is about to send the same thing a second time |
+| `words.mjs` | When words name a text; a copy of `extension/src/words.js`, a test keeps them the same |
 | `line.mjs` | One element as one line, the same in lists, refusals and hints |
 | `vendor/` | `quickjs-wasi` 3.10.0 and `acorn` 8.19.2, unchanged, with their licences |
 
@@ -30,8 +31,9 @@ code ── parse.mjs ── engine.mjs ── worker.mjs (a thread) ── Quic
    files, no network and no processes to reach. Node's own `vm` is no such wall. Whoever adds
    a callback opens a door: it takes only what `OPS` in `run.mjs` lists.
 2. **A program that was stopped never goes on.** Time ran out, the user cancelled, a step was
-   refused: answers that come later are dropped, and the next program starts clean.
-   Otherwise a loop presses buttons while the agent already does something else.
+   refused: answers that come later are dropped, a loop that ran beside the refused step
+   begins nothing new, and what was left in the queue runs out without effect before the next
+   program. Otherwise buttons are pressed while the agent already does something else.
 3. **An element is looked up at the moment of the step.** Rows move and change while a loop
    runs. Role, name and row are compared as whole words by the extension
    (`extension/src/targets.js`), not here, where the list may be seconds old.
@@ -40,26 +42,37 @@ code ── parse.mjs ── engine.mjs ── worker.mjs (a thread) ── Quic
    the meantime gets no reminder.
 5. **A step that did not bring what was expected stops the program.** A loop that goes on
    after a failed save skips a customer, and nobody notices.
-6. **The same form is not sent twice by one program** (`REPEATED`). A loop of attempts on a
-   slow page saved a contact two times in a trial.
+6. **The same thing is not sent twice by one program** (`REPEATED`, `attempts.mjs`). A loop of
+   attempts on a slow page saved a contact two times in a trial. A press is on record from the
+   moment it goes out; only a refusal that says nothing was sent takes it off.
 7. **Every refusal says three things**: what is wrong, whether anything was pressed, what to
    write next. A ready call is offered only when it is what the agent meant. A test walks over
    all codes of the extension, the host and the broker.
-8. **A page printed again shows only what changed, and nothing unseen is left out.** Only what
-   was printed counts as seen, so a cut answer forgets the page. A program still gets the
-   whole text from `tab.look()`: the shortening happens when it is printed.
-9. **A question of the page, a new tab and a file are always told.** Programs often do not
-   print what a step returned.
-10. **What pages say stands in a frame** with a number the page cannot know, marked as
+8. **What a program did not notice is told.** A question of the page, a new tab, a file that
+   began to load, a refused step that nobody waited for: programs often do not print what a
+   step returned, and would end as if all was well.
+9. **What pages say stands in a frame** with a number the page cannot know, marked as
    information.
-11. **The example in the help is the most powerful line of it.** In trials agents copied it
+10. **The example in the help is the most powerful line of it.** In trials agents copied it
    word by word: a bad one spoiled 12 programs, and after it named the state of the row, so
    did 65 of 105 calls instead of none of 206. Change it only with a new trial.
+
+## Tried with agents and left out
+
+Each on the same tasks as what is here now, 18 to 30 runs.
+
+- **The page after every program that did something**, not only after one that stopped: as
+  right, but 26 % more tokens. Three of four such programs print the page anyway.
+- **A page printed again shows only what changed**: no fewer tokens and slightly more steps.
+  Agents asked for the whole page as soon as they knew how.
+- **A short description, the rest on request**: more steps and half as many tokens again.
+- **The separate tools**: as right, with twice the steps and nearly three times the tokens on
+  eight tasks that other people had written.
 
 ## Checking a change
 
 ```
-node --test test/program.test.mjs      # sandbox, parser, hints, with a made-up page
+node --test test/program.test.mjs test/words.test.mjs   # sandbox, parser, hints, choice of elements
 node setup.mjs prepare --channel=dev
 node test/program-e2e.mjs              # the whole way in a private Chrome, about 30 s
 ```

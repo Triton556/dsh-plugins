@@ -39,11 +39,12 @@ class Sandbox {
     if (!this.worker) await this.start();
     const id = (this.runs += 1); const { worker } = this;
     const result = await new Promise((resolve) => {
-      let last;
-      const end = (value) => { clearTimeout(last); worker.off('message', hear); worker.off('error', broken); worker.off('exit', broken); signal?.removeEventListener('abort', halt); resolve(value); };
-      const cut = (error) => { this.drop(); end({ error: { ...error, lost: true }, floating: 0 }); };
+      let last; let over = false; // one timer for a turn, and none that outlives it
+      const later = (error, ms) => { clearTimeout(last); last = setTimeout(() => cut(error), ms); };
+      const end = (value) => { over = true; clearTimeout(last); worker.off('message', hear); worker.off('error', broken); worker.off('exit', broken); signal?.removeEventListener('abort', halt); resolve(value); };
+      const cut = (error) => { if (over) return; if (this.worker === worker) this.drop(); end({ error: { ...error, lost: true }, floating: 0 }); };
       const broken = (error) => { this.worker = null; end({ error: { kind: 'broken', message: String(error?.message || 'the sandbox ended'), lost: true }, floating: 0 }); };
-      const halt = () => { Atomics.store(new Int32Array(this.stop), 0, id); worker.postMessage({ type: 'stop', id }); last = setTimeout(() => cut({ kind: 'stopped' }), GRACE_MS); };
+      const halt = () => { Atomics.store(new Int32Array(this.stop), 0, id); worker.postMessage({ type: 'stop', id }); later({ kind: 'stopped' }, GRACE_MS); };
       const hear = (message) => {
         if (message.type === 'print') print(message.text);
         else if (message.type === 'done' && message.id === id) end(message);
@@ -51,7 +52,7 @@ class Sandbox {
       };
       worker.on('message', hear); worker.once('error', broken); worker.once('exit', broken);
       signal?.addEventListener('abort', halt, { once: true });
-      last = setTimeout(() => cut({ kind: 'time' }), timeoutMs + GRACE_MS + 1000);
+      later({ kind: 'time' }, timeoutMs + GRACE_MS + 1000);
       worker.postMessage({ type: 'run', id, source, deadline: Date.now() + timeoutMs });
     });
     this.idle = setTimeout(() => this.drop(), IDLE_MS); this.idle.unref();

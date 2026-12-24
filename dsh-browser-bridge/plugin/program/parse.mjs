@@ -14,7 +14,7 @@ export class ProgramError extends Error {
 // Names the tool brings itself. A program that takes one of them would lose the tool.
 const OWN = new Set(['browser', 'inspect']);
 // What a step on a page is called. Written as a statement of its own, it is waited for.
-const STEPS = new Set(['click', 'fill', 'type', 'key', 'hover', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'close', 'upload', 'drag', 'release', 'claim']);
+const STEPS = new Set(['click', 'fill', 'type', 'key', 'hover', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'close', 'upload', 'drag', 'release', 'claim', 'download', 'pdf', 'phone', 'record']);
 
 // Reading gives a value; nobody wants the Promise of it.
 const READS = new Set(['look', 'all', 'text', 'picture', 'open', 'tabs', 'read', 'history', 'status', 'log', 'requests']);
@@ -44,7 +44,11 @@ function namesOf(pattern, found = []) {
 
 const isStep = (node) => node?.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed && STEPS.has(node.callee.property.name)
   // "/x/.test(a)" and "list.close()" of the agent's own objects are waited for as well; that does no harm.
-  && node.callee.object.type !== 'Literal';
+  && node.callee.object.type !== 'Literal'
+  // rows.fill(0) fills a list, not a form.
+  && !(node.callee.property.name === 'fill' && (!node.arguments.length || node.arguments[0].type === 'Literal'));
+// "found && tab.click(…)" and "found ? tab.click(…) : …" are steps as well.
+const stepsIn = (node) => (isStep(node) ? [node] : node?.type === 'LogicalExpression' ? stepsIn(node.right) : node?.type === 'ConditionalExpression' ? [...stepsIn(node.consequent), ...stepsIn(node.alternate)] : []);
 
 // Walks the whole tree. `inAsync`: whether "await" may stand here.
 function walk(node, visit, inAsync) {
@@ -81,6 +85,8 @@ export function prepare(code) {
   };
 
   for (const node of tree.body) {
+    // "use strict" forbids what the names that last are made with.
+    if (node.directive) put(node.start, ' '.repeat(node.end - node.start), node.end);
     if (node.type === 'VariableDeclaration') {
       put(node.start, 'void (', node.declarations[0].start);
       for (const one of node.declarations) { namesOf(one.id).forEach(own); if (!one.init) put(one.id.end, ' = undefined'); }
@@ -102,7 +108,7 @@ export function prepare(code) {
         throw new ProgramError(`forEach does not wait for the steps inside it, so they would run all at once.\n${shown(code, line, column)}\nUse: for (const one of list) { await …; }\nNothing of the program was run.`);
       }
     }
-    if (inAsync && node.type === 'ExpressionStatement' && isStep(node.expression)) put(node.start, 'await ');
+    if (inAsync && node.type === 'ExpressionStatement') for (const step of stepsIn(node.expression)) put(step.start, 'await ');
     // "await browser.tabs()[0]" and "tab.text().includes(…)" ask a Promise for the value it
     // does not have yet. Waiting for something that is no Promise does no harm.
     const waited = !inAsync ? null

@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { choose, chooseFields, plain } from '../extension/src/targets.js';
+import { choose, chooseFields, learn, nothingSeen } from '../extension/src/targets.js';
+import { wordRules } from '../extension/src/words.js';
+import { createAttempts } from '../plugin/program/attempts.mjs';
 import { createEngine } from '../plugin/program/engine.mjs';
-import { createPageMemory } from '../plugin/program/pages.mjs';
 import { explain, HINTS } from '../plugin/program/hints.mjs';
 import { prepare } from '../plugin/program/parse.mjs';
 import { createProgramRunner } from '../plugin/program/run.mjs';
@@ -60,6 +61,29 @@ test('sandbox: a program that was cut off never goes on', async () => {
   assert.equal(pressed, before);
 });
 
+test('sandbox: a program that was stopped takes nothing from the next ones', async () => {
+  const stop = new AbortController(); setTimeout(() => stop.abort(), 100);
+  await go('var mine = 1; await rest(5000)', { owner: 'timer', timeoutMs: 600, signal: stop.signal });
+  // The limit of the first program would run out in the middle of this one.
+  assert.deepEqual((await go('await rest(3600); say(mine)', { owner: 'timer', timeoutMs: 5000 })).said, ['1']);
+});
+
+test('sandbox: after an error nothing new begins, also not beside it', async () => {
+  const pressed = [];
+  const call = async (op) => { pressed.push(op); await new Promise((done) => setTimeout(done, 20)); return op; };
+  const { error, floating } = await go('const send = async (list) => { for (const one of list) { await ask(one); if (one === "a2") throw new Error("no"); } }; await Promise.all([send(["a1", "a2", "a3"]), send(["b1", "b2", "b3", "b4", "b5"])])', { owner: 'beside', call });
+  assert.deepEqual([error.message, floating], ['no', 0]);
+  const before = pressed.length;
+  await go('await rest(200)', { owner: 'beside', call });
+  assert.equal(pressed.length, before);
+  assert.ok(!pressed.includes('b4') && !pressed.includes('a3'), pressed.join());
+  // Two branches wake at once, the first one never comes back; the second waits in the queue.
+  const late = 'const both = ask("go"); const spin = async () => { await both; for (;;) {} }; const press = async () => { await both; await ask("late"); }; await Promise.all([spin(), press()])';
+  assert.equal((await go(late, { owner: 'beside', call, timeoutMs: 300 })).error.kind, 'time');
+  await go('await rest(100)', { owner: 'beside', call });
+  assert.ok(!pressed.includes('late'));
+});
+
 test('sandbox: steps without await are seen through and counted', async () => {
   const { said, floating } = await go('const later = async () => { await ask("one"); await ask("two"); say("both") }; later()', { owner: 'float' });
   assert.deepEqual([said, floating], [['both'], 1]);
@@ -82,11 +106,38 @@ test('programs: a step gets its await, a mistake its line', () => {
   says('  ', ['empty']);
 });
 
+test('programs: what looks odd and is right still runs', () => {
+  const became = (code) => prepare(code).source;
+  assert.doesNotMatch(became('"use strict";\nconst rows = [1];'), /use strict/);
+  assert.match(became('"use strict";\nconst rows = [1];'), /\n +?.*void \(rows = \[1\]\)|\nvoid \(rows = \[1\]\)/);
+  assert.doesNotThrow(() => prepare('grid.forEach((row) => { row.fill(0); })'));
+  assert.match(became('found && tab.click("Save")'), /found && await tab\.click/);
+  assert.match(became('found ? tab.click("Yes") : tab.click("No")'), /await tab\.click\("Yes"\) : await tab\.click\("No"\)/);
+});
+
+test('attempts: the same thing is not sent a second time by a loop', () => {
+  // Steps as [op, args, outcome]; returns how many went out before one was held back.
+  const sent = (...list) => { const begin = createAttempts(); let count = 0; try { for (const [op, args, outcome = 'sent'] of list) { begin(op, args, 1)(outcome); count += 1; } return 'all'; } catch (error) { assert.equal(error.code, 'REPEATED'); return count; } };
+  const fill = (value, name = 'Name') => ['fill', { fields: [{ name, value }] }]; const press = (name, outcome, more = {}) => ['click', { target: { name }, ...more }, outcome];
+  assert.equal(sent(fill('Eva'), press('Save'), fill('Eva'), press('Save')), 3);
+  assert.equal(sent(fill('Eva'), press('Order', 'doubtful'), press('Order')), 2, 'the answer was lost, or the result did not come');
+  assert.equal(sent(press('Order', 'doubtful'), press('Order')), 1, 'also without a form');
+  assert.equal(sent(fill('Eva'), ['type', { text: 'a@b.c', target: { name: 'E-mail' } }], press('Save'), fill('Eva'), ['type', { text: 'a@b.c', target: { name: 'E-mail' } }], press('Save')), 5);
+  assert.equal(sent(fill('Eva'), press('Save', 'doubtful'), press('Save', 'sent', { again: true })), 'all');
+  assert.equal(sent(fill('Eva'), press('Save', 'refused'), press('Save')), 'all', 'the first one never went out');
+  assert.equal(sent(press('Next'), press('Next'), press('Next')), 'all');
+  assert.equal(sent(fill('Eva'), press('Save'), fill('Ira'), press('Save')), 'all');
+  assert.equal(sent(press('Edit A'), fill('Done'), press('Save'), press('Edit B'), fill('Done'), press('Save')), 'all');
+  assert.equal(sent(fill('Done'), press('Save'), ['navigate', { url: 'x' }], fill('Done'), press('Save')), 'all');
+  assert.equal(sent(fill('Eva'), press('Save'), fill('Eva'), ['scroll', { by: 100 }], press('Save')), 4, 'scrolling changes nothing');
+});
+
 // --- the choice of an element ---
 
 let node = 0;
 const row = (cells, ...buttons) => buttons.map((name) => ({ role: 'button', axRole: 'button', name, backendNodeId: (node += 1), row: cells.join(' '), inRow: { parts: cells, labels: buttons.filter((one) => one !== name) } }));
-const memory = (known) => ({ whole: new Set(known.flatMap((entry) => [plain(entry.name), ...entry.inRow.parts.map(plain)])), known, looked: null, acted: true });
+const memory = (known, more = {}) => { const seen = nothingSeen(); learn(seen, known); return { seen, known, looked: null, touched: new Set(), acted: true, address: 'https://shop.example/list', ...more }; };
+const fresh = { seen: nothingSeen(), known: null, looked: null, touched: new Set(), acted: true, address: 'https://shop.example/list' };
 const pressed = (now, target, known = now) => { try { const { entry } = choose(now, target, memory(known)); return `${entry.name} ${entry.inRow.parts[0]}`; } catch (error) { return error.code; } };
 
 test('element: whole words, and never the longer neighbour', () => {
@@ -115,14 +166,55 @@ test('element: a row that has become another one is not pressed', () => {
 test('element: another page says nothing about the rows of this one', () => {
   const list = row(['T-3', 'Printer offline', 'solved'], 'Close'); const page = row(['T-3', 'Room 2', 'Closed by nobody'], 'Close');
   assert.equal(pressed(page, { name: 'Close', row: 'T-3' }, list), 'ROW_CHANGED');
-  assert.equal(choose(page, { name: 'Close', row: 'T-3' }, { ...memory(list), elsewhere: true }).entry, page[0]);
+  assert.equal(choose(page, { name: 'Close', row: 'T-3' }, memory(list, { elsewhere: true })).entry, page[0]);
+  // Opening an entry beside the list changes the address; the button is the very same one.
+  const now = [{ ...row(['T-3', 'Printer offline', 'reopened'], 'Close')[0], backendNodeId: list[0].backendNodeId }];
+  assert.throws(() => choose(now, { name: 'Close', row: 'T-3' }, memory(list, { elsewhere: true })), { code: 'ROW_CHANGED' });
 });
 
 test('element: two links to the same page are one, to different pages they are not', () => {
-  const link = (href) => ({ role: 'link', name: 'Tarn Classic', href, backendNodeId: (node += 1), row: '', inRow: null });
-  const one = [link('/p/7'), link('/p/7')]; const none = { whole: new Set(), known: null, looked: null, acted: true };
-  assert.equal(choose(one, { name: 'Tarn Classic' }, none).entry, one[0]);
-  assert.throws(() => choose([link('/p/7'), link('/p/8')], { name: 'Tarn Classic' }, none), { code: 'SEVERAL' });
+  const link = (address) => ({ role: 'link', name: 'Tarn Classic', href: address.slice(0, 120), link: address, backendNodeId: (node += 1), row: '', inRow: null });
+  const one = [link('https://shop.example/p/7'), link('https://shop.example/p/7')];
+  assert.equal(choose(one, { name: 'Tarn Classic' }, fresh).entry, one[0]);
+  const long = `https://shop.example/${'x'.repeat(130)}`;
+  for (const [a, b] of [['https://shop.example/p/7', 'https://shop.example/p/8'], [`${long}1`, `${long}2`], ['https://shop.example/list#', 'https://shop.example/list#'], ['javascript:del()', 'javascript:del()']]) assert.throws(() => choose([link(a), link(b)], { name: 'Tarn Classic' }, fresh), { code: 'SEVERAL' });
+});
+
+test('element: the words of a row are not put together from different cells', () => {
+  const book = (cells) => { try { return choose(row(cells, 'Book'), { name: 'Book', row: cells.want }, fresh).row; } catch (error) { return error.code; } };
+  const is = (cells, want, expected) => assert.deepEqual(book(Object.assign([...cells], { want })), expected, want);
+  is(['Room 5', '2 beds'], 'Room 2', 'NOT_FOUND');
+  is(['Thomas Berg', 'Anna Lind'], 'Anna Berg', 'NOT_FOUND');
+  is(['anna.berg@example.com', 'Kazan'], 'berg@example.com', 'NOT_FOUND');
+  is(['B-30', 'Nord', 'overdue'], 'B-30 overdue', ['b-30', 'overdue']);
+  // A row as the bridge shows it, cut or not, names that row.
+  is(['B-30', 'Nord', 'overdue'], 'B-30 Nord overdue', ['b-30', 'nord', 'overdue']);
+  is(['Ticket 411', 'Anna Berg', 'The printer in the room is loud'], 'Ticket 411 Anna Berg The printer in the roo…', ['ticket 411', 'anna berg']);
+  const split = [{ ...row(['Order #', '1002'], 'Pay')[0] }]; split[0].inRow.lines = ['Order #1002'];
+  assert.equal(choose(split, { name: 'Pay', row: 'Order #1002' }, memory(split)).entry, split[0]);
+  // The filter "Overdue" above the list says nothing about the words in a row.
+  const list = [{ role: 'button', name: 'Overdue', backendNodeId: 1, row: '', inRow: null }, ...row(['B-30', 'Overdue since 3 May'], 'Remind')];
+  assert.equal(choose(list, { name: 'Remind', row: ['B-30', 'overdue'] }, memory(list)).entry, list[1]);
+  assert.equal(choose(list, { name: 'Remind', row: ['B-30', { source: 'overdue|late', flags: 'i' }] }, memory(list)).entry, list[1]);
+});
+
+test('element: every way in which a row becomes another one', () => {
+  const is = (then, now, target, expected, more) => assert.equal((() => { try { choose(now, { name: 'Pay', ...target }, memory(then, more)); return 'pressed'; } catch (error) { return error.code; } })(), expected, JSON.stringify(target));
+  const [open, paid, plainRow] = [row(['B-30', 'Berg', 'open'], 'Pay'), row(['B-30', 'Berg', 'paid'], 'Pay'), row(['B-30', 'Berg'], 'Pay')];
+  is(open, plainRow, { row: 'B-30' }, 'ROW_CHANGED'); // the badge went
+  is(plainRow, paid, { row: 'B-30' }, 'ROW_CHANGED'); // a badge came
+  is(open, paid, { row: 'B-30 paid' }, 'pressed'); // the program knows
+  const others = row(['B-31', 'Berg', 'open'], 'Pay');
+  for (const words of [['Berg', 'B-30'], ['B-30', 'Berg'], 'Berg B-30']) is([...open, ...others], [...paid, ...others], { row: words }, 'ROW_CHANGED');
+  const sign = (alt) => { const [entry] = row(['B-30', 'Berg'], 'Pay'); entry.inRow.labels = [alt, 'Play']; return [entry]; };
+  is(sign('Open'), sign('Paid'), { row: 'B-30' }, 'ROW_CHANGED');
+  is(row(['L-1', 'Ready to ship'], 'Pay'), row(['L-1', 'Not ready to ship'], 'Pay'), { row: ['L-1', 'ready to ship'] }, 'NOT_FOUND');
+  is(row(['L-1', 'Ready to ship, box 2'], 'Pay'), row(['L-1', 'Not ready to ship, box 2'], 'Pay'), { row: ['L-1', 'ready to ship'] }, 'ROW_CHANGED');
+  const long = (tail) => { const [entry] = row(['B-30', 'Berg'], 'Pay'); Object.assign(entry.inRow, { cut: true, tail }); return [entry]; };
+  is(long(1), long(1), { row: 'B-30' }, 'pressed');
+  is(long(1), long(2), { row: 'B-30' }, 'ROW_CHANGED');
+  // What the program did in this row itself is no news.
+  is(open, paid, { row: 'B-30' }, 'pressed', { touched: new Set([`${paid[0].inRow.node}|${paid[0].inRow.head}`]) });
 });
 
 test('element: what is not there is answered with what is', () => {
@@ -136,8 +228,8 @@ test('element: what is not there is answered with what is', () => {
 test('fields: by their whole label, all of them or none', () => {
   const field = (name) => ({ role: 'textbox', name, backendNodeId: (node += 1), inRow: null });
   const form = [field('Company name'), field('E-mail *')];
-  assert.equal(chooseFields(form, [{ name: 'E-mail' }])[0].name, 'E-mail *');
-  assert.throws(() => chooseFields(form, [{ name: 'E-mail' }, { name: 'Name' }]), /there is no field "Name"; nothing was filled in\. Fields: "Company name", "E-mail \*"/);
+  assert.equal(chooseFields(form, [{ name: 'E-mail' }], fresh)[0].name, 'E-mail *');
+  assert.throws(() => chooseFields(form, [{ name: 'E-mail' }, { name: 'Name' }], fresh), /there is no field "Name"; nothing was filled in\. Fields: "Company name", "E-mail \*"/);
 });
 
 // --- what the agent reads ---
@@ -153,6 +245,18 @@ test('every refusal of the bridge has a hint for programs, and none speaks of ot
   }
 });
 
+test('a call offered for copying has the form of its function', () => {
+  const near = [{ role: 'textbox', name: 'Message', row: 'Eva', fits: true, named: true }];
+  const offered = (op, method = op) => explain({ code: 'NOT_FOUND', message: 'x', data: { near } }, { op, method, target: { name: 'Message' } }).message;
+  assert.match(offered('type'), /tab\.type\("text", \{into: \{role: "textbox", name: "Message", row: "Eva"\}\}\)/);
+  assert.match(offered('scroll'), /tab\.scroll\(\{in: \{role/);
+  assert.match(offered('shot', 'picture'), /tab\.picture\(\{of: \{role/);
+});
+
+test('the rules about words are the same in the extension and in the sandbox', () => {
+  assert.equal(fs.readFileSync(path.join(root, 'plugin/program/words.mjs'), 'utf8'), fs.readFileSync(path.join(root, 'extension/src/words.js'), 'utf8'));
+});
+
 test('a hint never offers a press that the agent did not mean', () => {
   const near = (fits) => explain({ code: 'NOT_FOUND', message: 'x', data: { near: [{ role: 'button', name: 'Ship order', row: 'Order 4119', fits }] } }, { op: 'click', target: { role: 'button', name: 'Mark as shipped', row: '4119' } }).message;
   assert.match(near(true), /tab\.click\(\{role: "button", name: "Ship order", row: "4119"\}\)/);
@@ -161,9 +265,9 @@ test('a hint never offers a press that the agent did not mean', () => {
 
 test('the functions named in the help are there, and its example runs', async () => {
   const help = fs.readFileSync(path.join(root, 'plugin/program/help.txt'), 'utf8');
-  const asked = [];
-  const broker = { request: async ({ op, args }) => { asked.push([op, args.target?.row]); return op === 'open' ? { tabId: 1, url: 'https://example.com/', title: 'x' } : op === 'look' ? { items: [], url: 'https://example.com/' } : { after: {}, expectation: 'met' }; } };
-  const programs = await createProgramRunner({ broker, policy: {}, ownerOf: () => ({ id: 'h', name: 'h' }), deadlineFor: () => 1000, filesOf: async (files) => files, savePicture: async () => ({}), statusText: async () => 'fine' });
+  const asked = []; let shots = 0;
+  const broker = { request: async ({ op, args }) => { asked.push([op, args.target?.row]); return op === 'open' ? { tabId: 1, url: 'https://example.com/', title: 'x' } : op === 'look' ? { items: [], url: 'https://example.com/' } : args.target?.name === 'Nope' ? Promise.reject(Object.assign(new Error('x'), { code: 'NOT_FOUND', data: { near: [] } })) : { after: {}, expectation: 'met' }; } };
+  const programs = await createProgramRunner({ broker, policy: {}, ownerOf: () => ({ id: 'h', name: 'h' }), deadlineFor: () => 1000, filesOf: async (files) => files, savePicture: async () => ({ n: (shots += 1) }), statusText: async () => 'fine' });
   try {
     const run = async (code) => { try { return (await programs.run({ code }, {})).text; } catch (error) { return `!! ${error.message}`; } };
     const names = [...new Set([...help.matchAll(/\b(tab|browser)\.(\w+)\(/g)].map((found) => `${found[1]}.${found[2]}`))].concat(['back', 'forward', 'reload', 'close'].map((name) => `tab.${name}`));
@@ -182,32 +286,18 @@ test('the functions named in the help are there, and its example runs', async ()
     assert.match(await run('await tab.press("ENTER")'), /NO_FUNCTION.*tab\.key\("ENTER"\)[\s\S]*line 1/);
     assert.match(await run('inspect(tab.look().split("\\n").length)'), /\n\d+\n/);
     assert.match(await run('const lines = () => tab.look().split("\\n"); lines()'), /NO_AWAIT.*put await before tab\.look/);
-    assert.match(await run('inspect(browser.tab().id === tab.id)'), /\ntrue\n/);
+    assert.match(await run('inspect(browser.tab().id === tab.id, browser.tab(tab.id).url)'), /\ntrue https:\/\/example\.com\/\n/);
     assert.match(await run('inspect(tab.url())'), /url is a value, not a function: write \.url without brackets/);
+    // A refusal that no line received is told, with or without a program that goes on.
+    assert.match(await run('const nope = () => { tab.click({ name: "Nope" }); }; nope(); await pause(50); inspect("done")'), /done[\s\S]*Nobody waited for this step, and it was refused:\nNOT_FOUND: x/);
+    assert.doesNotMatch(await run('try { await tab.click({ name: "Nope" }); } catch {} inspect("done")'), /Nobody waited/);
+    // A picture stays the picture it was.
+    await run('const before = await tab.picture()');
+    const compared = await programs.run({ code: 'const after = await tab.picture(); inspect(before, after)' }, {});
+    assert.deepEqual(compared.images.map(({ n }) => n), [1, 2]);
+    await run('for (let i = 0; i < 10; i++) await tab.picture()');
+    assert.match(await run('inspect(before)'), /no longer kept/);
     assert.match(await run('fetch("x")'), /There is no fetch here/);
     assert.match(await run('tab.id + 1'), /inspect\(tab\.id \+ 1\)/);
   } finally { programs.close(); }
-});
-
-test('a page printed again shows what changed, and nothing that was not seen is left out', () => {
-  const pages = createPageMemory(); const page = { tab: 1, kind: 'look' };
-  const rows = Array.from({ length: 30 }, (_, i) => `button "Send"  (in "Order ${4100 + i} open")`);
-  const show = (lines, more = {}) => pages.show('a', { ...page, text: lines.join('\n'), ...more });
-  assert.equal(show(rows), rows.join('\n'));
-  assert.equal(show(rows), 'The page is as you saw it last (30 lines).');
-  assert.equal(show(rows), rows.join('\n'), 'printed once more, it is wanted');
-  const next = rows.map((row, i) => (i === 2 ? 'text "Order 4102 sent"' : row));
-  assert.equal(show(next), 'Only what changed since you saw this page last; 29 lines are as before:\n- button "Send"  (in "Order 4102 open")\n+ text "Order 4102 sent"');
-  assert.match(show([...next].reverse()), /only in another order/);
-  assert.equal(show(next, { whole: true }), next.join('\n'));
-  // Two buttons that look the same are two lines, and one of them may go.
-  assert.match(show([...next, next[0]]), /30 lines are as before[\s\S]*\n\+ button "Send" {2}\(in "Order 4100 open"\)$/);
-  assert.equal(show(rows.map((row) => `${row} x`)), rows.map((row) => `${row} x`).join('\n'), 'another page comes whole');
-  assert.equal(pages.show('b', { ...page, text: rows.join('\n') }), rows.join('\n'), 'another agent has seen nothing');
-  const turn = (i) => rows.map((row, n) => (n === i % 30 ? `${row} ${i}` : row));
-  show(rows, { whole: true });
-  for (let i = 0; i < 12; i += 1) assert.match(show(turn(i)), /^Only what changed/);
-  assert.equal(show(turn(12)), turn(12).join('\n'), 'once in a while the whole page');
-  pages.forget('a');
-  assert.equal(show(rows), rows.join('\n'));
 });

@@ -1,6 +1,8 @@
 // Functions that run inside the page. Each one is sent as source text, so it must
 // not use anything from this module or from the extension.
 
+import { wordRules } from './words.js';
+
 // --- reading -------------------------------------------------------------
 
 // innerText knows tables, code and hidden parts, but nothing of what stands inside a
@@ -51,8 +53,12 @@ export function readText(limit, offset) {
   return { text: text.slice(offset, offset + limit), total: text.length };
 }
 
-export function matches(want) {
-  const plain = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+// A function that runs in the page and gets the rules about words (words.js) as its first
+// argument. It travels as text, so the rules are written out in front of it.
+const withWords = (fn) => ({ toString: () => `function (...given) { return (${fn})((${wordRules})(), ...given); }` });
+
+export const matches = withWords((rules, want) => {
+  const { norm } = rules;
   const visible = (element) => {
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== 'hidden';
@@ -63,30 +69,19 @@ export function matches(want) {
     let found;
     try { found = roots.flatMap((root) => [...root.querySelectorAll(want.selector)]); }
     catch { return { refused: 'INVALID_SELECTOR', reason: `not a valid CSS selector: ${want.selector}`, next: 'Fix the selector, or wait for visible text instead.' }; }
-    return found.some((element) => visible(element) && (!want.text || plain(element.innerText || element.value).includes(plain(want.text))));
+    return found.some((element) => visible(element) && (!want.text || norm(element.innerText || element.value).includes(norm(want.text))));
   }
-  const pattern = want.pattern && new RegExp(want.pattern.source, want.pattern.flags.replace(/[gy]/g, ''));
-  const wanted = plain(want.text);
+  const wanted = norm(want.text);
+  if (!wanted) return true;
   // Whole words: "sent for B-3" is not there because "sent for B-30" is.
-  const letter = /[\p{L}\p{N}]/u;
-  const says = (text, raw) => {
-    if (pattern) return pattern.test(String(raw || '')) ? 'yes' : '';
-    if (!wanted) return 'yes';
-    let answer = '';
-    for (let at = text.indexOf(wanted); at >= 0 && answer !== 'yes'; at = text.indexOf(wanted, at + 1)) {
-      const before = text.slice(Math.max(0, at - 2), at);
-      const after = text.slice(at + wanted.length, at + wanted.length + 2);
-      const cut = (letter.test(wanted[0]) && /[\p{L}\p{N}]-?$/u.test(before)) || (letter.test(wanted.at(-1)) && /^-?[\p{L}\p{N}]/u.test(after));
-      answer = cut ? 'cut' : 'yes';
-    }
-    return answer;
-  };
+  const own = want.pattern && new RegExp(want.pattern.source, want.pattern.flags.replace(/[gy]/g, ''));
+  const words = own || rules.pattern(want.text);
+  const says = (text) => words.test(own ? String(text || '') : norm(text));
   const whole = document.body && document.body.innerText;
-  const body = says(plain(whole), whole);
-  if (body === 'yes') return true;
+  if (says(whole)) return true;
   // "4101Ship" is a number and the button beside it. Read again with a space between
   // the parts, which costs more and is needed only here.
-  if (body === 'cut') {
+  if (!own && norm(whole).includes(wanted)) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const partOf = (node) => node.parentElement.closest('button, a, label, option, li, td, th, dt, dd, p, h1, h2, h3, h4, h5, h6, [role]');
     let all = ''; let last = null;
@@ -95,7 +90,7 @@ export function matches(want) {
       const part = partOf(node);
       all += (part === last ? '' : ' ') + node.data; last = part;
     }
-    if (says(plain(all)) === 'yes') return true;
+    if (says(all)) return true;
   }
   // innerText of something that is not drawn is its whole source text, styles included.
   const drawn = (element) => {
@@ -104,9 +99,9 @@ export function matches(want) {
     return getComputedStyle(element).display === 'contents' && (!around || drawn(around));
   };
   return roots.slice(1).some((root) => drawn(root.host) && [...root.childNodes].some((node) => (
-    node.nodeType === 3 ? says(plain(node.data), node.data) === 'yes'
-      : node.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(node.tagName) && drawn(node) && says(plain(node.innerText), node.innerText) === 'yes')));
-}
+    node.nodeType === 3 ? says(node.data)
+      : node.nodeType === 1 && !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(node.tagName) && drawn(node) && says(node.innerText))));
+});
 
 // --- checks before input -------------------------------------------------
 
@@ -425,7 +420,8 @@ export function framesDrawn() {
 
 // --- scrolling -----------------------------------------------------------
 
-export function scrollPage(to, pages) {
+// `amount`: a part of the visible height, or { pixels }.
+export function scrollPage(to, amount) {
   const scrollable = (element) => {
     if (!element) return null;
     const style = getComputedStyle(element);
@@ -445,7 +441,7 @@ export function scrollPage(to, pages) {
   }
   area = area || page;
   const before = area.scrollTop;
-  const top = to === 'top' ? 0 : to === 'bottom' ? area.scrollHeight : before + (to === 'up' ? -1 : 1) * pages * area.clientHeight * 0.9;
+  const top = to === 'top' ? 0 : to === 'bottom' ? area.scrollHeight : before + (to === 'up' ? -1 : 1) * (amount.pixels ?? amount * area.clientHeight * 0.9);
   area.scrollTo({ top, behavior: 'instant' });
   return { moved: Math.round(area.scrollTop - before), top: Math.round(area.scrollTop), height: area.scrollHeight, view: area.clientHeight, inner: area !== page };
 }

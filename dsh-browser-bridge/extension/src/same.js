@@ -11,8 +11,10 @@
 // pictures and controls, and whether only its beginning is written out; then `rest`
 // stands for the remainder. `title`: the heading above it, where that counts as well.
 
+import { wordRules } from './words.js';
+
+const { same, has, runs } = wordRules();
 const lower = (list) => list.map((text) => text.toLowerCase());
-const plain = (text) => (String(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
 // A text without its numbers. Signs stay: "▶" is not "⏹", and "+" is not "−".
 export const numberless = (text) => text.toLowerCase().replace(/\d+(?:[.,:\s]+\d+)*/g, '#').replace(/\s+/g, ' ').trim();
 
@@ -33,13 +35,11 @@ export function spot(said, pieces) {
     const each = said.map((one) => spot(one, pieces));
     return each.length && each.every(Boolean) ? { alone: each.every((one) => one.alone), in: each.map((one) => one.in || '').join(' | ') } : null;
   }
-  const words = plain(said);
-  if (!words) return null;
-  if (pieces.some((piece) => plain(piece) === words)) return { alone: true };
-  const piece = pieces.find((text) => ` ${plain(text)} `.includes(` ${words} `));
+  if (pieces.some((piece) => same(piece, said))) return { alone: true };
+  const piece = pieces.find((text) => has(text, said));
   if (piece !== undefined) return { alone: false, in: numberless(piece) };
   // "B-1 Nord": the words of two cells side by side.
-  return ` ${plain(pieces.join(' '))} `.includes(` ${words} `) ? { alone: false, in: 'several cells' } : null;
+  return runs(said, pieces) ? { alone: false, in: 'several cells' } : null;
 }
 
 // Do the words the agent named still mean this row? They have to stand in it as they
