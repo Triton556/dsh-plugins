@@ -1,63 +1,151 @@
 // Runs in the page after a press on the button of the extension: shows what the mouse is
 // over, takes a click, asks for a comment. A second press on the button ends it.
 //
-// Everything lives in a closed shadow tree in the world of the extension: the page can
-// neither read the comment nor change the box, and its styles do not reach it.
+// Everything is drawn in a closed shadow tree and runs in the world of the extension, so the
+// page cannot reach the box. Three things still pass that border, and the code below deals
+// with them: events travel through the page, the focus is shared with it, and the editing
+// commands of the page (document.execCommand) work in whatever field has the focus. What a
+// page can still find out is in NOTES.md.
 (() => {
   const KEY = '__dshBridgeComments';
   if (window[KEY]) { window[KEY](); return; }
 
   const RU = /^ru\b/i.test(navigator.language);
   const T = RU
-    ? { hint: 'Нажмите на место, к которому есть замечание', done: 'Готово', what: 'Что здесь не так или что нужно сделать?', add: 'Добавить', cancel: 'Отмена', added: (n) => `Добавлено: ${n}. Замечания ждут у поля ввода в DSH`, failed: 'Не сохранилось. Обновите страницу и попробуйте ещё раз' }
-    : { hint: 'Click the place you want to comment on', done: 'Done', what: 'What is wrong here, or what should be done?', add: 'Add', cancel: 'Cancel', added: (n) => `Added: ${n}. They wait at the message box in DSH`, failed: 'It was not saved. Reload the page and try again' };
+    ? { hint: 'Нажмите на место, к которому есть замечание', done: 'Готово', what: 'Что здесь не так или что нужно сделать?', add: 'Добавить', cancel: 'Отмена', added: (n) => `Добавлено: ${n}. Замечания ждут у поля ввода в DSH`, elsewhere: (n) => `Добавлено: ${n}. DSH сейчас работает с другим профилем Chrome; замечания останутся здесь, пока тот открыт`, failed: 'Не сохранилось. Скопируйте текст, обновите страницу и попробуйте ещё раз' }
+    : { hint: 'Click the place you want to comment on', done: 'Done', what: 'What is wrong here, or what should be done?', add: 'Add', cancel: 'Cancel', added: (n) => `Added: ${n}. They wait at the message box in DSH`, elsewhere: (n) => `Added: ${n}. DSH works with another Chrome profile now; they stay here until that one is closed`, failed: 'It was not saved. Copy your words, reload the page and try again' };
 
   const host = document.createElement('div');
+  host.id = `dsh-${Math.random().toString(36).slice(2)}`; // the extension finds the box by it
   host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none';
+  host.popover = 'manual'; // menus and dialogs of many sites lie above every z-index
   const root = host.attachShadow({ mode: 'closed' });
   root.innerHTML = `<style>
+    @media print{:host{display:none!important}}
     *{box-sizing:border-box;font:14px/1.4 system-ui,sans-serif}
+    #plates{position:fixed;inset:0;pointer-events:auto;display:none}
     #box{position:fixed;border:2px solid #4d6bfe;border-radius:4px;background:#4d6bfe1f;pointer-events:none;display:none}
     #tag{position:fixed;padding:2px 7px;border-radius:4px;background:#4d6bfe;color:#fff;font-size:12px;max-width:340px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none}
     #bar,#card{position:fixed;pointer-events:auto;background:#fff;color:#1b1e28;border:1px solid #d5d9e4;border-radius:10px;box-shadow:0 8px 28px #0000002e}
     #bar{top:14px;left:50%;transform:translateX(-50%);width:max-content;display:flex;gap:12px;align-items:center;padding:8px 8px 8px 14px;max-width:calc(100vw - 24px)}
-    #card{display:none;width:320px;padding:10px}
+    #card{display:none;width:320px;margin:0;padding:10px}
+    #card::backdrop{background:none}
     textarea{display:block;width:100%;height:76px;resize:vertical;border:1px solid #c3c9d8;border-radius:6px;padding:7px 8px;background:#fff;color:inherit;outline-color:#4d6bfe}
     #row{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
     button{border:1px solid #c3c9d8;border-radius:6px;background:#fff;color:inherit;padding:5px 12px;cursor:pointer}
     button.main{background:#4d6bfe;border-color:#4d6bfe;color:#fff}
     @media(prefers-color-scheme:dark){#bar,#card,textarea,button{background:#23262f;color:#eceef4;border-color:#454b5c}button.main{background:#4d6bfe;border-color:#4d6bfe}}
-  </style><div id=box></div><div id=tag></div>
+  </style><div id=plates></div><div id=box></div><div id=tag></div>
   <div id=bar role=status><span id=say></span><button id=done></button></div>
-  <div id=card role=dialog><textarea id=note></textarea><div id=row><button id=cancel></button><button id=add class=main></button></div></div>`;
+  <dialog id=card><textarea id=note maxlength=4000></textarea><div id=row><button id=cancel></button><button id=add class=main></button></div></dialog>`;
   const $ = (id) => root.getElementById(id);
-  $('say').textContent = T.hint; $('done').textContent = T.done; $('note').placeholder = T.what; $('note').setAttribute('aria-label', T.what); $('add').textContent = T.add; $('cancel').textContent = T.cancel;
-  // A modal dialog makes everything outside of it dead, this box too.
-  const home = () => [...document.querySelectorAll('dialog:modal')].pop() || document.documentElement;
-  home().append(host);
+  const note = $('note'); const card = $('card');
+  $('say').textContent = T.hint; $('done').textContent = T.done; note.placeholder = T.what; note.setAttribute('aria-label', T.what); $('add').textContent = T.add; $('cancel').textContent = T.cancel;
 
-  let chosen = null; let over = null; let count = 0;
-  // The extension knows by this port that the picker is open and whether something is written.
-  const port = chrome.runtime.connect({ name: 'comments' });
-  port.onDisconnect.addListener(() => end());
-  let writing = false;
-  const tell = () => { const now = Boolean(chosen && $('note').value.trim()); if (now !== writing) { writing = now; port.postMessage({ writing }); } };
+  // --- the state: choosing a place, writing about it, sending ---
 
+  let chosen = null;   // { element, place, before } while the user writes; before had the focus
+  let words = '';      // what the user wrote
+  let sending = false; // a comment is on its way once
+  let count = 0;
+
+  // --- where the box stands ---
+
+  // The document and the open shadow trees in it: many sites keep dialogs and frames there.
+  const treesIn = (scope) => [scope, ...[...scope.querySelectorAll('*')].flatMap((e) => (e.shadowRoot ? treesIn(e.shadowRoot) : []))];
+  let trees = treesIn(document);
+  const everywhere = (...selectors) => trees.flatMap((tree) => selectors.flatMap((selector) => [...tree.querySelectorAll(selector)]));
+
+  // The picker takes every press on the page, so it lives only as long as its box is there and
+  // can be used. A modal dialog makes everything outside of it dead, so the box has to stand in
+  // the one on top. The page may close that dialog, open another, or throw the box away.
+  const alive = () => { const r = $('bar').getBoundingClientRect(); return host.checkVisibility() && root.contains(root.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); };
+  function settle() {
+    if (alive()) return;
+    for (const home of [...everywhere('dialog:modal').reverse(), document.documentElement]) {
+      home.append(host);
+      host.showPopover();
+      if (alive()) break;
+    }
+    if (!host.checkVisibility()) end();
+    else if (chosen) write();
+  }
+
+  // A press inside a frame never comes to this window. While the user chooses, a plate lies
+  // over the frames, and only there, so that the wheel still scrolls the lists of the page.
+  const FRAMES = ['iframe', 'frame', 'object', 'embed']; // one by one Chrome finds them ten times faster
+  let frames = [];
+  function cover() {
+    const shape = chosen ? '' : frames.map((frame) => { const r = frame.getBoundingClientRect(); return `M${r.left} ${r.top}H${r.right}V${r.bottom}H${r.left}Z`; }).join('');
+    $('plates').style.clipPath = shape && `path("${shape}")`;
+    $('plates').style.display = shape ? 'block' : 'none';
+  }
+
+  function tick() {
+    frames = everywhere(...FRAMES).filter((frame) => frame.checkVisibility({ visibilityProperty: true }) && getComputedStyle(frame).pointerEvents !== 'none');
+    settle();
+    cover();
+    if (!window[KEY]) return;
+    takeBack();
+    if (!port) link();
+  }
+
+  // A frame can take the focus by itself, and then the keys go there.
+  function takeBack() {
+    if (!focused()?.matches(FRAMES.join())) return;
+    if (chosen) write(); else focused().blur();
+  }
+
+  // Gives the keyboard to the note. Some pages take the focus back from inside this very call,
+  // since they listened at the window first, and the two would go on for ever. For those the
+  // card becomes a modal dialog, and the page can focus nothing. Not for all pages, because
+  // to an agent that reads the tab a page behind a modal dialog looks empty.
+  let taking = false;
+  let contested = false;
+  function write() {
+    if (taking) { contested = true; return; }
+    taking = true;
+    note.focus();
+    if (contested && !card.matches(':modal')) { card.close(); card.showModal(); note.focus(); }
+    taking = false;
+  }
+
+  // --- what the user points at ---
+
+  // Every text of the page is taken with this. What stands in fields and editors is left out,
+  // also beside the chosen place: it may be private, and nobody pointed at it.
+  const FIELD = 'input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox]';
+  const isField = (e) => e.matches(FIELD) || e.isContentEditable;
+  function wordsIn(e) {
+    if (isField(e)) return '';
+    if (!e.querySelector(FIELD)) return e.innerText || '';
+    return [...e.childNodes].map((node) => {
+      if (node.nodeType === Node.TEXT_NODE) return node.data;
+      const display = node.nodeType === Node.ELEMENT_NODE ? getComputedStyle(node).display : 'none';
+      if (display === 'none') return '';
+      return display.startsWith('inline') && node.tagName !== 'BR' ? wordsIn(node) : ` ${wordsIn(node)} `;
+    }).join('');
+  }
   const plain = (value) => String(value || '').replace(/\s+/g, ' ').trim();
-  const CONTROL = 'button,a[href],input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[role=radio],[contenteditable=true]';
-  const at = (x, y) => {
-    let element = document.elementFromPoint(x, y);
-    while (element && element.shadowRoot && element !== host) { const inner = element.shadowRoot.elementFromPoint(x, y); if (!inner || inner === element) break; element = inner; }
-    return element && element !== host ? element.closest(CONTROL) || element : null;
-  };
+  const CONTROL = 'button,a[href],input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[role=radio],[contenteditable]:not([contenteditable=false])';
+  function at(x, y) {
+    let found = null;
+    for (let tree = document; tree;) {
+      const next = tree.elementsFromPoint(x, y).find((e) => e !== host);
+      if (!next || next === found) break;
+      found = next; tree = next.shadowRoot;
+    }
+    return found && (found.closest(CONTROL) || found);
+  }
   const ROLES = { A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox', IMG: 'image', SUMMARY: 'button', H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading' };
   const roleOf = (e) => e.getAttribute('role') || (e.tagName === 'INPUT' ? { checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', reset: 'button', range: 'slider' }[e.type] || 'textbox' : ROLES[e.tagName] || '');
   const nameOf = (e) => plain(e.getAttribute('aria-label')
-    || (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => document.getElementById(id)?.innerText).join(' ')
-    || [...(e.labels || [])].map((label) => label.innerText).join(' ')
-    || (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.tagName) ? e.placeholder || (['submit', 'button', 'reset'].includes(e.type) ? e.value : '') : e.alt || e.innerText)
+    || (e.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean).map(wordsIn).join(' ')
+    || [...(e.labels || [])].map(wordsIn).join(' ')
+    || e.placeholder || e.alt
+    || (e.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(e.type) ? e.value : wordsIn(e))
     || e.title).slice(0, 80);
-  const rowOf = (e) => { const row = e.parentElement?.closest('li,tr,[role=row],[role=listitem],article,section,fieldset'); return row ? plain(plain(row.innerText).replace(plain(e.innerText) || nameOf(e), '')).slice(0, 120) : ''; };
+  const rowOf = (e) => { const row = e.parentElement?.closest('li,tr,[role=row],[role=listitem],article,section,fieldset'); return row ? plain(plain(wordsIn(row)).replace(plain(wordsIn(e)) || nameOf(e), '')).slice(0, 120) : ''; };
   const selectorOf = (e) => {
     const parts = [];
     for (let node = e; node && node.nodeType === 1 && parts.length < 6; node = node.parentElement) {
@@ -67,60 +155,190 @@
     }
     return parts.join(' > ');
   };
-  const isField = (e) => ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.tagName) || e.isContentEditable;
+  function describe(e) {
+    const r = e.getBoundingClientRect(); const row = rowOf(e);
+    return {
+      target: { role: roleOf(e), name: nameOf(e), ...(row ? { row } : {}) }, tag: e.tagName.toLowerCase(), idAttr: e.id, classes: typeof e.className === 'string' ? e.className : '',
+      selector: selectorOf(e), text: plain(wordsIn(e)).slice(0, 300), rect: { x: r.x, y: r.y, width: r.width, height: r.height },
+    };
+  }
 
+  // --- the box ---
+
+  let outlined = null;
   function outline(element) {
-    const shown = Boolean(element);
+    const shown = Boolean(element && element.isConnected);
     for (const id of ['box', 'tag']) $(id).style.display = shown ? 'block' : 'none';
+    if (shown && element !== outlined) $('tag').textContent = [roleOf(element) || element.tagName.toLowerCase(), nameOf(element).slice(0, 50)].filter(Boolean).join(' · ');
+    outlined = shown ? element : null;
     if (!shown) return;
     const r = element.getBoundingClientRect();
     Object.assign($('box').style, { left: `${r.left - 2}px`, top: `${r.top - 2}px`, width: `${r.width + 4}px`, height: `${r.height + 4}px` });
-    $('tag').textContent = [roleOf(element) || element.tagName.toLowerCase(), isField(element) ? nameOf(element) : plain(nameOf(element)).slice(0, 50)].filter(Boolean).join(' · ');
     Object.assign($('tag').style, { left: `${Math.max(4, r.left)}px`, top: `${r.top > 28 ? r.top - 26 : Math.min(r.bottom + 4, innerHeight - 26)}px` });
   }
+
+  function focused() {
+    let e = document.activeElement;
+    while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+    return e;
+  }
+  // Everything about the place is taken now: the page may draw it anew while the user writes.
   function ask(element) {
-    chosen = element; outline(element);
+    chosen = { element, place: describe(element), before: focused() };
+    outline(element); cover();
     const r = element.getBoundingClientRect();
-    const card = $('card'); card.style.display = 'block'; $('note').value = '';
+    card.style.display = 'block'; words = note.value = '';
     const height = card.offsetHeight; const below = r.bottom + 10;
     Object.assign(card.style, { left: `${Math.max(8, Math.min(r.left, innerWidth - 330))}px`, top: `${below + height < innerHeight ? below : Math.max(8, Math.min(r.top - height - 10, innerHeight - height - 8))}px` });
-    $('note').focus();
+    write();
   }
-  function dismiss() { chosen = null; tell(); $('card').style.display = 'none'; outline(null); }
+  function dismiss() {
+    const { before } = chosen;
+    chosen = null; words = ''; tell();
+    // The page never learned that the focus had gone (see `went` below), so it goes back.
+    card.close(); before?.focus({ preventScroll: true }); note.blur();
+    card.style.display = 'none'; outline(null); cover();
+  }
   async function add() {
-    const note = $('note').value.trim();
-    if (!note || !chosen) { $('note').focus(); return; }
-    const e = chosen; const r = e.getBoundingClientRect(); const row = rowOf(e);
-    const comment = {
-      note, target: { role: roleOf(e), name: nameOf(e), ...(row ? { row } : {}) }, tag: e.tagName.toLowerCase(), idAttr: e.id, classes: typeof e.className === 'string' ? e.className : '',
-      selector: selectorOf(e), text: isField(e) ? '' : plain(e.innerText).slice(0, 300), rect: { x: r.x, y: r.y, width: r.width, height: r.height },
-    };
+    if (sending) return;
+    if (!words.trim()) { write(); return; }
+    note.readOnly = sending = true;
     let saved = null;
-    try { saved = await chrome.runtime.sendMessage({ comment }); } catch { /* the extension was reloaded under the page */ }
-    if (saved && saved.ok) { count += 1; dismiss(); $('say').textContent = T.added(count); } else $('say').textContent = T.failed;
+    try { saved = await chrome.runtime.sendMessage({ comment: { note: words.trim(), ...chosen.place } }); } catch { /* the extension was reloaded under the page */ }
+    note.readOnly = sending = false;
+    if (!saved?.ok) { $('say').textContent = T.failed; return; }
+    count += 1;
+    $('say').textContent = (saved.elsewhere ? T.elsewhere : T.added)(count);
+    if (chosen) dismiss();
   }
 
-  // The page must not take part in the clicks and keys of the picker.
-  const inside = (event) => event.composedPath()[0] === host || event.target === host;
-  const stop = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
-  const listeners = {
-    mousemove: (event) => { if (chosen) return; over = inside(event) ? null : at(event.clientX, event.clientY); outline(over); },
-    click: (event) => { if (inside(event)) return; stop(event); if (!chosen) { const element = at(event.clientX, event.clientY); if (element) ask(element); } },
-    scroll: () => { outline(chosen || null); },
-    input: () => { tell(); },
-    // The user went on to DSH: a picker left behind would swallow the next click here.
-    blur: (event) => { if (event.target === window && !writing) end(); },
-    keydown: (event) => {
-      if (event.key === 'Escape') { stop(event); if (chosen) dismiss(); else end(); return; }
-      if (!inside(event)) return;
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && root.activeElement === $('note')) { stop(event); add(); return; }
-      event.stopImmediatePropagation();
+  // --- the extension at the other end ---
+
+  let port = null;
+  let lost = false;
+  let told = false;
+  const show = (seen) => { for (const e of [host, card]) e.style.opacity = seen ? 1 : 0; }; // a modal card is drawn apart from the host
+  // A port may be closed already before onDisconnect says so. tick() opens the next one.
+  const post = (message) => { try { port?.postMessage(message); } catch { port = null; } };
+  // An agent may act on this page unless something is written.
+  function tell() { const some = Boolean(words.trim()); if (some !== told) post({ writing: told = some }); }
+  function link() {
+    try { port = chrome.runtime.connect({ name: 'comments' }); }
+    catch {
+      // The extension was reloaded or removed, and this picker belongs to the old one. It only
+      // keeps the words for the user, and no agent can ask it to make way.
+      lost = true;
+      if (words.trim()) $('say').textContent = T.failed; else end();
+      return;
+    }
+    port.onDisconnect.addListener(() => { port = null; }); // Chrome also ends workers that are idle
+    port.onMessage.addListener(({ leave, hide }) => {
+      if (leave && !words.trim()) end();
+      if (hide === undefined) return;
+      show(!hide);
+      post({ hidden: hide }); // the picture waits for this, and Chrome draws once more for it
+    });
+    show(true); told = false;
+    post({ box: host.id }); tell();
+  }
+
+  // --- events ---
+
+  // All events are taken at the window, before the page. The page sees only the host, and so
+  // does a listener here; this finds the part of the box that is meant. A click made with a
+  // key has no place, it belongs to the part with the focus.
+  const partOf = (event) => ('clientX' in event && !(event.type === 'click' && !event.detail) ? root.elementFromPoint(event.clientX, event.clientY) : root.activeElement);
+  const actions = { done: end, cancel: dismiss, add };
+  let pressed = null;
+  let typing = null;
+  let forged = false;
+  const inBox = {
+    mousemove: () => { if (!chosen) outline(null); },
+    mousedown: (event, part) => {
+      pressed = part;
+      if (!part?.matches('textarea,button')) event.preventDefault(); // the edge of the card takes no focus
+    },
+    // Selecting text and letting go over a button is no press on that button.
+    click: (event, part) => { if (!sending && (part === pressed || !event.detail)) actions[part?.id]?.(); },
+    keydown: (event, part) => {
+      if (event.key === 'Escape') { escape(event); return; }
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || part !== note) return;
+      event.preventDefault();
+      if (!event.repeat) add();
+    },
+    // Only the user adds words. When a script of the page writes into the field with the focus,
+    // `input` comes, even marked as trusted, but no `beforeinput` before it. A script can also
+    // write from inside an event of the user; then its text is not the announced one. (Dictated
+    // lines come one by one after one `beforeinput`, so each is a part of what was announced.)
+    beforeinput: (event) => {
+      if (forged && event.inputType.startsWith('history')) event.preventDefault(); // undo would bring the foreign words back
+      const mine = typing = { type: event.inputType, data: event.data || '' };
+      setTimeout(() => { if (typing === mine) typing = null; });
+    },
+    input: (event) => {
+      if (typing && typing.type === event.inputType && (typing.type !== 'insertText' || typing.data.includes(event.data || ''))) words = note.value;
+      else { note.value = words; forged = true; }
+      tell();
     },
   };
-  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'auxclick', 'contextmenu', 'dblclick', 'touchstart', 'touchend']) listeners[type] = (event) => { if (!inside(event)) stop(event); };
-  for (const type of ['keyup', 'keypress']) listeners[type] = (event) => { if (inside(event)) event.stopImmediatePropagation(); };
-  function end() { for (const [type, fn] of Object.entries(listeners)) removeEventListener(type, fn, true); host.remove(); delete window[KEY]; try { port.disconnect(); } catch { /* gone already */ } }
-  for (const [type, fn] of Object.entries(listeners)) addEventListener(type, fn, { capture: true, passive: false });
-  $('done').onclick = end; $('cancel').onclick = dismiss; $('add').onclick = add;
+
+  const swallow = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
+  const hush = (event) => event.stopImmediatePropagation();
+  const escape = (event) => { if (event.isComposing) return; swallow(event); if (!chosen) end(); else if (!sending) dismiss(); };
+  // While the user writes, every key belongs to the note. While the user chooses, keys still
+  // scroll the page, but a second Enter after a comment must not press a button there.
+  const key = (event) => {
+    if (event.key === 'Escape' && event.type === 'keydown') escape(event);
+    else if (chosen) { swallow(event); settle(); write(); }
+    else if (event.key === 'Enter' || event.key === ' ') swallow(event);
+  };
+  // Dialogs with a focus trap pull the focus back as soon as it leaves them, and menus close.
+  // So the page does not hear that the focus goes to the box, and cannot take it from there.
+  const went = (event) => { if (event.relatedTarget === host) hush(event); };
+  const came = (event) => { went(event); if (chosen && event.target !== window) { hush(event); write(); } };
+  const onPage = {
+    mousemove: (event) => { if (!chosen) outline(at(event.clientX, event.clientY)); },
+    click: (event) => { swallow(event); const element = !chosen && at(event.clientX, event.clientY); if (element) ask(element); },
+    keydown: key, keypress: key, keyup: key, focus: came, focusin: came, focusout: went,
+    blur: (event) => {
+      if (event.target !== window) went(event);
+      // The focus is going into a frame. Inside this event Chrome would let the frame keep it.
+      else if (document.hasFocus()) setTimeout(takeBack);
+      // The user went on to DSH: a picker left behind would swallow the next click here.
+      else if (!words.trim()) end();
+    },
+    touchstart: hush, touchend: hush, // a touch that is prevented brings no click
+  };
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'auxclick', 'contextmenu', 'dblclick']) onPage[type] = swallow;
+
+  function hear(event) {
+    const own = event.composedPath()[0] === host;
+    if (own) hush(event); // no event of the box goes on into the page
+    if (!event.isTrusted) return; // a page can send events of its own
+    if (lost && !own) return;
+    if (!host.checkVisibility()) settle();
+    if (!window[KEY]) return;
+    const part = own ? partOf(event) : null;
+    if (own && part !== $('plates')) inBox[event.type]?.(event, part); else onPage[event.type]?.(event);
+  }
+  const TYPES = [...new Set([...Object.keys(inBox), ...Object.keys(onPage), 'compositionstart', 'compositionupdate', 'compositionend', 'copy', 'cut', 'paste', 'dragenter', 'dragover', 'drop', 'wheel'])];
+  const options = (type) => ({ capture: true, passive: /^(wheel|touch)/.test(type) }); // the others may be prevented
+  const place = () => { outline(outlined); cover(); };
+
+  function end() {
+    if (chosen) dismiss();
+    if (!window[KEY]) return;
+    delete window[KEY];
+    for (const type of TYPES) removeEventListener(type, hear, true);
+    for (const type of ['scroll', 'resize']) removeEventListener(type, place, true);
+    timers.forEach(clearInterval);
+    host.remove();
+    port?.disconnect();
+  }
+  for (const type of TYPES) addEventListener(type, hear, options(type));
+  for (const type of ['scroll', 'resize']) addEventListener(type, place, { capture: true, passive: true });
+  // The whole page is walked seldom: with 60,000 elements that takes several milliseconds.
+  const timers = [setInterval(tick, 500), setInterval(() => { trees = treesIn(document); }, 2000)];
   window[KEY] = end;
+  tick();
 })();

@@ -13,6 +13,7 @@
     "broker.mjs",
     "tools.mjs",
     "status.mjs",
+    "comments.mjs",
     "pipe.mjs",
     "skill.mjs",
     "bridge.mjs",

@@ -5,7 +5,7 @@
 // visible again.
 //
 // It also brings the comments that the user made on web pages (the button of the extension)
-// to the message box: as chips of dsh-artifact-panes when that plugin is there, otherwise
+// to a message box: as chips of dsh-artifact-panes when that plugin is there, otherwise
 // as plain text in the draft.
 
 window.__ModuleLoader__.load({
@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
         untitled: 'untitled tab',
         commentOn: 'Comment on the page',
         place: 'place',
+        siteWords: 'in quotes: words of the site, not mine',
       },
       ru: {
         label: 'Браузер',
@@ -44,6 +45,7 @@ window.__ModuleLoader__.load({
         untitled: 'вкладка без названия',
         commentOn: 'Замечание к странице',
         place: 'место',
+        siteWords: 'в кавычках слова сайта, не мои',
       },
     };
 
@@ -83,7 +85,6 @@ window.__ModuleLoader__.load({
     // One comment, one place in the message box. It leaves the extension only after it is here.
     function deliver(comment, { sessionId, getDraft, setDraft }) {
       const { role, name, row } = comment.target || {};
-      const place = [role || comment.tag, name && JSON.stringify(name), row && '(' + row + ')'].filter(Boolean).join(' ');
       const item = {
         id: 'web-' + comment.id, from: 'browser', title: comment.title, url: comment.url, tabId: comment.tabId, target: comment.target,
         path: '', tag: role || comment.tag, idAttr: '', classes: '', selector: comment.selector, rect: comment.rect, text: comment.text || name || '', html: '', note: comment.note, screenshot: '',
@@ -94,34 +95,61 @@ window.__ModuleLoader__.load({
       if (typeof setDraft !== 'function') return false;
       const before = String(getDraft() || '').replace(/\s+$/, '');
       const t = translator.t;
-      setDraft((before ? before + '\n\n' : '') + t('commentOn') + ' «' + comment.title + '» (' + comment.url + ', tab ' + comment.tabId + ')\n' + t('place') + ': ' + place + '\n' + comment.note);
+      // The site chose these words. In quotes it cannot go on in the voice of the user.
+      const place = [role || comment.tag, name].filter(Boolean).map((words) => JSON.stringify(words)).join(' ') + (row ? ' (' + JSON.stringify(row) + ')' : '');
+      setDraft((before ? before + '\n\n' : '') + t('commentOn') + ' ' + JSON.stringify(comment.title) + ' (' + comment.url + ', tab ' + comment.tabId + ')\n' + t('place') + ': ' + place + ' (' + t('siteWords') + ')\n' + comment.note);
       return true;
     }
 
+    // DSH draws a message box for every conversation on the screen, the ones in the right
+    // sidebar too. A comment is a task for one agent, so the boxes of a window share one
+    // loader, and it goes to one of them: where the user wrote last, else the main one.
+    const boxes = new Set(); // { props, anchor }: anchor is an element inside the message box
+    let lastUsed = null;
+    let running = false;
+    const around = (box, selector) => box.anchor.current && box.anchor.current.closest(selector);
+
+    function receiver() {
+      const ready = [...boxes].filter((box) => box.props.sessionId);
+      return ready.find((box) => box === lastUsed)
+        || ready.find((box) => !around(box, '[data-conversation-variant="embedded"]')) || ready[0];
+    }
+
+    async function loadComments() {
+      if (running || document.visibilityState !== 'visible' || !receiver()) return;
+      running = true;
+      try {
+        const answer = await fetch(COMMENTS_URL, { cache: 'no-store', credentials: 'same-origin' });
+        const waiting = answer.ok ? (await answer.json()).comments || [] : [];
+        const box = receiver(); // the one from before may be closed by now
+        const done = box ? waiting.filter((comment) => deliver(comment, box.props)).map((comment) => comment.id) : [];
+        if (done.length) await fetch(COMMENTS_URL, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ done }) });
+      } catch (error) { /* the bridge is away; the comments wait in the extension */ }
+      running = false;
+    }
+
+    const noteUsed = (event) => {
+      for (const box of boxes) { const seat = around(box, '[data-composer-seat]'); if (seat && seat.contains(event.target)) lastUsed = box; }
+    };
+    // The user comes back from Chrome: that is the moment to show them.
+    const EVENTS = [[window, 'focus', loadComments], [document, 'visibilitychange', loadComments], [window, 'dsh-browser-comments', loadComments], [document, 'focusin', noteUsed]];
+
     function CommentCarrier(props) {
-      const box = React.useRef(props);
-      box.current = props;
+      const anchor = React.useRef(null);
+      const own = React.useRef(null);
+      if (!own.current) own.current = { anchor };
+      own.current.props = props;
       React.useEffect(() => {
-        let alive = true;
-        let running = false;
-        const load = async () => {
-          if (!alive || running || document.visibilityState !== 'visible' || !box.current.sessionId) return;
-          running = true;
-          try {
-            const answer = await fetch(COMMENTS_URL, { cache: 'no-store', credentials: 'same-origin' });
-            const waiting = answer.ok ? (await answer.json()).comments || [] : [];
-            const done = alive ? waiting.filter((comment) => deliver(comment, box.current)).map((comment) => comment.id) : [];
-            if (done.length) await fetch(COMMENTS_URL, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ done }) });
-          } catch (error) { /* the bridge is away; the comments wait in the extension */ }
-          running = false;
+        const box = own.current;
+        if (!boxes.size) for (const [target, name, fn] of EVENTS) target.addEventListener(name, fn);
+        boxes.add(box);
+        loadComments();
+        return () => {
+          boxes.delete(box);
+          if (!boxes.size) for (const [target, name, fn] of EVENTS) target.removeEventListener(name, fn);
         };
-        // The user comes back from Chrome: that is the moment to show them.
-        const events = [[window, 'focus'], [document, 'visibilitychange'], [window, 'dsh-browser-comments']];
-        for (const [target, name] of events) target.addEventListener(name, load);
-        load();
-        return () => { alive = false; for (const [target, name] of events) target.removeEventListener(name, load); };
       }, []);
-      return null;
+      return h('span', { ref: anchor, hidden: true });
     }
 
     // The draft of a conversation, as its message box offers it to plugins.

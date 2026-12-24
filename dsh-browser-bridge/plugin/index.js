@@ -7,6 +7,7 @@ import { constants, copyFile, readFile, realpath, stat, writeFile } from 'node:f
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBroker, BridgeFailure } from './broker.mjs';
+import { createCommentDesk } from './comments.mjs';
 import { createProgramRunner, PROGRAM_MS } from './program/run.mjs';
 import { registerSkill } from './skill.mjs';
 import { createStatusReader } from './status.mjs';
@@ -185,17 +186,20 @@ export function apply(ctx, config = {}) {
         res.end(JSON.stringify(ok ? await readStatus() : { error: 'GET only' }));
       },
     }), 'dsh-browser-bridge: status route');
-    // Comments the user made on pages. GET shows what waits, POST {done: [ids]} says what
-    // has reached the message box; only then the extension lets go of it.
+    // Comments the user made on pages. GET hands out what waits, POST {done: [ids]} says what
+    // has reached a message box; only then the extension lets go of it.
+    const desk = createCommentDesk(broker);
     webCtx.effect(() => webCtx.get('webServer').register({
       kind: 'exact', path: COMMENTS_PATH,
       handler: async (req, res) => {
         const say = (code, value) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); };
         try {
-          let done = [];
-          if (req.method === 'POST') { let body = ''; for await (const part of req) { body += part; if (body.length > 20000) return say(413, { error: 'too long' }); } done = JSON.parse(body).done.filter((id) => typeof id === 'string'); }
-          else if (req.method !== 'GET') return say(405, { error: 'GET or POST only' });
-          return say(200, await broker.request({ op: 'comments', args: { done } }, { deadlineMs: 5000 }));
+          if (req.method === 'GET') return say(200, { comments: await desk.take() });
+          if (req.method !== 'POST') return say(405, { error: 'GET or POST only' });
+          let body = '';
+          for await (const part of req) { body += part; if (body.length > 20000) return say(413, { error: 'too long' }); }
+          await desk.done(JSON.parse(body).done.filter((id) => typeof id === 'string'));
+          return say(200, { comments: [] });
         } catch (error) { return say(200, { comments: [], error: String(error.message || error).slice(0, 200) }); }
       },
     }), 'dsh-browser-bridge: comments route');

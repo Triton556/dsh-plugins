@@ -243,18 +243,22 @@ async function extensionIsReloaded({ createBroker }) {
   try { return (await broker.versions()).extension.loadedAt > state.reloadDue; } catch { return false; } finally { broker.close(); }
 }
 
-// Tab ownership ends with a reload, so agents at work are not interrupted. When it
-// is not known whether somebody works, the reload is left to the user as well.
-async function reloadExtension(bridge) {
-  if (await extensionIsReloaded(bridge)) return;
+// Tab ownership ends with a reload, so agents at work are not interrupted, nor is a user who
+// is writing a comment on a page. When it is not known whether somebody works, the reload is
+// left to the user as well.
+async function nobodyWorks(bridge) {
   const held = await bridge.askAcrossVersions('overview');
-  if (!held?.ok || held.data.tabs.length) return;
+  return Boolean(held?.ok) && !held.data.tabs.length && !held.data.userWrites;
+}
+
+async function reloadExtension(bridge) {
+  if (await extensionIsReloaded(bridge) || !await nobodyWorks(bridge)) return;
   if (!(await bridge.askAcrossVersions('extension.reload'))?.ok) return;
   say('Chrome reloads the extension.');
   for (let i = 1; i <= 40 && !(await extensionIsReloaded(bridge)); i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     // With two Chrome profiles the other one may have taken over, and needs it as well.
-    if (i % 8 === 0 && (await bridge.askAcrossVersions('overview'))?.data?.tabs.length === 0) await bridge.askAcrossVersions('extension.reload');
+    if (i % 8 === 0 && await nobodyWorks(bridge)) await bridge.askAcrossVersions('extension.reload');
   }
 }
 

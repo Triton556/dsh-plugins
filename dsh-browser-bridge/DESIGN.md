@@ -26,7 +26,8 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `plugin/index.js` | Connects the tools, the skill and the status route to DSH; adds who is calling; checks upload paths |
 | `plugin/broker.mjs` | One connection per DSH process, many requests in flight, version check, deadlines |
 | `plugin/pipe.mjs` | The address. The host imports it too, so both sides always agree |
-| `host/native-host.mjs` | Passes requests between DSH and the extension; no knowledge of pages |
+| `plugin/comments.mjs` | Hands each comment of the user to one window of DSH |
+| `host/native-host.mjs` | Passes requests between DSH and the extension, and tells the extension whether DSH reaches it; no knowledge of pages |
 | `extension/src/host-link.js` | Messages in and out of the extension |
 | `extension/src/commands.js` | What each request does; order within a tab; honest outcomes |
 | `extension/src/owners.js` | Who controls which tab; groups and badges |
@@ -155,6 +156,10 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | Lists that load while scrolling notice their end only when it comes into view in a drawn frame | `scrollToEnd` |
 | `chrome.tabs.remove` waits for the answer to "Leave site?" | `close` |
 | Chrome gives an unloaded tab a new number | `tabMoved` |
+| `document.execCommand` of a page writes into the field with the focus, also in a closed shadow tree. `input` comes and is trusted, `beforeinput` does not come. The undo history of the field keeps these words. With `selectAll` and `getSelection()` a page can read the field | `comments/picker.js` |
+| An open modal dialog takes the rest of the page out of the accessibility tree | `write` in `comments/picker.js` has one only when it must |
+| While the window hears `blur` because a frame takes the focus, `focus()` changes the active element, but the keys still go to the frame | `takeBack` in `comments/picker.js` |
+| `ShadowRoot.elementFromPoint` also returns elements outside of the shadow tree | `alive` in `comments/picker.js` |
 | In a fresh visible profile Chrome itself may not answer for the first seconds | Long times in a `--visible` test run |
 
 ## Checking a change

@@ -92,6 +92,11 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
     stdout.write(Buffer.concat([head, body]));
   };
 
+  // The user reads where a comment waits, so the extension has to know whether DSH reaches it
+  // or another Chrome profile.
+  let told;
+  const tellPlace = (serving) => { if (serving !== told) toExtension({ type: 'place', serving: told = serving }); };
+
   const answer = (client, reply) => { if (!client.socket.destroyed) client.socket.write(JSON.stringify(reply) + '\n'); };
   const refuse = (client, id, code, message, next) => answer(client, { id: id ?? null, ok: false, error: { code, message, ...(next ? { next } : {}) } });
 
@@ -191,6 +196,7 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
       if (over) return;
       if (!alive && platform !== 'win32') { fs.rmSync(address, { force: true }); listen(); return; }
       log('waiting', { code: safeName(error.code) });
+      if (error.code === 'EADDRINUSE') tellPlace(false);
       retry = setTimeout(listen, retryMs);
     });
     candidate.listen(address, () => {
@@ -199,6 +205,7 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
       server.on('error', () => {});
       if (platform !== 'win32') { fs.chmodSync(address, 0o600); guardSocket(fs.statSync(address).ino); }
       log('listening', { pid: process.pid });
+      tellPlace(true);
     });
   }
 

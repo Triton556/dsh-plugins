@@ -4,7 +4,7 @@
 import { abilityCommands } from './abilities/index.js';
 import { begunSince } from './abilities/downloads.js';
 import { copiedBy, forgetClipboard, holdClipboard } from './clipboard.js';
-import { commentCommands, makeWay, waitingComments } from './comments/index.js';
+import { commentCommands, makeWay, userWrites, waitingComments, withoutBox } from './comments/index.js';
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
@@ -327,7 +327,7 @@ export const commands = {
   },
 
   // For the line in DSH and for the installer; no agent is behind it.
-  overview: async ({ policy } = {}) => ({ ...await commands.status({ policy }), comments: await waitingComments() }),
+  overview: async ({ policy } = {}) => ({ ...await commands.status({ policy }), comments: await waitingComments(), userWrites: userWrites() }),
 
   async tabs({ args, owner, policy }) {
     const match = String(args.match || '').trim().toLowerCase();
@@ -434,7 +434,7 @@ export const commands = {
 
   shot: (request) => readTab(request, async (tab, info) => {
     const target = await toLookAt(request, tab);
-    return { ...brief(info), ...(await screenshot(tab, target, request.args, owners.ownerOf(request.tabId) === request.owner.id)) };
+    return { ...brief(info), ...(await withoutBox(tab.tabId, () => screenshot(tab, target, request.args, owners.ownerOf(request.tabId) === request.owner.id))) };
   }),
 
   // Waiting only looks at the page, so it must not hold up the agent that works in it.

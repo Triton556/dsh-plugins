@@ -6,29 +6,65 @@
 // their own act, so it also works on sites that are closed to agents. Nothing but that one
 // thing leaves the page, and never the value of a field.
 
+import { send } from '../debugger.js';
 import { BridgeError } from '../errors.js';
 import { quietly, sleep } from '../util.js';
 
-const KEPT = 50;
+// A picker answers at once, but not on a busy computer or in a page that hangs.
+const LEAVE_MS = 3000;
+const HIDE_MS = 1000;
 
-const read = async () => (await chrome.storage.session.get('comments')).comments || [];
+// The user was told that a comment waits, so it outlives Chrome, a reload and an update.
+const read = async () => (await chrome.storage.local.get('comments')).comments || [];
 // One after the other: two quick comments must not write over each other.
 let last = Promise.resolve();
-const change = (fn) => { last = last.then(async () => { const list = fn(await read()); await chrome.storage.session.set({ comments: list }); return list; }, () => change(fn)); return last; };
+const change = (fn) => {
+  const next = last.then(async () => { const comments = fn(await read()); await chrome.storage.local.set({ comments }); return comments; });
+  last = next.catch(() => {}); // one that could not be written does not hold up the others
+  return next;
+};
 
 const clip = (value, size) => String(value ?? '').slice(0, size);
 
-const pickers = new Map(); // tabId -> { port, writing }: pages where the picker is open
+// tabId -> { port, box, writing, gone, left, hidden }: pages where the picker is open
+const pickers = new Map();
+export const userWrites = () => [...pickers.values()].some((picker) => picker.writing);
+
+// With two Chrome profiles DSH talks to one of them only. The host says whether it is this one.
+let elsewhere = false;
+export const hostServes = (serving) => { elsewhere = !serving; };
 
 // The picker takes every click on its page, those of an agent too. So it goes when an agent
-// acts there, unless the user is in the middle of a comment: that is not thrown away.
+// acts there, unless the user is in the middle of a comment: that is not thrown away. The
+// picker itself decides, because the first letter may be younger than what is known here.
 export async function makeWay(tabId) {
   const picker = pickers.get(tabId);
   if (!picker) return;
-  if (picker.writing) throw new BridgeError('USER_COMMENTING', 'the user is writing a comment on this page', { next: 'Wait a moment and repeat the call, or work in another tab.' });
-  pickers.delete(tabId);
-  picker.port.disconnect();
-  await sleep(80);
+  if (!picker.writing) {
+    picker.port.postMessage({ leave: true });
+    await Promise.race([picker.gone, sleep(LEAVE_MS)]);
+  }
+  if (pickers.get(tabId) === picker) throw new BridgeError('USER_COMMENTING', 'the user is writing a comment on this page', { next: 'Wait a moment and repeat the call, or work in another tab.' });
+}
+
+// What the extension draws is no part of the page. For a picture the box is made transparent
+// and keeps the focus, so the user goes on writing.
+export async function withoutBox(tabId, run) {
+  const picker = pickers.get(tabId);
+  if (!picker) return run();
+  const hidden = new Promise((resolve) => { picker.hidden = resolve; });
+  picker.port.postMessage({ hide: true });
+  await Promise.race([hidden, sleep(HIDE_MS)]);
+  try { return await run(); }
+  finally { await quietly(() => picker.port.postMessage({ hide: false })); }
+}
+
+// The node of the box, for the outline: Chrome's tree also shows what is in closed shadow trees.
+export async function boxNode(tab) {
+  const picker = pickers.get(tab.tabId);
+  if (!picker || !picker.box) return undefined;
+  const { result } = await send(tab, 'Runtime.evaluate', { expression: `document.getElementById(${JSON.stringify(picker.box)})` });
+  return result.objectId ? (await send(tab, 'DOM.describeNode', { objectId: result.objectId })).node.backendNodeId : undefined;
 }
 
 export function listenForComments() {
@@ -36,9 +72,14 @@ export function listenForComments() {
     const tabId = port.sender && port.sender.tab && port.sender.tab.id;
     if (port.name !== 'comments' || tabId === undefined) return;
     const picker = { port, writing: false };
+    picker.gone = new Promise((resolve) => { picker.left = resolve; });
     pickers.set(tabId, picker);
-    port.onMessage.addListener(({ writing }) => { picker.writing = Boolean(writing); });
-    port.onDisconnect.addListener(() => { if (pickers.get(tabId) === picker) pickers.delete(tabId); });
+    port.onMessage.addListener(({ box, writing, hidden }) => {
+      if (box) picker.box = box;
+      if (writing !== undefined) picker.writing = writing;
+      if (hidden && picker.hidden) picker.hidden();
+    });
+    port.onDisconnect.addListener(() => { if (pickers.get(tabId) === picker) pickers.delete(tabId); picker.left(); });
   });
   chrome.action.onClicked.addListener(async (tab) => {
     try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['src/comments/picker.js'] }); }
@@ -57,7 +98,7 @@ export function listenForComments() {
       tag: clip(tag, 40), idAttr: clip(idAttr, 80), classes: clip(classes, 160), selector: clip(selector, 400), text: clip(text, 300),
       rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null,
     };
-    change((list) => [...list, comment].slice(-KEPT)).then(() => answer({ ok: true }), () => answer({ ok: false }));
+    change((list) => [...list, comment]).then(() => answer({ ok: true, elsewhere }), () => answer({ ok: false }));
     return true; // the answer comes later
   });
 }

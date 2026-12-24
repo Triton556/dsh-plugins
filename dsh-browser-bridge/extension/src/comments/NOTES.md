@@ -2,7 +2,7 @@
 
 ```
 button of the extension ── picker.js in the page ── index.js keeps it ── op "comments"
-      ── route /dsh-browser-bridge/comments ── plugin/client.js ── chips at the message box
+      ── route /dsh-browser-bridge/comments (plugin/comments.mjs) ── plugin/client.js ── chips at a message box
 ```
 
 The user presses the button, clicks a place, writes a few words, and finds the comment at the
@@ -12,17 +12,51 @@ and `{role, name, row}`, which it can use as a target as it is.
 What must stay true:
 
 - **No debugger.** Chrome would show its bar over a page the user only wants to talk about.
-- **The page sees nothing.** The picker lives in a closed shadow tree in the world of the
-  extension, and swallows clicks and keys while it is open. Values of fields are never taken.
-- **The picker makes way for an agent** (`makeWay`, called before every step). It takes all
-  clicks on its page, so a step of an agent was reported as sent and did nothing. Only while
-  something is written the agent is refused with `USER_COMMENTING`: a comment is not thrown away.
+- **Only the user writes and sends a comment**: for the agent it is an instruction. A page can
+  send events, and with `document.execCommand` it writes into whatever field has the focus,
+  also in a closed shadow tree. So events that are not trusted are ignored, and the picker
+  sends its own copy of the note, which follows the field only when `beforeinput` announced
+  just that. What a page can still do from inside a key press of the user is take words away,
+  and the user sees it.
+- **While a note is open, the keyboard belongs to it.** Dialogs with a focus trap pull the focus
+  back and menus close when it leaves, so the page does not hear that it left. A modal dialog of
+  our own would do the same with less code, but it makes the rest of the page dead, and an agent
+  that reads the tab then gets an empty page. So only a page that listened at the window before
+  us, and takes the focus back each time, gets one (`write`).
+- **While a place is chosen, no press reaches the page.** A press in a frame never comes to our
+  window, so transparent plates lie over the frames. One layer over the whole page would keep
+  the wheel from the lists of the page.
+- **The picker listens only while its box can be used** (`settle`). Otherwise the page looks
+  frozen: when the dialog closes in which the box stands, or another one opens over it.
+- **No event of the box goes on into the page.** Chat widgets and session recorders would collect
+  the letters, and paste handlers would take the text. This is no secret from a page that is out
+  for it: its own listeners at the window hear first, and a script can select and read the field
+  with the focus. Only a card in a frame of the extension would close that.
+- **Words in fields and editors are never taken**, also not from beside the chosen place. Every
+  text comes from `wordsIn`.
+- **A comment that was reported as added is not lost.** It lies on the disk until DSH says that
+  it is at a message box: `GET` hands out what waits, `POST {done}` lets go. Chrome may close,
+  the extension may be reloaded. A reload does not take a half written note away either; the
+  installer waits for it (`userWrites` in `overview`).
+- **One comment has one receiver.** It is a task, and two agents would do it twice. A window
+  has a message box for every conversation it shows, so its boxes share one loader, which takes
+  the box used last, else the main conversation. Between windows `plugin/comments.mjs` lends a
+  comment to the one that asks first.
+- **The words of the site are marked as such**, in the block of `dsh-artifact-panes` as well as in
+  plain text. They stand in a message of the user, and could otherwise go on in the user's name.
+- **The picker makes way for an agent that acts** (`makeWay`). It takes all clicks on its page, so
+  a step of an agent was reported as sent and did nothing. Only while something is written the
+  agent is refused with `USER_COMMENTING`: a comment is not thrown away.
+- **Reading does not disturb the user**, and the box is no part of the page: `withoutBox` makes it
+  transparent for a picture, a print style keeps it out of a PDF, and `boxNode` names it for the
+  outline.
 - **It closes when the user leaves the page**, unless something is written.
-- **A comment leaves the extension only after DSH has it.** `GET` shows what waits, `POST
-  {done}` lets go. Between the two DSH may be closed, or show no message box.
 - **The chips belong to `dsh-artifact-panes`.** The bridge offers a comment with the window
   event `dsh-annotation-add`; who takes it calls `preventDefault()`. Without that plugin the
   comment becomes plain text in the draft.
+
+With two Chrome profiles open DSH works with one of them. Comments made in the other stay there
+until the first is closed. The host tells the extension which one it is, and the picker says so.
 
 Not there yet: a picture of the place, places inside frames (the whole frame is chosen), and
 editing a comment after it was added.

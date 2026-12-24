@@ -2,6 +2,7 @@
 
 import { BridgeError, toWire } from './errors.js';
 import { cancel, cancelAll, execute, PROTOCOL_VERSION } from './commands.js';
+import { hostServes } from './comments/index.js';
 
 const MAX_REPLY_BYTES = 24 * 1024 * 1024;
 // The dev build has its own name, so both builds can live in one Chrome.
@@ -23,7 +24,7 @@ export function connect() {
   const own = port;
   port.onMessage.addListener((message) => {
     retryMs = 1000;
-    answer(message, own);
+    if (message?.type === 'place') hostServes(message.serving); else answer(message, own);
   });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // reading it keeps Chrome from logging an error
