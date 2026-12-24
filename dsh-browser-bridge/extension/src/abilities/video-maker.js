@@ -44,7 +44,7 @@ chrome.runtime.onMessage.addListener(({ film }, sender, answer) => {
   const one = films.get(film.id) || { pictures: [], marks: [] };
   if (film.op === 'add') { films.set(film.id, one); one.pictures.push(...film.pictures); answer({}); return undefined; }
   if (film.op === 'part') { answer({ data: base64Of(one.file.subarray(film.from, film.from + PART)), next: film.from + PART < one.file.length ? film.from + PART : 0 }); return undefined; }
-  if (film.op === 'drop') { films.delete(film.id); answer({ left: films.size }); return undefined; }
+  if (film.op === 'drop') { films.delete(film.id); answer({}); return undefined; }
   one.marks = film.marks;
   make(one, film).then(({ file, ...about }) => { one.file = file; one.pictures = []; answer({ ...about, size: file.length }); }, (error) => answer({ error: String(error && error.message || error) }));
   return true;

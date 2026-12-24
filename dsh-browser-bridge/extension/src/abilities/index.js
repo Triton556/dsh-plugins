@@ -4,8 +4,8 @@
 // and a case in test/program-e2e.mjs.
 //
 // A file exports `commands(kit)` -> { op: (request) => answer } and may export
-// `session(tab)`, called when the debugger was attached to a tab. The kit holds what
-// commands.js shares: actOnTab, readTab, onTarget, targetOf.
+// `session(tab)`, called when the debugger was attached to a tab, and `agentEnded(agentId)`.
+// The kit holds what commands.js shares: actOnTab, readTab, onTarget, targetOf.
 
 import * as downloads from './downloads.js';
 import * as drag from './drag.js';
@@ -19,3 +19,4 @@ const ALL = [downloads, drag, history, log, pdf, phone, video];
 
 export const abilityCommands = (kit) => Object.assign({}, ...ALL.map((ability) => ability.commands(kit)));
 export const abilitySession = (tab) => { for (const ability of ALL) ability.session?.(tab); };
+export const abilitiesAgentEnded = (agentId) => Promise.all(ALL.map((ability) => ability.agentEnded?.(agentId)));
