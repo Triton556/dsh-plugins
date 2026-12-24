@@ -448,9 +448,9 @@ it('a comment outlives the dialog in which it was begun', async () => {
 });
 
 it('a comment and its box are not in the picture of the page', async () => {
-  const user = await person('/list?comment-picture');
+  const user = await person('/list?look');
   const agent = await open('/late');
-  const [{ id }] = await chrome.workerEval(user.extension, `chrome.tabs.query({}).then((all) => all.filter((tab) => tab.url.endsWith('comment-picture')).map(({ id }) => ({ id })))`);
+  const [{ id }] = await chrome.workerEval(user.extension, `chrome.tabs.query({}).then((all) => all.filter((tab) => tab.url.endsWith('/list?look')).map(({ id }) => ({ id })))`);
   const picture = async () => { const at = pictures.length; await agent.run(`inspect(await browser.tab(${id}).picture())`); return pictures[at]; };
   // The first look at a tab brings Chrome's bar over the window, and the page gets smaller.
   let before = await picture();
