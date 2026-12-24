@@ -17,7 +17,9 @@ let onStoppedByUser = () => {};
 let onSessionChange = () => {};
 let onDialog = () => {};
 
+let onSessionStart = () => {};
 export function configureDebugger(handlers) {
+  onSessionStart = handlers.onSessionStart || onSessionStart;
   onStoppedByUser = handlers.onStoppedByUser || onStoppedByUser;
   onSessionChange = handlers.onSessionChange || onSessionChange;
   onDialog = handlers.onDialog || onDialog;
@@ -41,6 +43,8 @@ class TabSession {
     this.loading = false;
     this.frameNews = 0;          // grows whenever a frame comes or changes its page
     this.busy = 0;
+    this.keep = false;           // something in this tab lasts only as long as the session
+    this.hearers = new Set();    // abilities that listen to the events of this tab
     this.idleTimer = null;
     this.gone = null;            // BridgeError once the session is over
   }
@@ -123,7 +127,7 @@ export async function withSession(tabId, fn) {
 function scheduleDetach(tab) {
   clearTimeout(tab.idleTimer);
   tab.idleTimer = setTimeout(() => {
-    if (tab.busy > 0 || tab.dialog) scheduleDetach(tab);
+    if (tab.busy > 0 || tab.dialog || tab.keep) scheduleDetach(tab);
     else detach(tab.tabId);
   }, IDLE_DETACH_MS);
 }
@@ -156,6 +160,7 @@ async function start(tab) {
       throw new BridgeError('TAB_UNAVAILABLE', `Chrome does not let the bridge into this tab: ${known.message}`, { next: 'Use another tab.' });
     }
   }
+  onSessionStart(tab);
   try {
     await send(tab, 'Page.enable');
     await send(tab, 'Inspector.enable');
@@ -215,6 +220,7 @@ export function listenToChrome() {
     const tab = source && tabs.get(source.tabId);
     if (!tab) return;
     const sessionId = source.sessionId || '';
+    for (const hear of [...tab.hearers]) hear(method, params || {}, sessionId);
     switch (method) {
       case 'Page.javascriptDialogOpening':
         tab.dialog = { type: params.type || 'alert', message: String(params.message || ''), defaultPrompt: params.defaultPrompt || '' };

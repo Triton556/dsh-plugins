@@ -107,7 +107,26 @@
     async all(what = {}) { return this._items(known(what, ['role', 'name', 'row'], 'tab.all')); }
     async text() { let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return all; }
     async picture(options = {}) { known(options, ['of', 'fullPage'], 'tab.picture'); const data = await send('shot', { ...(options.fullPage ? { fullPage: true } : {}), ...(options.of ? described(options.of, 'tab.picture: of') : {}) }, this); const image = {}; hidden(image, IMAGE, data.picture); return image; }
-    async click(target, options = {}) { known(options, ['expect', 'button', 'double', 'modifiers'], 'tab.click'); const { expect, ...rest } = options; return this._step('click', { ...described(target, 'tab.click'), ...rest, ...expected(expect, 'tab.click') }, `click ${told(target)}`); }
+    async click(target, options = {}) { known(options, ['expect', 'button', 'double', 'modifiers'], 'tab.click'); const { expect, ...rest } = options;
+      // A point in the visible part, as tab.picture() shows it: for maps and drawings.
+      if (plainObject(target) && Array.isArray(target.at)) return this._step('point', { at: target.at, ...(rest.double ? { double: true } : {}), ...expected(expect, 'tab.click') }, `click at ${target.at.join(', ')}`);
+      return this._step('click', { ...described(target, 'tab.click'), ...rest, ...expected(expect, 'tab.click') }, `click ${told(target)}`); }
+    // Clicks and gives the file: tab.download(target or address, {to: "name in the working folder"}).
+    async download(what, options = {}) {
+      known(options, ['to', 'timeout'], 'tab.download');
+      const direct = typeof what === 'string' && /^(https?|blob|data):/i.test(what);
+      const args = { ...(what === undefined ? {} : direct ? { url: what } : described(what, 'tab.download')), ...(options.to === undefined ? {} : { to: String(options.to) }), ...(options.timeout ? { timeoutMs: options.timeout } : {}) };
+      const { file } = await send('download', args, this, `download ${what === undefined ? 'the last file' : told(what)}`);
+      return { name: file.name, path: file.path, size: file.size, type: file.type };
+    }
+    async drag(from, to) {
+      const by = plainObject(to) && Array.isArray(to.by) ? { by: to.by } : { to: described(to, 'tab.drag: to') };
+      return this._step('drag', { from: described(from, 'tab.drag: from'), ...by }, `drag ${told(from)} ${by.by ? `by ${by.by.join(', ')}` : `onto ${told(to)}`}`);
+    }
+    async log(options = {}) { known(options, ['errors'], 'tab.log'); return (await send('log', options, this)).messages; }
+    async requests(options = {}) { known(options, ['match', 'failed'], 'tab.requests'); return (await send('requests', options, this)).requests; }
+    async pdf(name, options = {}) { known(options, ['landscape'], 'tab.pdf'); if (empty(name)) fail('INVALID_ARGUMENT', 'tab.pdf needs a name for the file: tab.pdf("page.pdf"). Nothing was done.'); const { path, size } = await send('pdf', { to: String(name), ...options }, this); return { path, size }; }
+    async phone(size = true) { if (typeof size !== 'boolean') known(size, ['width', 'height'], 'tab.phone'); return this._step('phone', size === false ? { on: false } : { on: true, ...(size === true ? {} : size) }, size === false ? 'leave the phone view' : 'phone view'); }
     async hover(target, options = {}) { known(options, ['expect'], 'tab.hover'); return this._step('hover', { ...described(target, 'tab.hover'), ...expected(options.expect, 'tab.hover') }, `hover ${told(target)}`); }
     async fill(values, options = {}) {
       known(options, ['expect', 'again'], 'tab.fill');
@@ -140,6 +159,7 @@
       if (after.fileChooser) out.asksForFile = true;
       if (after.warning) out.note = after.warning;
       if (after.copied) out.copied = after.copied;
+      if (after.downloads) out.downloads = after.downloads;
       if (data.scroll) { if (data.scroll.stopped) out.stopped = data.scroll.stopped; const { top, view, height } = data.scroll; if (height) out.at = top + view >= height - 4 ? 'end' : `${top} of ${Math.max(height - view, 0)}`; }
       const other = (data.filled || []).filter((one) => one.note).map((one) => `${one.name}: ${one.note}`);
       if (other.length) out.note = other.join('; ');
@@ -152,9 +172,9 @@
     const has = (value, want) => (want instanceof RegExp ? new RegExp(want.source, want.flags.replace(/[gy]/g, '')).test(value || '') : ` ${words(value)} `.includes(` ${words(want)} `));
     return (what.role === undefined || e.role === String(what.role).toLowerCase()) && (what.name === undefined || has(e.name, what.name)) && (what.row === undefined || [what.row].flat().every((want) => has(e.row, want)));
   };
-  const ACTIONS = ['look', 'all', 'text', 'picture', 'click', 'hover', 'fill', 'type', 'key', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'upload', 'claim', 'release', 'close'];
+  const ACTIONS = ['look', 'all', 'text', 'picture', 'click', 'hover', 'fill', 'type', 'key', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'upload', 'claim', 'release', 'close', 'download', 'drag', 'log', 'requests', 'pdf', 'phone'];
   steps(Tab, 'tab', ACTIONS);
-  const TAB_ALSO = { find: 'tab.all({role, name, row})', query: 'tab.all({role, name, row})', querySelector: 'tab.all({role, name, row})', locator: 'tab.all({role, name, row})', getByRole: 'tab.click({role, name, row})', getByText: 'tab.all({name})', press: 'tab.key("ENTER")', check: 'tab.fill({"Label": true})', select: 'tab.fill({"Label": "option"})', selectOption: 'tab.fill({"Label": "option"})', screenshot: 'tab.picture()', content: 'tab.look() or tab.text()', html: 'tab.look() or tab.text()', evaluate: 'tab.all({role, name, row}) and plain JavaScript on the list', waitFor: 'tab.wait("text")', waitForSelector: 'tab.wait("text")', innerText: 'tab.text()', navigate: 'tab.goto(url)', open: 'tab.goto(url)', refresh: 'tab.reload()', accept: 'tab.dialog(true)' };
+  const TAB_ALSO = { find: 'tab.all({role, name, row})', query: 'tab.all({role, name, row})', querySelector: 'tab.all({role, name, row})', locator: 'tab.all({role, name, row})', getByRole: 'tab.click({role, name, row})', getByText: 'tab.all({name})', press: 'tab.key("ENTER")', check: 'tab.fill({"Label": true})', select: 'tab.fill({"Label": "option"})', selectOption: 'tab.fill({"Label": "option"})', screenshot: 'tab.picture()', content: 'tab.look() or tab.text()', html: 'tab.look() or tab.text()', evaluate: 'tab.all({role, name, row}) and plain JavaScript on the list', waitFor: 'tab.wait("text")', waitForSelector: 'tab.wait("text")', innerText: 'tab.text()', navigate: 'tab.goto(url)', open: 'tab.goto(url)', refresh: 'tab.reload()', accept: 'tab.dialog(true)', dragTo: 'tab.drag(from, to)', dragAndDrop: 'tab.drag(from, to)', console: 'tab.log()', errors: 'tab.log({errors: true})', network: 'tab.requests()', mobile: 'tab.phone()', viewport: 'tab.phone({width, height})', resize: 'tab.phone({width, height})', print: 'tab.pdf("name.pdf")' };
   const handle = (data) => guard(new Tab(data), 'tab', TAB_ALSO);
 
   class Browser {

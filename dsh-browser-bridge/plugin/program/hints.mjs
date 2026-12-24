@@ -78,6 +78,9 @@ export const HINTS = {
   FILE_OUTSIDE_WORKSPACE: () => 'Only files in the working folder can go to a page. Copy it there if the user agrees.',
   FILE_ACCESS_OFF: () => 'The user has to switch on "Allow access to file URLs" for DSH Browser Bridge in chrome://extensions.',
   CAPTURE_UNAVAILABLE: () => 'Read the page with tab.look() or tab.text().',
+  FILE_EXISTS: () => 'Nothing was written over. Choose another name.',
+  DOWNLOAD_NOT_STARTED: (error) => (error.data?.clicked ? `The click itself is done. ${LOOK}` : 'Name the link or button: tab.download({name: "…"}).'),
+  DOWNLOAD_FAILED: () => 'Say so to the user, or try the link once more.',
   // --- the connection ---
   BROWSER_NOT_RUNNING: () => 'Chrome is closed, or its extension DSH Browser Bridge is off. Ask the user to open Chrome.',
   BROWSER_CHANGED: () => 'inspect(await browser.status()) tells what has changed. Ask the user which Chrome profile to use.',

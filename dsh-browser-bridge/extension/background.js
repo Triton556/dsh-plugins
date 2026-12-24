@@ -1,5 +1,6 @@
 // DSH Browser Bridge: service worker entry. See ../DESIGN.md for the whole path.
 
+import { abilitySession } from './src/abilities/index.js';
 import { configureDebugger, detach, listenToChrome } from './src/debugger.js';
 import { tabMoved } from './src/commands.js';
 import { connect, keepAlive } from './src/host-link.js';
@@ -14,6 +15,7 @@ const ALARM = 'dsh-bridge-keepalive';
 configureDebugger({
   onStoppedByUser: () => { owners.ready().then(() => owners.stopByUser()); },
   onDialog: keepUserPlace,
+  onSessionStart: abilitySession,
 });
 listenToChrome();
 listenForNewTabs();

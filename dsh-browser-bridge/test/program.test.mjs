@@ -116,7 +116,7 @@ test('fields: by their whole label, all of them or none', () => {
 // --- what the agent reads ---
 
 test('every refusal of the bridge has a hint for programs, and none speaks of other tools', () => {
-  const files = [...fs.readdirSync(path.join(root, 'extension/src')).map((name) => path.join('extension/src', name)), 'plugin/broker.mjs', 'plugin/index.js', 'plugin/program/run.mjs', 'host/native-host.mjs'];
+  const files = [...fs.readdirSync(path.join(root, 'extension/src'), { recursive: true }).filter((name) => name.endsWith('.js')).map((name) => path.join('extension/src', name)), 'plugin/broker.mjs', 'plugin/index.js', 'plugin/program/run.mjs', 'host/native-host.mjs'];
   const codes = new Set(files.flatMap((file) => [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/(?:BridgeError\(|BridgeFailure\(\{ ?code: |refused: |code: )'([A-Z][A-Z_]+)'/g)].map((found) => found[1])));
   assert.ok(codes.size > 40, `only ${codes.size} codes were found`);
   assert.deepEqual([...codes].filter((code) => !HINTS[code]), []);

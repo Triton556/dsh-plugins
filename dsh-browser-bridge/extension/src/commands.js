@@ -1,6 +1,8 @@
 // What each request from DSH does. Requests to one tab run one after another in
 // the order they arrived; different tabs run side by side.
 
+import { abilityCommands } from './abilities/index.js';
+import { begunSince } from './abilities/downloads.js';
 import { copiedBy, forgetClipboard, holdClipboard } from './clipboard.js';
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
@@ -100,6 +102,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       // Scrolling looks for something; it does not bring it about.
       const before = expect && request.op !== 'scroll' && await alreadySo(tab, expect);
       const navigations = request.awake ? -1 : tab.navigations;
+      const began = Date.now();
       await holdFileDialogs(tab);
       if (request.op !== 'navigate') await holdClipboard(tab, owner);
       let sent = false;
@@ -120,6 +123,8 @@ function actOnTab(request, run, { reachable = true } = {}) {
       const copied = result.copied || (!closed && !after.closed && !tab.dialog && request.op !== 'navigate' ? await copiedBy(tab, owner) : undefined);
       delete result.copied;
       if (copied) after.copied = copied.slice(0, 5000);
+      const files = result.file ? [] : begunSince(tab, began);
+      if (files.length) after.downloads = files;
       const answer = { outcome: 'dispatched', tabId, ...result, after };
       if (!closed) await lookFor(tab, request.args.expect, job, answer, before);
       if (request.args.program) hasActed(tab, owner);
@@ -569,6 +574,8 @@ export const commands = {
     return { reloading: true };
   },
 };
+
+Object.assign(commands, abilityCommands({ actOnTab, readTab, onTarget, targetOf }));
 
 // Chrome gave a tab a new number; agents still know the old one.
 const moved = new Map();

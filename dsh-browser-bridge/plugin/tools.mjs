@@ -187,7 +187,7 @@ export const TOOLS = [
   },
 ];
 
-const DEADLINES = { scroll: 60000, open: 45000, navigate: 60000, upload: 40000, type: 60000, shot: 40000, ax: 40000 };
+const DEADLINES = { download: 100000, pdf: 60000, phone: 60000, drag: 45000, scroll: 60000, open: 45000, navigate: 60000, upload: 40000, type: 60000, shot: 40000, ax: 40000 };
 
 export function deadlineFor(op, args) {
   const wait = op === 'wait' ? Number(args.timeoutMs) || 10000 : args.expect ? Number(args.expect.timeoutMs) || 10000 : 0;
@@ -214,6 +214,7 @@ function afterwards(after = {}) {
   if (after.dialog) lines.push(`A ${after.dialog.type} dialog opened: ${JSON.stringify(after.dialog.message)}. Answer it with browser_dialog.`);
   if (after.fileChooser) lines.push('The page asks for a file: call browser_upload without ref.');
   if (after.warning) lines.push(`Note: ${after.warning}.`);
+  if (after.downloads) lines.push(`A download began: ${after.downloads.map((name) => JSON.stringify(name)).join(', ')}. It goes to the download folder of the user.`);
   if (after.copied) lines.push(`Copied. It is kept for you, MOD+V pastes it; the clipboard of the user is not touched:\n${quoted(after.copied)}`);
   return lines;
 }

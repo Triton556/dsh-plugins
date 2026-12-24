@@ -13,9 +13,10 @@ import { line } from './line.mjs';
 import { prepare, ProgramError, shown } from './parse.mjs';
 
 // What a program may ask of the bridge. Everything else is refused.
-const OPS = { open: 'tab', tabs: 'read', claim: 'tab', release: 'tab', close: 'tab', navigate: 'act', look: 'read', text: 'read', shot: 'read', click: 'act', hover: 'act', fill: 'act', type: 'act', key: 'act', scroll: 'act', wait: 'read', dialog: 'act', upload: 'act', status: 'read' };
+const OPS = { open: 'tab', tabs: 'read', claim: 'tab', release: 'tab', close: 'tab', navigate: 'act', look: 'read', text: 'read', shot: 'read', click: 'act', hover: 'act', fill: 'act', type: 'act', key: 'act', scroll: 'act', wait: 'read', dialog: 'act', upload: 'act', status: 'read',
+  download: 'act', drag: 'act', point: 'act', log: 'read', requests: 'read', pdf: 'read', phone: 'act' };
 // What the step is called in a program.
-const METHOD = { navigate: 'goto', shot: 'picture' };
+const METHOD = { navigate: 'goto', shot: 'picture', point: 'click' };
 
 export const PROGRAM_MS = 170000;
 const PRINTED_MAX = 60000; // characters of one answer
@@ -42,7 +43,8 @@ function unmet(data, args) {
   return { code: 'EXPECT_NOT_MET', message: `${name} ${args.expect.gone ? 'is still there' : 'did not appear'}${news.length ? `. What changed: ${news.join('; ')}` : ''}` };
 }
 
-export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor, filesOf, savePicture, statusText }) {
+// filesOf: checks files that go to a page. keepFile: puts a file into the working folder.
+export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor, filesOf, keepFile, savePicture, statusText }) {
   const functions = await readFile(new URL('./api.js', import.meta.url), 'utf8');
   const engine = createEngine(functions.replace('/* line.mjs */', () => line.toString()));
 
@@ -68,19 +70,23 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (form && forms.get(form) && !args.again) throw Object.assign(new Error(`this program has filled in the same values before (${args.fields.map((field) => q(field.name)).join(', ')}) and pressed something after it`), { code: 'REPEATED' });
         if (op === 'status') return q({ data: { text: await statusText(owner, args) } });
         const files = op === 'upload' ? { files: await filesOf(args.files, exec) } : {};
+        // A name that cannot be used is refused before anything is fetched.
+        const place = args.to !== undefined && (op === 'download' || op === 'pdf') ? await keepFile.check(args.to, exec) : null;
         if (tabId !== undefined) last = { tabId, owner, acted: last?.acted || OPS[op] === 'act' };
         const data = await ask(op, { ...args, ...files, program, saw }, tabId);
         if (op === 'open') last = { tabId: data.tabId, owner, acted: true };
         if (form) forms.set(form, false);
         else if (['click', 'key', 'type'].includes(op)) for (const key of forms.keys()) forms.set(key, true);
         if (op === 'close') last = null;
+        if (op === 'pdf') return q({ data: await keepFile.write(place, data.data) });
+        if (place && data.file) { data.file = { ...data.file, ...await keepFile.copy(place, data.file.path) }; await ask('download.moved', { id: data.file.id }); }
         if (op === 'shot') { pictures.push(await savePicture(data)); return q({ data: { picture: pictures.length } }); }
         const missed = unmet(data, args);
         if (note) note.state = missed ? `done, ${missed.code}` : data.closed === false ? 'the page asks first' : 'done';
         return q(missed ? { error: explain(missed, step) } : { data });
       } catch (error) {
         if (note) {
-          note.state = error.code === 'UNCERTAIN' ? 'sent, but UNCERTAIN whether it happened' : `not done, ${error.code || 'INTERNAL'}`;
+          note.state = error.code === 'UNCERTAIN' ? 'sent, but UNCERTAIN whether it happened' : error.data?.clicked ? 'done, but no file came' : `not done, ${error.code || 'INTERNAL'}`;
           // The same refusal again and again, from a loop, needs one line.
           const before = steps.at(-2);
           if (before && before.say === note.say && before.state === note.state) steps.pop();

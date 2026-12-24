@@ -3,7 +3,7 @@
 // One broker serves every agent of this DSH process. It passes on who is asking,
 // so an agent never has to name itself or prove what it owns.
 
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { constants, copyFile, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBroker, BridgeFailure } from './broker.mjs';
@@ -46,6 +46,25 @@ export async function workspaceFiles(files, cwd) {
   }));
 }
 
+// Files that a page gives go where the agent works. Nothing there is written over.
+const keepFile = {
+  async check(name, exec) {
+    const cwd = exec.agent.session.header?.cwd;
+    if (!cwd || !path.isAbsolute(cwd)) throw new BridgeFailure({ code: 'CALLER_UNKNOWN', message: 'the session has no working folder' });
+    const root = await realpath(cwd); const full = path.resolve(root, String(name));
+    const outside = () => new BridgeFailure({ code: 'FILE_OUTSIDE_WORKSPACE', message: `${name} is not a place in the working folder` });
+    const inside = (file) => { const way = path.relative(root, file); return way && !way.startsWith('..') && !path.isAbsolute(way); };
+    if (!inside(full)) throw outside();
+    let folder;
+    try { folder = await realpath(path.dirname(full)); } catch { throw new BridgeFailure({ code: 'FILE_NOT_FOUND', message: `there is no folder for ${name}` }); }
+    if (folder !== root && !inside(folder)) throw outside();
+    if (await stat(full).then(() => true, () => false)) throw new BridgeFailure({ code: 'FILE_EXISTS', message: `${name} exists already` });
+    return { full, name: path.relative(root, full).split(path.sep).join('/') };
+  },
+  async copy({ full, name }, from) { await copyFile(from, full, constants.COPYFILE_EXCL); return { path: full, name }; },
+  async write({ full, name }, base64) { const bytes = Buffer.from(base64, 'base64'); await writeFile(full, bytes, { flag: 'wx' }); return { path: full, name, size: bytes.length }; },
+};
+
 async function saveImage(ctx, data) {
   const attachments = ctx.get('attachments');
   if (!attachments || typeof attachments.saveImage !== 'function') throw new BridgeFailure({ code: 'CAPTURE_UNAVAILABLE', message: 'this DSH cannot store pictures', next: 'Read the page with browser_ax or browser_text.' });
@@ -74,6 +93,7 @@ export const createPrograms = (ctx, broker, config = {}) => {
     broker, policy, deadlineFor,
     ownerOf: (exec) => agentOf(ctx, exec),
     filesOf: (files, exec) => workspaceFiles(files, exec.agent.session.header?.cwd),
+    keepFile,
     savePicture: (data) => saveImage(ctx, data),
     statusText: (owner, args) => statusText(broker, owner, policy, args.accept),
   });
