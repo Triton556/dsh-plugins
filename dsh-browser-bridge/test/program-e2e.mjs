@@ -426,7 +426,7 @@ it('pictures are shown only when the program shows them', async () => {
 it('a tab of the user needs a claim', async () => {
   const { run } = await open('/form');
   const { targetId } = await chrome.cdp('Target.createTarget', { url: `${base}/list?user` });
-  await sleep(500);
+  for (let i = 0; i < 40 && !/Bills/.test((await run('const [one] = await browser.tabs("list?user"); inspect(one && await one.text())')).text); i += 1) await sleep(250);
   assert.match((await run('const [theirs] = await browser.tabs("list?user"); inspect(await theirs.look()); await theirs.click({name: "Send", row: "B-3"})')).text, /NOT_CLAIMED[\s\S]*tab\.claim\(\)/);
   await run('await theirs.claim(); await theirs.click({name: "Send", row: "B-3"}); await theirs.release()');
   assert.deepEqual(await chrome.pageEval('list?user', 'hits'), ['B-3']);
@@ -545,7 +545,8 @@ it('cards, sliders and drawings', async () => {
 
 it('messages, errors and requests of a page, without its keys', async () => {
   const { run } = await open('/broken');
-  await sleep(300);
+  // Chrome takes its time to refuse the other site.
+  for (let i = 0; i < 40 && !/from origin/.test((await run('inspect(await tab.log({errors: true}))')).text); i += 1) await sleep(250);
   const { text } = await run('inspect(await tab.log()); await tab.reload(); await pause(300); inspect(await tab.requests({failed: true}))');
   assert.match(text, /level: "log", text: "hello \{\\"a\\":1\}"/);
   assert.match(text, /level: "warning", text: "careful/);

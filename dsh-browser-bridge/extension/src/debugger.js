@@ -176,10 +176,13 @@ async function start(tab) {
   }
   onSessionStart(tab);
   try {
-    await send(tab, 'Page.enable');
-    await send(tab, 'Inspector.enable');
-    // Only for the requests that bring a page; the answers themselves are not kept.
-    await send(tab, 'Network.enable', { maxTotalBufferSize: 100000, maxResourceBufferSize: 10000 });
+    await Promise.all([
+      // First and without waiting for the others: a request that a new page makes before this is
+      // never seen, and then nobody waits for it (settle.js). The answers are not kept.
+      send(tab, 'Network.enable', { maxTotalBufferSize: 100000, maxResourceBufferSize: 10000 }),
+      send(tab, 'Page.enable'),
+      send(tab, 'Inspector.enable'),
+    ]);
     const { frameTree } = await send(tab, 'Page.getFrameTree');
     tab.mainFrameId = frameTree.frame.id;
     await autoAttach(tab, '');

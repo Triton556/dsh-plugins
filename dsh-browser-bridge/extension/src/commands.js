@@ -339,7 +339,7 @@ export const commands = {
     const tabs = [];
     let hidden = 0;
     for (const tab of all) {
-      if (match && !`${tab.title} ${tab.url}`.toLowerCase().includes(match)) continue;
+      if (match && !`${tab.title} ${tab.pendingUrl || ''} ${tab.url}`.toLowerCase().includes(match)) continue;
       try { assertAllowed(tab.pendingUrl || tab.url, policy); }
       catch (error) { if (error.code === 'SITE_BLOCKED') hidden += 1; continue; }
       const holder = owners.ownerOf(tab.id);
