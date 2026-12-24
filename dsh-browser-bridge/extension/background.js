@@ -15,7 +15,8 @@ import { forgetTargets } from './src/targets.js';
 const ALARM = 'dsh-bridge-keepalive';
 
 configureDebugger({
-  onStoppedByUser: async () => { await owners.ready(); for (const tabId of await owners.stopByUser()) await letGo(tabId); },
+  // A tab that was claimed again in the meantime is not the stopped agent's any more.
+  onStoppedByUser: async () => { await owners.ready(); await Promise.all((await owners.stopByUser()).map((tabId) => (owners.ownerOf(tabId) ? undefined : letGo(tabId)))); },
   onDialog: keepUserPlace,
   onSessionStart: (tab) => { abilitySession(tab); watchFrames(tab); },
   onSessionEnd: freeClipboard,
