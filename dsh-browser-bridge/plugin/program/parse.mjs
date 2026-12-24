@@ -84,6 +84,23 @@ export function prepare(code) {
     throw new ProgramError(`"${id.name}" is the name of the tool itself; give your variable another name.\n${shown(code, line, column)}\nNothing of the program was run.`);
   };
 
+  // "var tab" in a block belongs to the whole program in JavaScript, so it lasts as well.
+  const blockVars = new Set();
+  const inBlocks = (node, parent) => {
+    if (!node || /Function/.test(node.type)) return;
+    if (node.type === 'VariableDeclaration' && node.kind === 'var' && parent !== tree) {
+      for (const one of node.declarations) for (const id of namesOf(one.id)) { own(id); blockVars.add(id.name); }
+      if (/^For/.test(parent.type) && parent.body !== node) put(node.start, '', node.declarations[0].start);
+      else {
+        put(node.start, 'void (', node.declarations[0].start);
+        const closed = code[node.end - 1] === ';';
+        put(closed ? node.end - 1 : node.end, ');', node.end);
+      }
+    }
+    for (const value of Object.values(node)) for (const child of Array.isArray(value) ? value : [value]) if (typeof child?.type === 'string') inBlocks(child, node);
+  };
+  inBlocks(tree, null);
+
   for (const node of tree.body) {
     // "use strict" forbids what the names that last are made with.
     if (node.directive) put(node.start, ' '.repeat(node.end - node.start), node.end);
@@ -128,7 +145,7 @@ export function prepare(code) {
   const last = tree.body.at(-1);
   return {
     // Everything before the program stands in its first line, so line numbers stay right.
-    source: `(async () => { ${early.map((name) => `globalThis.${name} = ${name}; `).join('')}${source}\n})()`,
+    source: `(async () => { ${[...blockVars].map((name) => `if (!('${name}' in globalThis)) globalThis.${name} = undefined; `).join('')}${early.map((name) => `globalThis.${name} = ${name}; `).join('')}${source}\n})()`,
     // A program that ends in a value and prints nothing forgot inspect(...).
     endsInValue: last?.type === 'ExpressionStatement' && !['AssignmentExpression', 'UpdateExpression'].includes(last.expression.type) ? code.slice(last.start, last.end).replace(/;$/, '') : null,
   };

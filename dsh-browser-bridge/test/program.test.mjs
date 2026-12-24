@@ -41,6 +41,14 @@ test('sandbox: variables stay for the next program of the same agent only', asyn
   assert.deepEqual((await go('say(typeof kept)', { owner: 'other' })).said, ['undefined']);
 });
 
+test('sandbox: a var in a block lasts, as it does in JavaScript', async () => {
+  const say = async (code) => (await go(code, { owner: 'blocks' })).said;
+  assert.deepEqual(await say('if (true) { var tab = "a"; } else { var tab = "b", left; } for (var i = 0, n = 2; i < n; i += 1) var last = i; for (var [k, v] of [["x", 1]]) {} try { var { deep } = { deep: 3 } } catch {} say([tab, left, i, last, k, v, deep])'), ['a,,2,1,x,1,3']);
+  assert.deepEqual(await say('say([tab, typeof left, i, last, k, v, deep])'), ['a,undefined,2,1,x,1,3']);
+  // Declared once more without a value it keeps the one it has; in a function it stays inside.
+  assert.deepEqual(await say('{ var tab; } const inside = () => { var tab = "mine"; if (tab) { var hidden = 1; } return tab; }; say([tab, inside(), typeof hidden])'), ['a,mine,undefined']);
+});
+
 test('sandbox: endless, greedy and stuck programs end, and the variables survive', async () => {
   await go('var mine = "here"', { owner: 'long' });
   assert.equal((await go('while (true) {}', { owner: 'long', timeoutMs: 300 })).error.kind, 'time');
