@@ -11,7 +11,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLog, frameReader, startHost } from '../host/native-host.mjs';
-import { createBroker } from '../plugin/broker.mjs';
+import { createBroker, PROTOCOL_VERSION } from '../plugin/broker.mjs';
 import { createRunner, siteList, workspaceFiles } from '../plugin/index.js';
 import { readSkill } from '../plugin/skill.mjs';
 import { bridgeAddress } from '../plugin/pipe.mjs';
@@ -37,7 +37,7 @@ function hostWith(extension, name = freshName(), options = {}) {
   return { ...host, name, seen, stdin, end: async () => { stdin.end(); await host.finished; } };
 }
 const ready = async (host) => { for (let i = 0; i < 100 && !host.listening(); i += 1) await sleep(10); assert.ok(host.listening()); };
-const greet = (message, reply) => (message.op === 'hello' ? (reply({ ok: true, data: { protocol: 2, version: '2.0.0' } }), true) : false);
+const greet = (message, reply) => (message.op === 'hello' ? (reply({ ok: true, data: { protocol: PROTOCOL_VERSION, version: '2.0.0' } }), true) : false);
 
 test('address: one rule for host and client on every system', () => {
   assert.match(bridgeAddress('', { platform: 'win32' }), /^\\\\\.\\pipe\\dsh-browser-bridge-[0-9a-f]{8}$/);
@@ -206,7 +206,7 @@ test('host: an answer meant for the host before it reaches nobody', async () => 
 
 test('broker: another Chrome profile is not used without asking, agent by agent', async () => {
   const name = freshName();
-  const profileHost = (profile) => hostWith((message, reply) => reply({ ok: true, data: message.op === 'hello' ? { protocol: 2, version: '2.0.0', profile } : { at: profile } }), name);
+  const profileHost = (profile) => hostWith((message, reply) => reply({ ok: true, data: message.op === 'hello' ? { protocol: PROTOCOL_VERSION, version: '2.0.0', profile } : { at: profile } }), name);
   const work = profileHost('work');
   await ready(work);
   const broker = createBroker({ pipe: name });

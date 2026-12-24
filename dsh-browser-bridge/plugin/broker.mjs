@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import { bridgeAddress, versionOneListens } from './pipe.mjs';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 const CONNECT_MS = 5000;
 const HELLO_MS = 15000;
 const GRACE_MS = 3000;       // the extension reports its own deadline first

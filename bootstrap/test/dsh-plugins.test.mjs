@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { PROTOCOL_VERSION } from '../../dsh-browser-bridge/plugin/broker.mjs';
 import { bridgeAddress } from '../../dsh-browser-bridge/plugin/pipe.mjs';
 import { loadedMarks, noteLoaded } from '../loaded-mark.mjs';
 
@@ -305,12 +306,14 @@ test('old skill copy: an untouched one goes, an edited one stays', () => {
   }
 });
 
+const BRIDGE_VERSION = JSON.parse(fs.readFileSync(new URL('../../dsh-browser-bridge/plugin/package.json', import.meta.url), 'utf8')).version;
+
 // Chrome with the extension, as far as the installer can tell.
-async function playChrome({ agents = [], protocol = 2 } = {}) {
+async function playChrome({ agents = [], protocol = PROTOCOL_VERSION } = {}) {
   const chrome = { name: `dsh-bb-play-${process.pid}-${++serial}`, agents, protocol, loadedAt: 1, asked: [] };
   const answers = {
-    'host.info': () => ({ version: '2.0.0' }),
-    hello: () => ({ protocol: chrome.protocol, version: '2.0.0', profile: 'p', loadedAt: chrome.loadedAt }),
+    'host.info': () => ({ version: BRIDGE_VERSION }),
+    hello: () => ({ protocol: chrome.protocol, version: BRIDGE_VERSION, profile: 'p', loadedAt: chrome.loadedAt }),
     overview: () => ({ tabs: chrome.agents }),
     'extension.reload': () => { chrome.loadedAt = Date.now() + 1000; return {}; },
   };
@@ -335,7 +338,7 @@ async function playChrome({ agents = [], protocol = 2 } = {}) {
 
 test('reload: waits for agents at work, is not forgotten, and happens by itself later', async () => {
   // The second one is a release with another protocol: the handshake fails there.
-  for (const protocol of [2, 1]) {
+  for (const protocol of [PROTOCOL_VERSION, 1]) {
     const chrome = await playChrome({ agents: [{ tabId: 5, agent: 'A1' }], protocol });
     const pc = computer();
     pc.profile(pc.all);

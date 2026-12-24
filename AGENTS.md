@@ -99,7 +99,7 @@ to judge.
 | --- | --- |
 | `artifact-panes` | `node --test test/*.test.mjs`; after a change in `tools/*.js` run `node tools/build.mjs` |
 | `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
-| `dsh-browser-bridge` | Read `DESIGN.md` first. `node --test test/unit.test.mjs`; then `node setup.mjs prepare --channel=dev` and `node test/e2e.mjs` (private Chrome). `node setup.mjs check` looks at the installed bridge |
+| `dsh-browser-bridge` | Read `DESIGN.md` first. `node --test test/unit.test.mjs`; then `node setup.mjs prepare --channel=dev`, `node test/e2e.mjs` and `node test/program-e2e.mjs` (private Chrome). `plugin/program/NOTES.md` before changing `browser_run`, `extension/src/abilities/NOTES.md` before adding an ability. `node setup.mjs check` looks at the installed bridge |
 | `bootstrap` | `node --test bootstrap/test/*.test.mjs`: installs and updates throwaway clones, and checks that documents match the code |
 
 `dsh-browser-bridge` details:

@@ -19,7 +19,8 @@ const PLUGINS = {
   'artifact-panes': CATALOG.map((tool) => tool.name).filter((name) => !['dsh_artifact_screenshot', 'dsh_ui_panel_open'].includes(name)), // not registered, see tools/host.js
   'dsh-computer-use': [...read('dsh-computer-use/index.js').matchAll(/^ {4}name: '(computer_[a-z]+)'/gm)].map(([, name]) => name),
 };
-const EVERY_TOOL = new Set(Object.values(PLUGINS).flat());
+// browser_run stands in for the separate browser tools and explains itself in its description.
+const EVERY_TOOL = new Set([...Object.values(PLUGINS).flat(), 'browser_run']);
 
 test('every plugin explains all of its tools in its own skill', () => {
   for (const [folder, names] of Object.entries(PLUGINS)) {

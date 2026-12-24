@@ -1,10 +1,18 @@
 # How the browser bridge works
 
 ```
-agent ── browser_* tool ── broker ── pipe or socket ── native host ── extension ── tab
+agent ── browser_run ───── broker ── pipe or socket ── native host ── extension ── tab
         plugin/index.js  broker.mjs     pipe.mjs     native-host.mjs  extension/   chrome.debugger
+        plugin/program/
         plugin/tools.mjs
 ```
+
+An agent has one tool, `browser_run`, that takes a short program
+([plugin/program/NOTES.md](plugin/program/NOTES.md)). With `tools: separate` in the settings
+it gets nineteen tools instead, one for every kind of step (`plugin/tools.mjs` and
+`plugin/SKILL.md`). Both ways end in the same requests to the extension. Trials with real
+agents decided for the program: on pages that change during the work it was as reliable, with
+half the steps and a quarter of the tokens.
 
 The extension attaches Chrome's debugger from inside the running browser. No debugging port
 is opened and Chrome is never restarted, so tabs and sign-ins survive.
@@ -13,7 +21,8 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 
 | Part | Job |
 | --- | --- |
-| `plugin/tools.mjs` | Tool names, descriptions, parameters, and the text of every answer |
+| `plugin/program/` | `browser_run`: the sandbox, the functions of a program, help and hints |
+| `plugin/tools.mjs` | The separate tools: names, descriptions, parameters, and the text of every answer |
 | `plugin/index.js` | Connects the tools, the skill and the status route to DSH; adds who is calling; checks upload paths |
 | `plugin/broker.mjs` | One connection per DSH process, many requests in flight, version check, deadlines |
 | `plugin/pipe.mjs` | The address. The host imports it too, so both sides always agree |
@@ -25,6 +34,9 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `extension/src/new-tabs.js` | Tabs and windows a page opens; gives the user their place back |
 | `extension/src/debugger.js` | Debugger sessions, dialogs, frames, focus emulation |
 | `extension/src/snapshot.js` | The outline with references |
+| `extension/src/targets.js` | Finds an element by role, name and row at the moment of a step |
+| `extension/src/clipboard.js` | The clipboard of an agent, apart from the one of the user |
+| `extension/src/abilities/` | Downloads, dragging, messages and requests, phone view, PDF; one file each ([NOTES.md](extension/src/abilities/NOTES.md)) |
 | `extension/src/same.js` | Whether a row or card is still the one the agent saw |
 | `extension/src/requests.js` | Whether a sent form brought the page; survives a new session |
 | `extension/src/input.js`, `fields.js`, `page.js` | Mouse and keys, form fields, reading and navigation |
@@ -93,6 +105,13 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
     An assumption ("the agent gave the address, so it was a GET") sent an order twice.
 15. **A refusal must have a way on.** A check that never passes is as bad as none: the agent
     can neither act nor leave. Each one names the next step, and the tests take that step.
+16. **The clipboard of the computer belongs to the user.** Keys for copy and paste are carried
+    out as page events, and while an agent works in a tab, the clipboard functions of the page
+    lead to a clipboard of that agent. A real `MOD+C` would replace what the user copied a
+    minute ago, and a "Paste" button would hand it to a page.
+17. **An element named by words must be the only one that fits.** Whole words count, and words
+    that once were a whole cell or label keep meaning exactly that: "B-3" is not "B-30", and
+    when "Anna Berg" is gone, "Anna Berg-Lind" does not take the place.
 
 ## Facts about Chrome behind the code
 
@@ -102,7 +121,11 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | --- | --- |
 | Clicks and keys do not reach a background tab of a visible window. With `Emulation.setFocusEmulationEnabled` they do, also in a minimised or covered window, and the page counts as visible: animation frames and lazy loading run | `emulateFocus` |
 | Switching the emulation off sends `blur`, which closes open menus | It stays on while the debugger is attached |
-| Screenshots and mouse moves are answered with the next drawn frame; a still page may draw none | `draw.js` |
+| Screenshots and mouse moves are answered with the next drawn frame; a still page may draw none, and a background tab draws one per second. A small screencast during the wait makes it draw at full speed: a click took 1017 ms before and 281 ms after (hidden Chrome) | `draw.js` |
+| `chrome.downloads` does not know the tab; `Page.downloadWillBegin` arrives in the session of the tab within a millisecond of the entry | `abilities/downloads.js` |
+| With `Input.setInterceptDrags` the browser's own drag stays inside the page | `abilities/drag.js` |
+| `Runtime.enable` and `Log.enable` repeat the messages of the present page | `abilities/log.js` |
+| Phone view ends with the debugger session | `tab.keep` |
 | `DOM.getContentQuads` counts from the viewport, `DOM.getNodeForLocation` from the top of the document | `tryPoints` |
 | A command does not return while a page dialog is open | `send` ends early when a dialog opens |
 | A frame from another site has its own session and coordinates; the top session cannot click into it from a background tab | `frames.js` |
@@ -124,9 +147,9 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 
 ## Checking a change
 
-Unit tests cover everything outside Chrome. `test/e2e.mjs` starts a private Chrome, goes the
-whole way through the registered dev host, and reads the pages through a separate channel, so
-the bridge never confirms itself. Run it hidden while working and with `--visible` before a
+Unit tests cover everything outside Chrome. `test/e2e.mjs` and `test/program-e2e.mjs` start a private Chrome, go the
+whole way through the registered dev host, and read the pages through a separate channel, so
+the bridge never confirms itself. Run them hidden while working and with `--visible` before a
 release: background input behaves differently in a visible window.
 
 `test/agents/` runs real DSH agents on ordinary tasks. It shows whether the names,

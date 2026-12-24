@@ -18,7 +18,7 @@ import { assertAllowed, shown } from './policy.js';
 import { methodOf } from './requests.js';
 import { clip, quietly, sleep } from './util.js';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 const SETTLE_MS = 120;
 const FOLLOW_NAVIGATION_MS = 10000;
 const LISTEN_MS = 3000; // how long closing a tab waits for the debugger

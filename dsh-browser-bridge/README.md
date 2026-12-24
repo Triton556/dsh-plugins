@@ -44,16 +44,23 @@ In the DSH profile, all optional:
   config:
     blockedSites: [mybank.example]     # agents neither read nor act here
     readOnlySites: [mail.example.com]  # agents only read here
+    tools: script                      # or: separate
 ```
 
 A site covers its subdomains.
 
+`tools: script` gives agents one tool, `browser_run`, that takes short programs. With
+`separate` they get a tool for every kind of step instead: more steps and tokens, but some
+models may find it easier.
+
 ## What it can and cannot do
 
-Agents can read pages and frames, click, type, fill forms, scroll, answer page dialogs,
-upload files from their working folder and take screenshots. They cannot open Chrome's own
-pages, the Web Store or PDF files, manage downloads, or read cookies, history and saved
-passwords.
+Agents can read pages and frames, click, type, fill forms, drag, scroll, answer page
+dialogs, upload files from their working folder, fetch files into it, take screenshots and
+save a page as a PDF. For a site you are developing they also see its messages, errors and
+failed requests, and can look at it as a phone does. What an agent copies stays with the
+agent; your clipboard is not touched. They cannot open Chrome's own pages, the Web Store or
+PDF files, or read cookies, history and saved passwords.
 
 The bridge keeps agents out of each other's tabs. It is not a wall against other programs:
 anything that runs under your account can talk to the bridge, as it can to your files.
@@ -65,13 +72,15 @@ tab number and the result code. Addresses, names, values and page text are not w
 ## For developers
 
 How it works and what must stay true: [DESIGN.md](DESIGN.md). What agents read:
+[plugin/program/help.txt](plugin/program/help.txt), and with `tools: separate`
 [plugin/SKILL.md](plugin/SKILL.md).
 
 ```
-node --test test/unit.test.mjs            # no browser, 5 s
+node --test test/*.test.mjs               # no browser, 10 s
 node setup.mjs prepare --channel=dev      # builds a second bridge into dev/
 node setup.mjs register --channel=dev     # once, by the owner of the computer
 node test/e2e.mjs [--visible]             # a private Chrome with a temporary profile
+node test/program-e2e.mjs                 # the same for browser_run, 30 s
 ```
 
 `node plugin/bridge.mjs '{"op":"status"}'` sends one request by hand.

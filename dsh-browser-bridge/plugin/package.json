@@ -1,6 +1,6 @@
 {
   "name": "dsh-browser-bridge",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Browser tools for DSH agents: work in tabs of the running Chrome through an extension and a native host, without a debugging port.",
   "type": "module",
   "main": "index.js",
