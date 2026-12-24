@@ -29,6 +29,7 @@ jobs:
         shell: bash
         run: node --test artifact-panes/test/*.test.mjs
       - name: Browser bridge in a real Chrome
+        shell: bash # stops at the first command that fails; PowerShell reports only the last one
         run: |
           node dsh-browser-bridge/setup.mjs register --channel=dev
           node dsh-browser-bridge/test/e2e.mjs
