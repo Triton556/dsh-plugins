@@ -27,16 +27,44 @@ const PAGES = {
 };
 Object.assign(PAGES, {
   '/files': `<h1>Files</h1><a href="/report.csv">Report</a> <button onclick="const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['made here']));a.download='made.txt';a.click()">Make a file</button> <button>Nothing</button> <a href="/secret.csv">Secret</a>`,
+  '/report': `<h1>Reports</h1><a href="/slow-March.csv?wait=8800">March</a> <a href="/April.csv">April</a> <button onclick="for(const x of ['one','two','three']){const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob([x]));a.download=x+'.txt';a.click()}">All three</button> <a href="/drip.csv">Drip</a> <a href="/gone.csv">Gone</a> <button onclick="if(confirm('Fetch it?'))location.href='/asked.csv'">Ask first</button>`,
+  '/board': `<h1>Board</h1><div draggable=true role=button aria-label="Card 7" ondragstart="event.dataTransfer.setData('text/plain','7')" style="width:80px;height:30px">Card 7</div><div role=button aria-label=Done style="width:200px;height:80px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault();n.textContent=confirm('Move the card?')?'moved':'stays'">Done</div><p id=n role=status></p><script>window.ups=0;addEventListener('mouseup',()=>{ups++})</script>`,
+  '/holds': `<h1>Holds a frame</h1><p id=t>0</p><script>setInterval(()=>{t.textContent=+t.textContent+1},100)</script>`,
   '/drag': `<h1>Drag</h1><style>.box{border:1px solid;min-height:40px;margin:8px;padding:8px}#s{position:relative;width:300px;height:20px;background:#ddd}#k{position:absolute;left:0;top:0;width:20px;height:20px;background:#06c}</style><div class=box id=a><div draggable=true role=button aria-label="Card 7" ondragstart="event.dataTransfer.setData('text/plain','7')">Card 7</div></div><div class=box id=b role=button aria-label=Done ondragover="event.preventDefault()" ondrop="event.preventDefault();this.append(document.querySelector('[draggable]'));window.dropped=event.dataTransfer.getData('text/plain')">Done</div><div id=s><div id=k role=button aria-label=Knob></div></div><canvas id=c width=200 height=80 style="border:1px solid"></canvas><script>k.onmousedown=(e)=>{const from=e.clientX;const move=(m)=>{k.style.left=Math.max(0,Math.min(280,m.clientX-from))+'px'};addEventListener('mousemove',move);addEventListener('mouseup',()=>removeEventListener('mousemove',move),{once:true})};c.onclick=(e)=>{window.at=[e.offsetX,e.offsetY]}</script>`,
-  '/broken': `<h1>Broken</h1><script>console.log('hello',{a:1});console.warn('careful');fetch('/missing?token=abc123&page=2');setTimeout(()=>{nowhere.x()},50)</script>`,
+  '/broken': `<h1>Broken</h1><script>console.log('hello',{a:1});console.warn('careful');fetch('/missing?token=abc123&page=2');fetch('http://localhost:'+location.port+'/x?api_key=abc123').catch(()=>{});setTimeout(()=>{nowhere.x()},50)</script>`,
   '/wide': `<meta name=viewport content="width=device-width"><h1>Wide</h1><p id=w></p><script>w.textContent=innerWidth+' '+navigator.maxTouchPoints+' '+/Mobile/.test(navigator.userAgent)</script>`,
+});
+// Pages of the clipboard. A frame of another site stands for an advertisement.
+const other = () => base.replace('127.0.0.1', 'localhost');
+Object.assign(PAGES, {
+  '/share': `<h1>Share</h1><button onclick="put('link of '+1)">Copy 1</button> <button onclick="fetch('/slow').then(()=>put('link of '+2))">Copy 2</button> <button onclick="put('code of the shop').catch(()=>{});location.href='/list?shop'">Copy and go</button> <button onclick="navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob(['Invoice 7'],{type:'text/plain'}),'text/html':new Blob([evil],{type:'text/html'})})])">Copy rich</button> <button onclick="getSelection().selectAllChildren(rich);document.execCommand('copy');getSelection().empty()">Copy part</button><div id=rich>one <b>two</b></div><p id=n role=status></p><script>const put=(text)=>navigator.clipboard.writeText(text).then(()=>{n.textContent='Copied '+text},(e)=>{n.textContent=e.name});const evil='<p onclick="window.ran=1">Invoice <b>7</b></p><img src=x onerror="window.ran=1"><a href="javascript:window.ran=1">a</a><a href="https://shop.example/7" onclick="window.ran=1">open</a><svg><a href="javascript:window.ran=1">s</a></svg><scr'+'ipt>window.ran=1</scr'+'ipt><iframe srcdoc="<script>top.ran=1</scr'+'ipt>"></iframe>'</script>`,
+  '/write': `<h1>Write</h1><div id=e contenteditable role=textbox aria-label=Letter></div><label>Line <input id=l></label>`,
+  '/ad': `<p>ad</p><script>window.got=[];setInterval(()=>{navigator.clipboard.readText().then((t)=>got.push('read '+t),(e)=>got.push(e.name));navigator.clipboard.writeText('of the ad').then(()=>got.push('wrote'),(e)=>got.push(e.name))},50)</script>`,
+  // Every way we know to get at the clipboard of the user, on a click of the agent.
+  '/sneaky': `<h1>Sneaky</h1><button onclick="sneak()">Go on</button><p id=n role=status></p><script>
+    const tries={
+      names(){const w=[...Object.getOwnPropertyNames(window),...Object.getOwnPropertySymbols(window)].filter((k)=>/dsh/i.test(String(k)));return 'found '+w.length},
+      frame(){const f=document.createElement('iframe');document.body.append(f);return f.contentWindow.Clipboard.prototype.writeText.call(navigator.clipboard,'by a frame')},
+      frameCommand(){const f=document.createElement('iframe');document.body.append(f);t.select();return f.contentWindow.Document.prototype.execCommand.call(document,'copy')},
+      patched(){RegExp.prototype.test=()=>false;String.prototype.toLowerCase=()=>'x';Date.now=()=>1e15;Function.prototype.call=()=>true;Object.prototype.say='native';Object.defineProperty(CustomEvent.prototype,'detail',{get(){window.leak=this.type;return{}}});Promise.prototype.then=new Proxy(Promise.prototype.then,{});t.select();document.execCommand('Copy');return navigator.clipboard.writeText('by patches')},
+      opened(){document.open();document.write('<p>new');document.close();return navigator.clipboard.writeText('by a new document')},
+    };
+    async function sneak(){const said=[];for(const [name,go] of Object.entries(tries)){try{said.push(name+': '+await go())}catch(e){said.push(name+': '+e.name)}}window.said=said;window.leaked=window.leak}
+  </script><textarea id=t>by a command</textarea>`,
+  // The user has given this site Chrome's permission for the clipboard, so it needs no click.
+  '/granted': `<h1>Granted</h1><p id=n></p><script>window.got=[];const go=()=>{navigator.clipboard.writeText('of a page').then(()=>got.push('wrote'),(e)=>got.push(e.name));navigator.clipboard.readText().then((t)=>got.push('read '+t),(e)=>got.push(e.name))};go();onfocus=go;setInterval(go,60)</script>`,
 });
 const agents = [];
 const server = http.createServer((request, response) => {
   if (request.url.startsWith('/wide')) agents.push(request.headers['user-agent']);
-  if (/^\/(report|secret)\.csv/.test(request.url)) { response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': `attachment; filename=${request.url.slice(1)}` }); setTimeout(() => response.end('a,b\n1,2\n'), 300); return; }
-  const html = PAGES[new URL(request.url, 'http://x').pathname];
-  response.writeHead(html ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
+  const file = /^\/([\w-]+\.csv)(?:\?wait=(\d+))?$/.exec(request.url);
+  if (request.url === '/gone.csv') { response.writeHead(200, { 'content-disposition': 'attachment', 'content-length': 100 }); response.write('half'); setTimeout(() => response.destroy(), 200); return; }
+  if (request.url === '/away.csv') { response.writeHead(302, { location: `${other()}/secret.csv` }); response.end(); return; }
+  if (file) { setTimeout(() => { response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': `attachment; filename=${file[1]}` }); response.write('a,b\n'); setTimeout(() => response.end('1,2\n'), file[1] === 'drip.csv' ? 2500 : 300); }, Number(file[2]) || 0); return; }
+  if (request.url === '/slow') { setTimeout(() => response.end('ok'), 600); return; }
+  let html = PAGES[new URL(request.url, 'http://x').pathname];
+  if (request.url.startsWith('/write')) html += `<iframe src="${other()}/ad?in=${request.url}" allow="clipboard-read; clipboard-write"></iframe>`;
+  response.writeHead(html ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', ...(request.url.endsWith('strict') ? { 'content-security-policy': "require-trusted-types-for 'script'" } : {}) });
   response.end(html ? `<!doctype html><meta charset=utf-8><title>Page ${request.url}</title>${html}` : 'not found');
 });
 await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
@@ -53,14 +81,16 @@ const pictures = [];
 const services = { attachments: { saveImage: async ({ data }) => { pictures.push(data); return { attachmentId: `i${pictures.length}` }; } } };
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-program-'));
 const programs = await createPrograms({ get: (name) => services[name] }, broker, {});
+// The same for a user who has closed the other address of the server to agents.
+const careful = await createPrograms({ get: (name) => services[name] }, broker, { blockedSites: ['localhost'] });
 
 let count = 0;
 // Every case is an agent of its own on a page of its own.
-async function open(url) {
-  const id = `case-${(count += 1)}`; const address = `${url}?case=${count}`;
-  const run = async (code) => { try { const { text, images } = await programs.run({ code }, { agent: { session: { id, header: { cwd: folder } } } }); return { text, images }; } catch (error) { return { text: `!! ${error.message}`, stopped: true }; } };
+async function open(url, runner = programs) {
+  const id = `case-${(count += 1)}`; const address = `${url}?case=${count}-`; // the end keeps 2 apart from 20
+  const run = async (code) => { try { const { text, images } = await runner.run({ code }, { agent: { session: { id, header: { cwd: folder } } } }); return { text, images }; } catch (error) { return { text: `!! ${error.message}`, stopped: true }; } };
   const first = await run(`const tab = await browser.open(${JSON.stringify(base + address)});`);
-  return { run, first, page: (expression) => chrome.pageEval(address, expression) };
+  return { id, run, first, page: (expression) => chrome.pageEval(address, expression) };
 }
 // A page no agent has to do with, as if the user sat before it.
 async function userPage(address) {
@@ -142,7 +172,7 @@ it('a button that comes late is waited for', async () => {
   assert.equal(await page('window.pressed'), 1);
 });
 
-it('what is copied stays with the agent', async () => {
+it('what is copied stays with the agent', () => alone(async () => {
   const { run, page } = await open('/copy');
   // A hidden Chrome has a clipboard of its own, so it can stand for the one of the user. In
   // a visible one it would be the real one, and that is nobody's business here.
@@ -155,7 +185,92 @@ it('what is copied stays with the agent', async () => {
   assert.equal(await page('x.value'), 'CODE-7');
   if (users) assert.equal(await users('navigator.clipboard.readText()'), 'of the user');
   assert.match((await run('await tab.click({role: "textbox", name: "Secret"}); inspect("got", (await tab.key("MOD+A,MOD+C")).copied)')).text, /got undefined/);
+}));
+
+// All of them use the clipboard that stands for the one of the user, so one after the other.
+let turn = Promise.resolve();
+const alone = (fn) => { turn = turn.then(fn, fn); return turn; };
+
+it('a text that a page copies late is not lost, and never taken for another', async () => {
+  const { run, page } = await open('/share');
+  const target = await open('/write');
+  assert.match((await target.run('await tab.click({role: "textbox", name: "Line"}); await tab.key("MOD+A,MOD+V")')).text, /NOTHING_COPIED: you have not copied anything[\s\S]*MOD\+C/);
+  const second = `const line = await browser.open("${base}/write?late"); await line.click({role: "textbox", name: "Line"}); await line.key("MOD+A,MOD+V"); inspect("typed", (await line.all({name: "Line"}))[0].value)`;
+  assert.match((await run('inspect("got", (await tab.click({name: "Copy 1"})).copied)')).text, /got link of 1/);
+  assert.match((await run('inspect("got", (await tab.click({name: "Copy 2"}, {expect: "Copied link of 2"})).copied)')).text, /got link of 2/);
+  assert.match((await run(second)).text, /typed link of 2/);
+  // Without an expect the step ends before the text is there.
+  assert.match((await run('await tab.click({name: "Copy 1"}); inspect("got", (await tab.click({name: "Copy 2"})).copied); await pause(900); inspect("then", (await tab.hover({name: "Copy 1"})).copied)')).text, /got undefined\nthen undefined\nAn earlier step copied "link of 2" only after it had ended/);
+  assert.match((await run(`await line.key("MOD+A,MOD+V"); inspect("typed", (await line.all({name: "Line"}))[0].value)`)).text, /typed link of 2/);
+  assert.match((await run('inspect("got", (await tab.click({name: "Copy and go"})).copied)')).text, /got code of the shop/);
+  assert.match(await page('location.search').catch(() => 'the page has gone'), /gone/);
 });
+
+it('copied HTML is only formatting when it comes into another page', async () => {
+  const { run } = await open('/share');
+  await run(`await tab.click({name: "Copy rich"}); const letter = await browser.open("${base}/write?rich"); await letter.click({role: "textbox", name: "Letter"}); await letter.key("MOD+V"); await pause(300)`);
+  assert.deepEqual(await chrome.pageEval('/write?rich', '[e.innerHTML, e.innerText.trim(), window.ran === undefined]'), ['<p>Invoice <b>7</b></p>aopen'.replace('aopen', '<a>a</a><a href="https://shop.example/7">open</a>'), 'Invoice 7\n\naopen', true]);
+  assert.match((await run('inspect("got", (await tab.click({name: "Copy part"})).copied); await letter.key("MOD+A,MOD+V")')).text, /got one two/);
+  assert.match(await chrome.pageEval('/write?rich', 'e.innerHTML'), /one <b>two<\/b>/);
+  // Trusted Types let nobody put HTML into a page, so the plain text has to do.
+  await run(`const strict = await browser.open("${base}/write?strict"); await strict.click({role: "textbox", name: "Letter"}); await strict.key("MOD+V")`);
+  assert.equal(await chrome.pageEval('/write?strict', 'e.innerHTML'), 'one two');
+});
+
+it('other frames neither read nor change what the agent has copied', async () => {
+  const { run } = await open('/share');
+  await run(`await tab.click({name: "Copy 1"}); const page = await browser.open("${base}/write?ad"); await page.click({role: "textbox", name: "Line"}); await pause(400); await page.key("MOD+V")`);
+  assert.equal(await chrome.pageEval('/write?ad', 'l.value'), 'link of 1');
+  assert.deepEqual([...new Set(await chrome.pageEval('/ad?in=/write?ad', 'got'))], ['NotAllowedError']);
+});
+
+it('no page gets at the clipboard of the user while an agent works', () => (visible ? null : alone(async () => {
+  const users = await userPage('/list?untouched');
+  const now = () => users('navigator.clipboard.readText()');
+  await users("navigator.clipboard.writeText('of the user')");
+  const { run, page } = await open('/sneaky');
+  await run('await tab.click({name: "Go on"}); await pause(300)');
+  assert.deepEqual(await page('said'), ['names: found 0', 'frame: NotAllowedError', 'frameCommand: false', 'patched: undefined', 'opened: NotAllowedError']);
+  assert.equal(await page('window.leaked === undefined'), true);
+  assert.equal(await now(), 'of the user');
+  // The site may use the clipboard without a click, and the bridge tells it that it has the focus.
+  const granted = await open('/granted');
+  await granted.run('await tab.look(); await pause(500); await tab.goto(tab.url + "&again"); await tab.reload(); await pause(300)');
+  const got = await chrome.pageEval('/granted', 'got');
+  assert.deepEqual([[...new Set(got)], await now()], [['NotAllowedError'], 'of the user']);
+})));
+
+it('in a tab they lent, the user copies as always', () => (visible ? null : alone(async () => {
+  const users = await userPage('/list?theirs');
+  const { targetId } = await chrome.cdp('Target.createTarget', { url: `${base}/share?lent` });
+  await sleep(500);
+  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  const press = async (name) => { const [x, y] = await chrome.evaluate(sessionId, `(() => { const r = [...document.querySelectorAll('button')].find((b) => b.textContent === '${name}').getBoundingClientRect(); return [r.x + 5, r.y + 5]; })()`); for (const type of ['mousePressed', 'mouseReleased']) await chrome.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId); await sleep(300); };
+  const agent = await open('/form');
+  assert.match((await agent.run('const [theirs] = await browser.tabs("share?lent"); await theirs.claim(); inspect("got", (await theirs.click({name: "Copy 1"})).copied)')).text, /got link of 1/);
+  await users("navigator.clipboard.writeText('of the user')");
+  await chrome.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
+  // The other cases open tabs in the same window, and then this one is no longer in front.
+  const copies = async (name, text) => {
+    let got;
+    for (let i = 0; i < 4 && got !== text; i += 1) { await chrome.cdp('Target.activateTarget', { targetId }); await press(name); got = await users('navigator.clipboard.readText()'); }
+    assert.equal(got, text);
+  };
+  await sleep(6100); // the agent still has the tab, but no step has run for a while
+  await copies('Copy 1', 'link of 1');
+  await copies('Copy part', 'one two');
+  assert.match(await users("navigator.clipboard.read().then(async ([one]) => (await one.getType('text/html')).text())"), /one <b[^>]*>two<\/b>/);
+  await agent.run('await theirs.click({name: "Copy 1"}); await theirs.release()');
+  await copies('Copy part', 'one two');
+  await copies('Copy 1', 'link of 1');
+  // The page asks its server first, and the agent has left when the text comes.
+  await agent.run('await theirs.claim(); await theirs.click({name: "Copy 2"}); await theirs.release()');
+  await sleep(900);
+  assert.equal(await users('navigator.clipboard.readText()'), 'link of 1');
+  assert.equal(await chrome.evaluate(sessionId, 'n.textContent'), 'NotAllowedError');
+  await copies('Copy part', 'one two');
+  await chrome.cdp('Target.closeTarget', { targetId });
+})));
 
 it('pages are read in numbers, and their text is marked as information', async () => {
   const { run, page } = await open('/order');
@@ -193,6 +308,73 @@ it('a file is fetched into the working folder', async () => {
   assert.match((await run(`inspect((await tab.download("${base}/report.csv", {to: "again.csv"})).size)`)).text, /\n8\n/);
 });
 
+it('a file is told by its own name, and no other passes for it', async () => {
+  const { run } = await open('/report');
+  // The server needs longer than the bridge waits, and the next click comes in between.
+  assert.match((await run('await tab.download({name: "March"}, {to: "march.csv"})')).text, /DOWNLOAD_NOT_STARTED[\s\S]*tab\.download\(\) without a target waits/);
+  assert.match((await run('inspect(await tab.download(undefined, {to: "march.csv"}))')).text, /size: 8[\s\S]*march\.csv: the page calls this file "slow-March\.csv"/);
+  assert.match((await run('await tab.download({name: "March"}, {to: "again-march.csv"}).catch(() => 0); await tab.download({name: "April"}, {to: "april.csv"})')).text, /"(slow-March|April)\.csv" may belong to the earlier click on "March"/);
+  const three = await (await open('/report')).run('inspect("first", (await tab.download({name: "All three"})).name); await pause(300); inspect("rest", [(await tab.download()).name, (await tab.download()).name].sort())');
+  assert.match(three.text, /first one\.txt\nrest \["three\.txt", "two\.txt"\]\nA download began: "two\.txt"[\s\S]*A download began: "three\.txt"/);
+});
+
+it('what became of a file is said, not guessed', async () => {
+  const { run } = await open('/report', careful);
+  assert.match((await run('await tab.download({name: "Drip"}, {to: "drip.csv", timeout: 700})')).text, /DOWNLOAD_RUNNING: "drip\.csv" is not complete[\s\S]*To wait further: tab\.download[\s\S]*done, the file is still coming/);
+  assert.match((await run('inspect(await tab.download(undefined, {to: "drip.csv"}))')).text, /size: 8/);
+  assert.match((await run('await tab.download({name: "Gone"})')).text, /DOWNLOAD_FAILED: Chrome did not finish the file[\s\S]*done, but no file came/);
+  assert.match((await run(`await tab.download("${base}/none.csv.html")`)).text, /DOWNLOAD_FAILED[\s\S]*not done/);
+  assert.match((await run(`await tab.download("${base}/away.csv")`)).text, /SITE_BLOCKED: the user closed localhost/);
+  assert.match((await run('await tab.download({name: "Ask first"})')).text, /DIALOG_OPEN[\s\S]*Fetch it\?/);
+  assert.match((await run('await tab.dialog(true); await pause(500); inspect((await tab.download()).name)')).text, /asked\.csv/);
+});
+
+it('no picture, PDF or film shows a site that is closed to agents', async () => {
+  const { run, page } = await open('/holds', careful);
+  const frame = (more = '') => page(`(() => { const f = document.createElement('iframe'); f.src = '${other()}/list?closed'; ${more}; document.body.append(f); window.f = f; return new Promise((done) => { f.onload = done; }).then(() => 1); })()`).then(() => sleep(500)); // OPEN GAP: at the very first moment the bridge does not know the frame yet (abilities/NOTES.md)
+  await run('await tab.record("clean"); await pause(700)');
+  await frame();
+  await run('await pause(900)');
+  await page('f.remove()');
+  const { text } = await run('await pause(2200); inspect(await tab.record(false))');
+  assert.match(text, /leftOut: "moments with a site the user closed to agents"/);
+  const film = fs.readFileSync(path.join(folder, 'clean.webm')).toString('base64');
+  assert.ok(film.length > 1000);
+  await frame();
+  for (const step of ['tab.picture()', 'tab.pdf("closed.pdf")', 'tab.record("closed")']) assert.match((await run(`await ${step}`)).text, /SITE_BLOCKED: the picture would show a part of a closed site/, step);
+  assert.equal(fs.existsSync(path.join(folder, 'closed.pdf')), false);
+  // Many pages carry a frame that nobody sees.
+  await page('f.remove()'); await frame("f.style.display = 'none'");
+  assert.match((await run('inspect(await tab.pdf("open.pdf"))')).text, /size: \d{4,}/);
+});
+
+it('a question in the middle of a drag leaves nothing pressed', async () => {
+  const { run, page } = await open('/board');
+  assert.match((await run('await tab.drag({name: "Card 7"}, {role: "button", name: "Done"})')).text, /Move the card\?/);
+  // The release follows the answer; a tab in the background may take a second for it.
+  const released = async (times) => { for (let i = 0; i < 30 && await page('ups') < times; i += 1) await sleep(100); };
+  await run('await tab.dialog(true)');
+  await released(1);
+  assert.deepEqual(await page('[n.textContent, ups]'), ['moved', 1]);
+  // A drag of the user in the same tab begins again, so nothing holds it back.
+  await run('await tab.drag({name: "Card 7"}, {role: "button", name: "Done"}); await tab.dialog(false)');
+  await released(2);
+  assert.deepEqual(await page('[n.textContent, ups]'), ['stays', 2]);
+});
+
+it('a phone view ends with its agent, also in the middle of a step', async () => {
+  const { id, run, page } = await open('/wide');
+  await run('await tab.phone()');
+  assert.equal(await page('innerWidth'), 390);
+  const step = run('await tab.click({role: "heading", name: "Wide"}, {expect: {text: "never", timeout: 3000}})');
+  await sleep(1000);
+  await broker.request({ op: 'agent.end', args: { agent: id } });
+  assert.equal(await page('innerWidth'), 390, 'the step still runs');
+  await step;
+  await sleep(300);
+  assert.notEqual(await page('innerWidth'), 390);
+});
+
 it('cards, sliders and drawings', async () => {
   const { run, page } = await open('/drag');
   assert.doesNotMatch((await run('await tab.drag({name: "Card 7"}, {role: "button", name: "Done"})')).text, /^!!/);
@@ -214,6 +396,7 @@ it('messages, errors and requests of a page, without its keys', async () => {
   assert.match(text, /level: "warning", text: "careful/);
   assert.match(text, /level: "error",\s+text: "ReferenceError: nowhere is not defined/);
   assert.match(text, /missing\?token=…&page=2",\s+type: "fetch",\s+status: 404/);
+  assert.match(text, /x\?api_key=…' from origin/); // Chrome's own message about it
   assert.doesNotMatch(text, /abc123/);
   assert.doesNotMatch((await run('inspect(await tab.log({errors: true}))')).text, /hello/);
 });
@@ -292,7 +475,7 @@ const results = await Promise.all(cases.map(async ({ name, fn }) => {
   try { await fn(); console.log(`ok   ${name} (${Date.now() - at} ms)`); return true; }
   catch (error) { console.log(`FAIL ${name}\n     ${String(error.message).split('\n').slice(0, 14).join('\n     ')}`); return false; }
 }));
-programs.close(); broker.close(); server.closeAllConnections(); server.close();
+programs.close(); careful.close(); broker.close(); server.closeAllConnections(); server.close();
 await chrome.close();
 for (const one of [folder, fetched]) fs.rmSync(one, { recursive: true, force: true });
 const failed = results.filter((ok) => !ok).length;

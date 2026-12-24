@@ -31,11 +31,11 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `extension/src/commands.js` | What each request does; order within a tab; honest outcomes |
 | `extension/src/owners.js` | Who controls which tab; groups and badges |
 | `extension/src/policy.js` | Sites the user closed or made read-only, for pages, frames and redirects |
-| `extension/src/new-tabs.js` | Tabs and windows a page opens; gives the user their place back |
+| `extension/src/new-tabs.js` | Tabs and windows a page opens; gives the user their place back; whether something in a tab is the agent's doing |
 | `extension/src/debugger.js` | Debugger sessions, dialogs, frames, focus emulation |
 | `extension/src/snapshot.js` | The outline with references |
 | `extension/src/targets.js` | Finds an element by role, name and row at the moment of a step |
-| `extension/src/clipboard.js` | The clipboard of an agent, apart from the one of the user |
+| `extension/src/clipboard.js` | The clipboard of an agent, apart from the one of the user; the hold on the functions of a page |
 | `extension/src/abilities/` | Downloads, dragging, messages and requests, phone view, PDF; one file each ([NOTES.md](extension/src/abilities/NOTES.md)) |
 | `extension/src/same.js` | Whether a row or card is still the one the agent saw |
 | `extension/src/requests.js` | Whether a sent form brought the page; survives a new session |
@@ -107,9 +107,11 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 15. **A refusal must have a way on.** A check that never passes is as bad as none: the agent
     can neither act nor leave. Each one names the next step, and the tests take that step.
 16. **The clipboard of the computer belongs to the user.** Keys for copy and paste are carried
-    out as page events, and while an agent works in a tab, the clipboard functions of the page
-    lead to a clipboard of that agent. A real `MOD+C` would replace what the user copied a
-    minute ago, and a "Paste" button would hand it to a page.
+    out as page events, and as long as the bridge gives a page the focus, the clipboard
+    functions of the page lead to a clipboard of the agent. A real `MOD+C` would replace what
+    the user copied a minute ago, and a "Paste" button would hand it to a page. These
+    functions allow a page no more than Chrome does, and the page finds nothing in them to
+    read or to switch off. HTML goes into another page only as formatting.
 17. **An element named by words must be the only one that fits.** Whole words count, and words
     that once were a whole cell or label keep meaning exactly that: "B-3" is not "B-30", and
     when "Anna Berg" is gone, "Anna Berg-Lind" does not take the place.
@@ -127,6 +129,13 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | With `Input.setInterceptDrags` the browser's own drag stays inside the page | `abilities/drag.js` |
 | `Runtime.enable` and `Log.enable` repeat the messages of the present page | `abilities/log.js` |
 | Phone view ends with the debugger session | `tab.keep` |
+| With the emulated focus a site that has the permission for the clipboard reads and writes it from a background tab, without a click | `beforeFocus`, `clipboard.js` |
+| A click counts for five seconds, for its frame, the pages around it and other frames of the same origin | `carry` in `clipboard.js` |
+| `Page.addScriptToEvaluateOnNewDocument` works only while the `Page` domain is on in that session. Then it also runs in a frame that a page makes and uses in the same moment | `holdClipboard` |
+| `Runtime.addBinding` reaches new documents only while `Runtime` is on, which sends every console message along. So a page talks to the extension by events and a script in the world of the extension | `clipboard.js` |
+| `document.open()` takes the listeners of a window away in every world | `hold`, `watchFrames` |
+| Trusted Types also hold in the world that the debugger makes: there `DOMParser` and `insertHTML` throw | `put` in `clipboard.js` |
+| `Page.startScreencast` fails while one runs, and a still page sends one picture after each start | `abilities/video.js` |
 | `DOM.getContentQuads` counts from the viewport, `DOM.getNodeForLocation` from the top of the document | `tryPoints` |
 | A command does not return while a page dialog is open | `send` ends early when a dialog opens |
 | A frame from another site has its own session and coordinates; the top session cannot click into it from a background tab | `frames.js` |

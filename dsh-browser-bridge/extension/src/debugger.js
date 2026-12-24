@@ -14,14 +14,16 @@ const COMMAND_MS = 20000; // a computer busy with builds may need seconds for on
 
 const tabs = new Map(); // tabId -> TabSession
 let onStoppedByUser = () => {};
-let onSessionChange = () => {};
 let onDialog = () => {};
-
 let onSessionStart = () => {};
+let onSessionEnd = () => {};
+let beforeFocus = () => {};
+
 export function configureDebugger(handlers) {
   onSessionStart = handlers.onSessionStart || onSessionStart;
+  onSessionEnd = handlers.onSessionEnd || onSessionEnd;
+  beforeFocus = handlers.beforeFocus || beforeFocus;
   onStoppedByUser = handlers.onStoppedByUser || onStoppedByUser;
-  onSessionChange = handlers.onSessionChange || onSessionChange;
   onDialog = handlers.onDialog || onDialog;
 }
 
@@ -44,6 +46,7 @@ class TabSession {
     this.frameNews = 0;          // grows whenever a frame comes or changes its page
     this.busy = 0;
     this.keep = new Set();       // what in this tab lasts only as long as the session
+    this.leaving = false;        // control has ended; the session goes with the last call
     this.recording = null;       // the film that is being made of it (abilities/video.js)
     this.hearers = new Set();    // abilities that listen to the events of this tab
     this.idleTimer = null;
@@ -121,8 +124,19 @@ export async function withSession(tabId, fn) {
   try { return await fn(tab); }
   finally {
     tab.busy -= 1;
-    if (!tab.gone && tab.busy === 0) scheduleDetach(tab);
+    if (!tab.gone && tab.busy === 0) { if (tab.leaving) detach(tabId); else scheduleDetach(tab); }
   }
+}
+
+// The control of a tab has ended. What it kept belonged to that agent and ends now, and the
+// session as soon as nobody reads here any more. A phone view or a film without an owner
+// would hold the session, and with it Chrome's bar over the tab of the user, for ever.
+export async function letGo(tabId) {
+  const tab = tabs.get(tabId);
+  if (!tab) return;
+  tab.keep.clear();
+  tab.recording = null;
+  if (tab.busy) tab.leaving = true; else await detach(tabId);
 }
 
 function scheduleDetach(tab) {
@@ -143,7 +157,6 @@ async function open(tabId) {
     if (tabs.get(tabId) === tab) tabs.delete(tabId);
     throw error;
   }
-  onSessionChange(tabId);
   return tab;
 }
 
@@ -194,7 +207,7 @@ function end(tab, reason) {
   clearTimeout(tab.idleTimer);
   if (tabs.get(tab.tabId) === tab) tabs.delete(tab.tabId);
   tab.interrupt(reason);
-  onSessionChange(tab.tabId);
+  onSessionEnd(tab);
 }
 
 // Makes the page behave as the focused, visible one without activating the tab:
@@ -202,6 +215,7 @@ function end(tab, reason) {
 // ignores clicks and keys in a background tab of a visible window.
 export async function emulateFocus(tab) {
   if (tab.focusEmulated) return;
+  await beforeFocus(tab);
   await send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true });
   tab.focusEmulated = true;
 }

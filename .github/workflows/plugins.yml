@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: 22
       - name: Tests without a browser
-        run: node --test dsh-browser-bridge/test/unit.test.mjs dsh-browser-bridge/test/program.test.mjs dsh-browser-bridge/test/history.test.mjs bootstrap/test/repository.test.mjs bootstrap/test/dsh-plugins.test.mjs
+        run: node --test dsh-browser-bridge/test/unit.test.mjs dsh-browser-bridge/test/program.test.mjs dsh-browser-bridge/test/history.test.mjs dsh-browser-bridge/test/abilities.test.mjs bootstrap/test/repository.test.mjs bootstrap/test/dsh-plugins.test.mjs
       - name: Artifact panel
         shell: bash
         run: node --test artifact-panes/test/*.test.mjs

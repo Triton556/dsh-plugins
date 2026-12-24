@@ -159,6 +159,7 @@ export async function stopByUser() {
   }
   save();
   await Promise.all(freed.map(mark));
+  return freed;
 }
 
 export function assertNotStopped(owner) {

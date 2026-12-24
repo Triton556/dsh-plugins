@@ -1,8 +1,8 @@
 # Abilities
 
 Downloads, dragging, messages and requests of a page, phone view, PDF, video, browsing
-history. Each is one file that
-brings its own commands and, if it listens to a tab, a `session(tab)` function. `index.js`
+history. Each is one file that brings its own commands and, where needed, `session(tab)` to
+listen to a tab and `agentEnded(agentId)` to let go of what it kept for an agent. `index.js`
 names them; nothing else in the extension knows of them, so one can be taken out again.
 
 To add one: the file here, a function in `plugin/program/api.js`, its command in `OPS` of
@@ -15,17 +15,34 @@ What must stay true:
   hold the queue of the tab, the control by one agent, and the site rules.
 - **A download belongs to a tab only through the debugger event.** Chrome's list of downloads
   has no tab. `Page.downloadWillBegin` and the entry in the list come within a millisecond.
+- **Which click a file belongs to is not known, only when it began.** So the answer tells the
+  name the page gave it and all files of the step. A click whose file did not come in time is
+  remembered: the next file may belong to it, and that is said.
+- **What the user fetches in a tab they lent stays theirs.** Only a file that began during a
+  step is taken out of the download folder. One that came later for a waiting click is copied.
+- **What became of a file or a film is a known outcome** (`data.settled`, with `clicked` when a
+  click was sent). `UNCERTAIN` would send the agent to a page that knows nothing of it.
 - **A file is moved into the working folder by the plugin, not by Chrome.** An extension cannot
   choose the folder. Nothing is written over; if the name exists, the step is refused before
   the click.
 - **The browser's own drag is always held back** (`Input.setInterceptDrags`). Otherwise Chrome
   starts a real drag on the user's screen.
-- **Addresses lose the values of keys** before they reach an agent (`withoutSecrets`), and
-  headers and bodies of requests are not read at all.
+- **A step undoes what it switched on or pressed, on every way out**, also when a question of
+  the page cuts it short: then right after the answer (`whenAnswered`).
+- **Whatever shows a page as a picture asks `assertNothingClosed` first**: picture, PDF and
+  film. A film goes on asking, leaves out the moments with a closed site, and says so.
+  Open gap: a frame of another site that has just loaded is not in `listFrames` yet. A
+  picture taken in that moment went through in 5 of 12 trials, the next one never.
+- **Addresses lose the values of keys** before they reach an agent (`withoutSecrets`), after
+  "?", "#" and before "@", also those inside messages. Headers and bodies of requests are not
+  read at all. The address of an open tab itself is shown as it is.
 - **An object in a console message is written out with `throwOnSideEffect`**, so looking at it
   cannot run code of the page.
 - **A phone tab and a tab that is filmed keep their debugger session** (`tab.keep`), because
-  Chrome ends both together with it.
+  Chrome ends both together with it. That belongs to the agent: when its control ends, for
+  whatever reason, `letGo` clears it.
+- **A film is kept until it was fetched**, and no longer than some minutes after the last
+  request or the end of its agent. A program that was stopped can ask for it again.
 - **A film keeps the last picture of every short moment.** Taking every fourth picture lost the
   one before a pause, and with it what a click had done.
 - **The history is opened by the user alone**, in the options of the extension, where Chrome

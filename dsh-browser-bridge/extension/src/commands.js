@@ -1,13 +1,13 @@
 // What each request from DSH does. Requests to one tab run one after another in
 // the order they arrived; different tabs run side by side.
 
-import { abilityCommands } from './abilities/index.js';
+import { abilitiesAgentEnded, abilityCommands } from './abilities/index.js';
 import { begunSince } from './abilities/downloads.js';
-import { copiedBy, forgetClipboard, holdClipboard } from './clipboard.js';
+import { forgetClipboard, holdClipboard, takeCopied } from './clipboard.js';
 import { commentCommands, makeWay, waitingComments } from './comments/index.js';
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
-import { current, detach, emulateFocus, send, withSession } from './debugger.js';
+import { current, emulateFocus, letGo, send, withSession } from './debugger.js';
 import { cardsBefore, changesSince, forgetSnapshots, itemOf, resolveRef, takeSnapshot } from './snapshot.js';
 import { findFields, findTarget, forgetTargets, hasActed, look } from './targets.js';
 import { assertFrameAllowed } from './frames.js';
@@ -99,6 +99,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
     actionStarts(tabId);
     return withSession(tabId, async (tab) => {
       tab.policy = policy;
+      tab.leaving = false; // somebody works here again
       if (expect) await checkWish(tab, expect);
       // Scrolling looks for something; it does not bring it about.
       const before = expect && request.op !== 'scroll' && await alreadySo(tab, expect);
@@ -106,7 +107,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       const began = Date.now();
       await makeWay(tab.tabId);
       await holdFileDialogs(tab);
-      if (request.op !== 'navigate') await holdClipboard(tab, owner);
+      if (request.op !== 'navigate') await holdClipboard(tab);
       let sent = false;
       let closed = false;
       // What a command already knows survives when a dialog or a closing tab cuts it short.
@@ -122,13 +123,9 @@ function actOnTab(request, run, { reachable = true } = {}) {
         }
       }
       const after = closed ? { closed: true } : await aftermath(tab, navigations, policy);
-      const copied = result.copied || (!closed && !after.closed && !tab.dialog && request.op !== 'navigate' ? await copiedBy(tab, owner) : undefined);
-      delete result.copied;
-      if (copied) after.copied = copied.slice(0, 5000);
-      const files = result.file ? [] : begunSince(tab, began);
-      if (files.length) after.downloads = files;
       const answer = { outcome: 'dispatched', tabId, ...result, after };
       if (!closed) await lookFor(tab, request.args.expect, job, answer, before);
+      Object.assign(after, besides(tab, began));
       if (request.args.program) hasActed(tab, owner);
       if (!closed) answer.changes = await whatChanged(tab, owner, after);
       // Also tabs that came late, after the answer to the previous action.
@@ -142,6 +139,13 @@ function actOnTab(request, run, { reachable = true } = {}) {
       throw new BridgeError('UNCERTAIN', `the page was requested, but nothing to work with has come${now ? `; the tab shows ${shown(now, policy).url || 'a site the user closed to agents'}${now.status === 'loading' ? ' and is still loading' : ''}` : ''}`, { next: 'It may be a download or a slow server. Look with browser_tabs before you ask for it again.' });
     }).finally(() => { actionEnds(tabId); releaseFileDialogs(tabId, owner); });
   });
+}
+
+// What a step brought besides the page: a text that was copied, files that began. Asked for
+// at the end, since a page may first ask its server.
+function besides(tab, began) {
+  const files = begunSince(tab, began);
+  return { ...takeCopied(tab, began), ...(files.length ? { downloads: files } : {}) };
 }
 
 async function openedTabs(tabId, policy) {
@@ -374,9 +378,7 @@ export const commands = {
   async release({ tabId, owner }) {
     await tabInfo(tabId);
     const released = await owners.release(tabId, owner);
-    // Another agent may be reading here; then the session ends by itself later.
-    const session = current(tabId);
-    if (released && !(session && session.busy) && !queues.has(tabId)) await detach(tabId);
+    if (released) await letGo(tabId);
     return { tabId, released };
   },
 
@@ -504,7 +506,7 @@ export const commands = {
     return {};
   }),
 
-  key: (request) => actOnTab(request, async (tab, sending) => ({ pressed: await pressKeys(tab, request.args.keys, sending, (pressed) => request.note({ pressed: [...pressed] }), request.owner, (copied) => request.note({ copied })) })),
+  key: (request) => actOnTab(request, async (tab, sending) => ({ pressed: await pressKeys(tab, request.args.keys, sending, (pressed) => request.note({ pressed: [...pressed] }), request.owner) })),
 
   navigate: (request) => {
     const { args, policy } = request;
@@ -531,6 +533,7 @@ export const commands = {
       return withSession(tabId, async (tab) => {
         tab.policy = policy;
         const { dialog, navigations } = tab;
+        const began = Date.now();
         actionStarts(tabId); // what follows the answer is the agent's doing
         if (!dialog) throw new BridgeError('NO_DIALOG', 'no dialog is open on this tab', { next: 'Go on with the page.' });
         await send(tab, 'Page.handleJavaScriptDialog', { accept: args.accept !== false, ...(args.text !== undefined ? { promptText: String(args.text) } : {}) }, { duringDialog: true });
@@ -541,6 +544,7 @@ export const commands = {
         const after = await aftermath(tab, navigations, request.policy);
         const answer = { outcome: 'dispatched', tabId, answered: { type: dialog.type, accept: args.accept !== false }, after };
         if (args.expect && (args.expect.text || args.expect.selector || args.expect.url)) await lookFor(tab, args.expect, job, answer, false);
+        Object.assign(after, besides(tab, began));
         answer.changes = await whatChanged(tab, owner, after);
         const newTabs = await openedTabs(tabId, policy);
         if (newTabs.length) after.newTabs = newTabs;
@@ -567,7 +571,7 @@ export const commands = {
     forgetSnapshots(undefined, args.agent);
     forgetTargets(undefined, args.agent);
     forgetClipboard(args.agent);
-    await Promise.all(freed.map((tabId) => (queues.has(tabId) ? null : detach(tabId))));
+    await Promise.all([...freed.map(letGo), abilitiesAgentEnded(args.agent)]);
     return { released: freed.length };
   },
 
