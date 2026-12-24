@@ -21,8 +21,8 @@ const DONE_MS = 60000;
 const LONGEST_MS = 90000;
 const RECENT_MS = 120000;
 
-const recent = []; // { id, at, url }
-chrome.downloads?.onCreated.addListener((item) => { recent.push({ id: item.id, at: Date.now(), url: item.finalUrl || item.url }); if (recent.length > 50) recent.shift(); });
+const recent = []; // { id, at, urls, taken }, what Chrome's list has got lately, of whomever
+chrome.downloads?.onCreated.addListener((item) => { recent.push({ id: item.id, at: Date.now(), urls: [item.url, item.finalUrl] }); if (recent.length > 50) recent.shift(); });
 
 // tab.downloads: { at, url, name, by, stays, id, fetched, running }. `by`: the agent it was
 // fetched for. What the user fetches in a tab they lent has none and is not touched.
@@ -54,12 +54,18 @@ export const begunSince = (tab, at) => tab.downloads.filter((one) => one.at >= a
 const listed = async (id) => (await chrome.downloads.search({ id }))[0];
 const nameOf = (item) => item.filename.split(/[\\/]/).pop();
 
+// The address decides, and every entry belongs to one file. Something else that begins in the
+// same second is the file of another agent or of the user, and a file that is fetched leaves the
+// download folder.
 async function entryOf({ at, url }) {
-  for (const until = Date.now() + TOGETHER_MS; Date.now() < until; await sleep(50)) {
-    const found = recent.filter((one) => Math.abs(one.at - at) < TOGETHER_MS).sort((a, b) => (b.url === url) - (a.url === url) || Math.abs(a.at - at) - Math.abs(b.at - at))[0];
-    if (found) return found.id;
+  for (const until = Date.now() + TOGETHER_MS; ; await sleep(50)) {
+    const near = recent.filter((one) => !one.taken && Math.abs(one.at - at) < TOGETHER_MS).sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at));
+    for (const one of near) {
+      const item = one.urls.includes(url) ? null : await listed(one.id); // an address may lead on after the beginning
+      if (!one.taken && (!item ? one.urls.includes(url) : [item.url, item.finalUrl].includes(url))) { one.taken = true; return one.id; }
+    }
+    if (Date.now() > until) throw new BridgeError('DOWNLOAD_FAILED', 'the page began a download, but Chrome has no file for it', { next: 'Chrome may have asked the user, or blocked several files at once.' });
   }
-  throw new BridgeError('DOWNLOAD_FAILED', 'the page began a download, but Chrome has no file for it', { next: 'Chrome may have asked the user, or blocked several files at once.' });
 }
 
 async function finished(begun, policy, job, waitMs) {

@@ -14,7 +14,9 @@ What must stay true:
 - **Commands that act go through `actOnTab`**, those that only read through `readTab`. These
   hold the queue of the tab, the control by one agent, and the site rules.
 - **A download belongs to a tab only through the debugger event.** Chrome's list of downloads
-  has no tab. `Page.downloadWillBegin` and the entry in the list come within a millisecond.
+  has no tab. `Page.downloadWillBegin` and the entry in the list come within a millisecond and
+  have the same address. Without that address nothing is taken: the nearest entry was once the
+  file of another agent.
 - **Which click a file belongs to is not known, only when it began.** So the answer tells the
   name the page gave it and all files of the step. A click whose file did not come in time is
   remembered: the next file may belong to it, and that is said.

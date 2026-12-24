@@ -8,6 +8,7 @@ import { clip, quietly, sleep } from '../util.js';
 
 const KEPT = 300;
 const REPLAY_MS = 200;
+const WRITTEN_MS = 5000; // a busy page takes its time to write out an object
 
 // Addresses often carry keys, and messages carry addresses. Their values are nobody's
 // business in a chat, so this goes over every text on its way there. A name counts by its
@@ -53,7 +54,7 @@ const LEVEL = { warning: 'warning', error: 'error', assert: 'error', info: 'info
 async function said(tab, value, sessionId) {
   if (value.value !== undefined) return typeof value.value === 'string' ? value.value : JSON.stringify(value.value);
   if (value.objectId && value.type === 'object' && !['error', 'node', 'regexp', 'date', 'promise'].includes(value.subtype)) {
-    const answer = await quietly(() => send(tab, 'Runtime.callFunctionOn', { objectId: value.objectId, functionDeclaration: 'function () { return JSON.stringify(this); }', returnByValue: true, throwOnSideEffect: true }, { sessionId, timeoutMs: 1000 }));
+    const answer = await quietly(() => send(tab, 'Runtime.callFunctionOn', { objectId: value.objectId, functionDeclaration: 'function () { return JSON.stringify(this); }', returnByValue: true, throwOnSideEffect: true }, { sessionId, timeoutMs: WRITTEN_MS }));
     if (answer && answer.result && typeof answer.result.value === 'string') return clip(answer.result.value, 300);
   }
   return value.unserializableValue || value.description || value.type;

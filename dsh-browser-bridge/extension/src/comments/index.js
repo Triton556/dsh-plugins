@@ -12,7 +12,7 @@ import { quietly, sleep } from '../util.js';
 
 // A picker answers at once, but not on a busy computer or in a page that hangs.
 const LEAVE_MS = 3000;
-const HIDE_MS = 1000;
+const HIDE_MS = 3000;
 
 // The user was told that a comment waits, so it outlives Chrome, a reload and an update.
 const read = async () => (await chrome.storage.local.get('comments')).comments || [];

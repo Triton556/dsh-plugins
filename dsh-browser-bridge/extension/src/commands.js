@@ -555,13 +555,14 @@ export const commands = {
         await send(tab, 'Page.handleJavaScriptDialog', { accept: args.accept !== false, ...(args.text !== undefined ? { promptText: String(args.text) } : {}) }, { duringDialog: true });
         for (let i = 0; i < 20 && tab.dialog === dialog; i += 1) await sleep(25);
         if (tab.dialog === dialog) tab.dialog = null;
+        await tab.undoing; // the step that the question cut short lets go of the mouse
         // Leaving the page starts only after the answer.
         if (dialog.type === 'beforeunload' && args.accept !== false) for (let i = 0; i < 40 && tab.navigations === navigations; i += 1) await sleep(50);
-        const after = await aftermath(tab, navigations, request.policy);
+        const after = await aftermath(tab, navigations, request.policy, args.expect ? undefined : began);
         const answer = { outcome: 'dispatched', tabId, answered: { type: dialog.type, accept: args.accept !== false }, after };
         if (args.expect && (args.expect.text || args.expect.selector || args.expect.url)) await lookFor(tab, args.expect, job, answer, false);
         Object.assign(after, besides(tab, began));
-        answer.changes = await whatChanged(tab, owner, after);
+        answer.changes = await whatChanged(tab, owner, after, args.program);
         const newTabs = await openedTabs(tabId, policy);
         if (newTabs.length) after.newTabs = newTabs;
         return answer;

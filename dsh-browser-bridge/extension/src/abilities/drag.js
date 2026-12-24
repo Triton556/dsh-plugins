@@ -16,10 +16,11 @@ const STEPS = 12;
 const INTERCEPT_MS = 300;
 const UNDO_MS = 3000; // a page that hangs gets it later, but nobody waits for that
 
-// Until a question of the page is answered Chrome takes no commands for it.
+// Until a question of the page is answered Chrome takes no commands for it. `tab.undoing`: the
+// step that answers waits for this, or the next drag would begin in the middle of it.
 function whenAnswered(tab, run) {
   if (!tab.dialog) return run();
-  const hear = (method) => { if (method === 'Page.javascriptDialogClosed') { tab.hearers.delete(hear); setTimeout(run); } };
+  const hear = (method) => { if (method === 'Page.javascriptDialogClosed') { tab.hearers.delete(hear); tab.undoing = new Promise((resolve) => { setTimeout(() => resolve(run())); }); } };
   tab.hearers.add(hear);
   return undefined;
 }
@@ -44,8 +45,13 @@ async function drag(tab, frame, from, to, sending) {
     }
     for (const until = Date.now() + 60; !intercepted && Date.now() < until;) await sleep(20);
     if (intercepted) for (const type of ['dragEnter', 'dragOver', 'drop']) { await send(tab, 'Input.dispatchDragEvent', { type, x: Math.round(to.x), y: Math.round(to.y), data: intercepted }, frame); await sleep(30); }
-    pressed = false;
+    // The question that a drop brings may open a moment after it, and then the release does not
+    // go out. So it counts only when it was answered; the drop is done by then, and a second
+    // release does no harm. Without the browser's own dragging the release is the drop: when
+    // that asks something, it has arrived.
+    if (!intercepted) pressed = false;
     await mouse(tab, frame, 'mouseReleased', to, { button: 'left', buttons: 0, clickCount: 1 });
+    pressed = false;
   } finally {
     tab.hearers.delete(hear);
     // With a button that is still down, or drags held back, the user could drag nothing here.

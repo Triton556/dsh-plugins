@@ -40,6 +40,7 @@ const { received } = await import('../extension/src/clipboard.js');
 const { actionEnds, actionStarts } = await import('../extension/src/new-tabs.js');
 const owners = await import('../extension/src/owners.js');
 const { cleanAddress, withoutSecrets } = await import('../extension/src/abilities/log.js');
+const { settled } = await import('../extension/src/settle.js');
 const { createProgramRunner } = await import('../plugin/program/run.mjs');
 configureDebugger({ onSessionStart: abilitySession });
 listenToChrome();
@@ -193,4 +194,35 @@ test('addresses lose their keys, wherever they stand', () => {
     ["Access to fetch at 'https://api.example/v1?api_key=S3CRET' from origin 'https://a.example' has been blocked", "Access to fetch at 'https://api.example/v1?api_key=…' from origin 'https://a.example' has been blocked"],
   ]) assert.equal(withoutSecrets(given), left);
   assert.ok(cleanAddress(`https://a.example/${'x'.repeat(500)}`).length <= 240);
+});
+
+test('a step waits for the requests that began with it, and for no others', async () => {
+  const request = (begun, more = {}) => ({ type: 'fetch', begun, ...more });
+  const waits = async (requests, change = () => {}, since = Date.now()) => { const tab = { traffic: new Map(requests(since).map((one, i) => [i, one])) }; change(tab, since); const at = Date.now(); await settled(tab, since); return Date.now() - at; };
+  // A line to the server that was open before, a picture, a request of the page before.
+  assert.ok(await waits((now) => [request(now - 1), request(now, { type: 'image' }), request(now, { left: true }), request(now, { ms: 5 })]) < 60);
+  // Its own request, and the one that follows it.
+  const chained = await waits((now) => [request(now)], (tab, now) => { setTimeout(() => { tab.traffic.get(0).ms = 200; tab.traffic.set(1, request(now + 200)); }, 200); setTimeout(() => { tab.traffic.get(1).ms = 200; }, 400); });
+  assert.ok(chained >= 480 && chained < 1500, String(chained));
+  // One that never ends holds it for two seconds; a question of the page for no time at all.
+  const endless = await waits((now) => [request(now)]);
+  assert.ok(endless >= 1950 && endless < 3500, String(endless));
+  assert.ok(await waits((now) => [request(now)], (tab) => { tab.dialog = {}; }) < 60);
+});
+
+test('files: one that another agent or the user fetches in the same second is not taken', async () => {
+  // Chrome tells the tab first, and its list gets the file of somebody else before the right one.
+  const url = 'https://shop.example/mine.csv';
+  const list = (name) => { const id = files.size + 1; files.set(id, { id, url: `https://shop.example/${name}`, finalUrl: `https://shop.example/${name}`, state: 'complete', filename: `C:\\Downloads\\${name}`, fileSize: 8, bytesReceived: 8, totalBytes: 8 }); chrome.downloads.onCreated.fire(files.get(id)); return id; };
+  await withSession(TAB, () => {});
+  actionStarts(TAB); // both files begin during a step of the agent
+  cdp('Page.downloadWillBegin', { url, suggestedFilename: 'mine.csv' });
+  list('of-the-user.pdf');
+  setTimeout(() => list('mine.csv'), 300);
+  assert.equal((await ask('download')).file.name, 'mine.csv');
+  // Nor when the right one never comes.
+  cdp('Page.downloadWillBegin', { url: 'https://shop.example/blocked.csv', suggestedFilename: 'blocked.csv' });
+  list('another-of-the-user.pdf');
+  assert.equal((await refusal(ask('download'))).code, 'DOWNLOAD_FAILED');
+  actionEnds(TAB);
 });
