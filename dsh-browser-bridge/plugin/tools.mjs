@@ -214,6 +214,7 @@ function afterwards(after = {}) {
   if (after.dialog) lines.push(`A ${after.dialog.type} dialog opened: ${JSON.stringify(after.dialog.message)}. Answer it with browser_dialog.`);
   if (after.fileChooser) lines.push('The page asks for a file: call browser_upload without ref.');
   if (after.warning) lines.push(`Note: ${after.warning}.`);
+  if (after.copied) lines.push(`Copied. It is kept for you, MOD+V pastes it; the clipboard of the user is not touched:\n${quoted(after.copied)}`);
   return lines;
 }
 

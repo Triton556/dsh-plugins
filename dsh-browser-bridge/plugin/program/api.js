@@ -139,6 +139,7 @@
       if (after.newTabs?.length) out.newTabs = after.newTabs.map(handle);
       if (after.fileChooser) out.asksForFile = true;
       if (after.warning) out.note = after.warning;
+      if (after.copied) out.copied = after.copied;
       if (data.scroll) { if (data.scroll.stopped) out.stopped = data.scroll.stopped; const { top, view, height } = data.scroll; if (height) out.at = top + view >= height - 4 ? 'end' : `${top} of ${Math.max(height - view, 0)}`; }
       const other = (data.filled || []).filter((one) => one.note).map((one) => `${one.name}: ${one.note}`);
       if (other.length) out.note = other.join('; ');

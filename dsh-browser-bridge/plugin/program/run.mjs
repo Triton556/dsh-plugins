@@ -31,7 +31,10 @@ const short = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : t
 // a loop must not run on after it.
 function unmet(data, args) {
   const wanted = args.expect && (args.expect.text || args.expect.url || args.expect.selector);
-  if (!wanted || !data.expectation || data.expectation === 'met') return null;
+  if (!wanted || data.expectation === 'met') return null;
+  // The page asks something, so what was expected cannot come before the answer.
+  if (data.after?.dialog) return { code: 'DIALOG_OPEN', message: `the step was sent, and now the page asks: ${q(data.after.dialog.message)}` };
+  if (!data.expectation) return null;
   const news = (data.changes?.changed || []).map((one) => one.replace(/^\s*s\d+e\d+ /, '').replace(/ \(new\)$/, '')).slice(0, 5);
   const name = q(wanted);
   if (data.expectation === 'before') return { code: 'EXPECT_BEFORE', message: `${name} was on the page before the step already, so it says nothing about it` };
@@ -73,7 +76,6 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (op === 'close') last = null;
         if (op === 'shot') { pictures.push(await savePicture(data)); return q({ data: { picture: pictures.length } }); }
         const missed = unmet(data, args);
-        if (missed && data.after?.dialog) Object.assign(missed, { code: 'DIALOG_OPEN', message: `the step was sent, and now the page asks: ${q(data.after.dialog.message)}` });
         if (note) note.state = missed ? `done, ${missed.code}` : data.closed === false ? 'the page asks first' : 'done';
         return q(missed ? { error: explain(missed, step) } : { data });
       } catch (error) {
@@ -128,7 +130,10 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         // The program has just printed it itself.
         if (!lines.length || lines.slice(-3).every((one) => said.includes(one))) return '';
         return `\nThe page now (tab ${tabId}, ${data.url}):\n${lines.slice(0, PAGE_LINES).join('\n')}${lines.length > PAGE_LINES ? `\n… and ${lines.length - PAGE_LINES} more lines: inspect(await browser.tab(${tabId}).look())` : ''}`;
-      } catch { return ''; }
+      } catch (failed) {
+        // An open question holds the whole page; the agent has to know that before all else.
+        return failed.code === 'DIALOG_OPEN' ? `\n${explain(failed).message}` : '';
+      }
     }
   }
 

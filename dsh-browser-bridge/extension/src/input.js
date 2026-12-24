@@ -3,6 +3,7 @@
 // "nothing happened".
 
 import { BridgeError } from './errors.js';
+import { clipboardKey, pressClipboard } from './clipboard.js';
 import { emulateFocus, send } from './debugger.js';
 import { drawUntil } from './draw.js';
 import { assertFrameAllowed, callInFrame, callOnObject, elementFrom, findInFrame, listFrames } from './frames.js';
@@ -81,7 +82,8 @@ async function press(tab, item, sessionId) {
   await send(tab, 'Input.dispatchKeyEvent', { ...common, type: 'keyUp' }, { sessionId });
 }
 
-export async function pressKeys(tab, keys, sending, progress = () => {}) {
+// `owner`: whose clipboard the keys for copy and paste use.
+export async function pressKeys(tab, keys, sending, progress = () => {}, owner = { id: '' }, copied = () => {}) {
   const items = parseKeys(keys);
   let focus = await focusedFrame(tab);
   await readyForInput(tab, focus.frame);
@@ -91,7 +93,8 @@ export async function pressKeys(tab, keys, sending, progress = () => {}) {
     if (i) focus = await stillFocused(tab, focus, `pressed before: ${pressed.join(', ')}`);
     pressed.push(item.combo);
     progress(pressed);
-    await press(tab, item, focus.sessionId);
+    const clip = clipboardKey(item);
+    if (clip) { const text = await pressClipboard(tab, owner, clip, focus.frame); if (text) copied(text); } else await press(tab, item, focus.sessionId);
   }
   return pressed;
 }

@@ -90,7 +90,7 @@ export function choose(entries, target, memory) {
     const words = target.row === undefined || pattern(target.row) ? [] : [target.row].flat().flatMap((text) => String(text).split(/\s+/)).filter((word) => plain(word));
     const id = words.find((word) => /\d/.test(word)) || words[0];
     const near = id ? entries.filter((entry) => entry.backendNodeId && CONTROL.test(entry.role) && (fits(target.row, entry, whole) || stands(id, cellsOf(entry), whole))) : [];
-    throw new BridgeError('NOT_FOUND', `there is no ${told(target)} on the page${near.length ? `. ${near.some((entry) => fits(target.row, entry, whole)) ? 'That row has now' : 'The nearest there is'}: ${near.slice(0, 4).map(shownAs).join('; ')}` : ''}`, { data: { near: near.slice(0, 4).map(brief) } });
+    throw new BridgeError('NOT_FOUND', `there is no ${told(target)} on the page${near.length ? `. ${near.some((entry) => fits(target.row, entry, whole)) ? 'That row has now' : 'The nearest there is'}: ${near.slice(0, 4).map(shownAs).join('; ')}` : ''}`, { data: { near: near.slice(0, 4).map((entry) => ({ ...brief(entry), fits: Boolean(fits(target.row, entry, whole)) })) } });
   }
   const [entry] = list;
   const seenIn = (known) => {

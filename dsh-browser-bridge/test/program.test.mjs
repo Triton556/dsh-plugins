@@ -126,6 +126,12 @@ test('every refusal of the bridge has a hint for programs, and none speaks of ot
   }
 });
 
+test('a hint never offers a press that the agent did not mean', () => {
+  const near = (fits) => explain({ code: 'NOT_FOUND', message: 'x', data: { near: [{ role: 'button', name: 'Ship order', row: 'Order 4119', fits }] } }, { op: 'click', target: { role: 'button', name: 'Mark as shipped', row: '4119' } }).message;
+  assert.match(near(true), /tab\.click\(\{role: "button", name: "Ship order", row: "4119"\}\)/);
+  assert.doesNotMatch(near(false), /tab\.click/);
+});
+
 test('the functions named in the help are there, and its example runs', async () => {
   const help = fs.readFileSync(path.join(root, 'plugin/program/help.txt'), 'utf8');
   const asked = [];

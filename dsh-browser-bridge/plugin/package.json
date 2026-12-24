@@ -4,16 +4,40 @@
   "description": "Browser tools for DSH agents: work in tabs of the running Chrome through an extension and a native host, without a debugging port.",
   "type": "module",
   "main": "index.js",
-  "exports": { ".": "./index.js", "./client": "./client.js" },
-  "files": ["index.js", "broker.mjs", "tools.mjs", "status.mjs", "pipe.mjs", "skill.mjs", "bridge.mjs", "client.js", "cordis.patch.yml", "SKILL.md"],
-  "engines": { "node": ">=20" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.js",
+    "broker.mjs",
+    "tools.mjs",
+    "status.mjs",
+    "pipe.mjs",
+    "skill.mjs",
+    "bridge.mjs",
+    "client.js",
+    "cordis.patch.yml",
+    "SKILL.md",
+    "program"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-locale"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   },
-  "peerDependencies": { "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.4.0" }
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.4.0"
+  }
 }

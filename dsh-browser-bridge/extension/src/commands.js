@@ -1,6 +1,7 @@
 // What each request from DSH does. Requests to one tab run one after another in
 // the order they arrived; different tabs run side by side.
 
+import { copiedBy, forgetClipboard, holdClipboard } from './clipboard.js';
 import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, detach, emulateFocus, send, withSession } from './debugger.js';
@@ -100,6 +101,7 @@ function actOnTab(request, run, { reachable = true } = {}) {
       const before = expect && request.op !== 'scroll' && await alreadySo(tab, expect);
       const navigations = request.awake ? -1 : tab.navigations;
       await holdFileDialogs(tab);
+      if (request.op !== 'navigate') await holdClipboard(tab, owner);
       let sent = false;
       let closed = false;
       // What a command already knows survives when a dialog or a closing tab cuts it short.
@@ -115,6 +117,9 @@ function actOnTab(request, run, { reachable = true } = {}) {
         }
       }
       const after = closed ? { closed: true } : await aftermath(tab, navigations, policy);
+      const copied = result.copied || (!closed && !after.closed && !tab.dialog && request.op !== 'navigate' ? await copiedBy(tab, owner) : undefined);
+      delete result.copied;
+      if (copied) after.copied = copied.slice(0, 5000);
       const answer = { outcome: 'dispatched', tabId, ...result, after };
       if (!closed) await lookFor(tab, request.args.expect, job, answer, before);
       if (request.args.program) hasActed(tab, owner);
@@ -492,7 +497,7 @@ export const commands = {
     return {};
   }),
 
-  key: (request) => actOnTab(request, async (tab, sending) => ({ pressed: await pressKeys(tab, request.args.keys, sending, (pressed) => request.note({ pressed: [...pressed] })) })),
+  key: (request) => actOnTab(request, async (tab, sending) => ({ pressed: await pressKeys(tab, request.args.keys, sending, (pressed) => request.note({ pressed: [...pressed] }), request.owner, (copied) => request.note({ copied })) })),
 
   navigate: (request) => {
     const { args, policy } = request;
@@ -554,6 +559,7 @@ export const commands = {
     const freed = await owners.endAgent(args.agent);
     forgetSnapshots(undefined, args.agent);
     forgetTargets(undefined, args.agent);
+    forgetClipboard(args.agent);
     await Promise.all(freed.map((tabId) => (queues.has(tabId) ? null : detach(tabId))));
     return { released: freed.length };
   },
