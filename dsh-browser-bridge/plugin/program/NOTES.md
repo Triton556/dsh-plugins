@@ -71,8 +71,8 @@ Each on the same tasks as what is here now, 18 to 30 runs.
 - **A page printed again shows only what changed**: no fewer tokens and slightly more steps.
   Agents asked for the whole page as soon as they knew how.
 - **A short description, the rest on request**: more steps and half as many tokens again.
-- **The separate tools**: as right, with twice the steps and nearly three times the tokens on
-  eight tasks that other people had written.
+- **The separate tools**: 23 of 24 right against 24 of 24, with twice the steps (47 and 22) and
+  four times the tokens (1.1 and 0.28 million) on eight tasks that others had written.
 
 ## Checking a change
 
