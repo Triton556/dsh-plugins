@@ -67,7 +67,12 @@ test('sandbox: steps without await are seen through and counted', async () => {
 
 test('programs: a step gets its await, a mistake its line', () => {
   assert.match(prepare('for (const id of ids) tab.click({ row: id });').source, /await tab\.click/);
-  assert.match(prepare('const r = tab.look()').source, /void \(r = tab\.look\(\)\);/);
+  const became = (code) => prepare(code).source.slice('(async () => { '.length, -'\n})()'.length);
+  assert.equal(became('const r = tab.look()'), 'void (r = (await tab.look()));');
+  assert.equal(became('const t = await browser.tabs()[0]'), 'void (t = await (await browser.tabs())[0]);');
+  assert.equal(became('inspect(browser.tabs()[0].text().length)'), 'inspect((await (await browser.tabs())[0].text()).length)');
+  // Those who know what a Promise is are left alone, and so is a function that is not async.
+  for (const code of ['tab.look().then(show)', 'await Promise.all([a.text(), b.text()])', 'list.map((t) => t.text().length)', 'inspect(await tab.look())']) assert.equal(became(code), code);
   const says = (code, words) => assert.throws(() => prepare(code), (error) => words.every((word) => error.message.includes(word)) || assert.fail(error.message));
   says('const a = 1;\nconst b = [1, 2;', ['line 2', '^']);
   says('list.forEach(async (x) => { await tab.click(x); })', ['forEach', 'for (const one of list)']);
@@ -105,6 +110,27 @@ test('element: a row that has become another one is not pressed', () => {
   assert.equal(pressed(paid, { name: 'Remind', row: 'B-30' }, then), 'ROW_CHANGED');
   assert.equal(pressed(paid, { name: 'Remind', row: ['B-30', 'overdue'] }, then), 'NOT_FOUND');
   assert.equal(pressed(paid, { name: 'Remind', row: ['B-30', 'paid'] }, then), 'Remind B-30');
+});
+
+test('element: another page says nothing about the rows of this one', () => {
+  const list = row(['T-3', 'Printer offline', 'solved'], 'Close'); const page = row(['T-3', 'Room 2', 'Closed by nobody'], 'Close');
+  assert.equal(pressed(page, { name: 'Close', row: 'T-3' }, list), 'ROW_CHANGED');
+  assert.equal(choose(page, { name: 'Close', row: 'T-3' }, { ...memory(list), elsewhere: true }).entry, page[0]);
+});
+
+test('element: two links to the same page are one, to different pages they are not', () => {
+  const link = (href) => ({ role: 'link', name: 'Tarn Classic', href, backendNodeId: (node += 1), row: '', inRow: null });
+  const one = [link('/p/7'), link('/p/7')]; const none = { whole: new Set(), known: null, looked: null, acted: true };
+  assert.equal(choose(one, { name: 'Tarn Classic' }, none).entry, one[0]);
+  assert.throws(() => choose([link('/p/7'), link('/p/8')], { name: 'Tarn Classic' }, none), { code: 'SEVERAL' });
+});
+
+test('element: what is not there is answered with what is', () => {
+  const says = (entries, target) => { try { choose(entries, target, memory(entries)); } catch (error) { return explain(error, { op: 'click', target }).message; } return assert.fail('found'); };
+  const rows = [...row(['LT-1', 'Fjell'], 'Edit', 'In use'), ...row(['LT-2', 'Fjell'], 'Edit', 'In use')];
+  assert.match(says(rows, { role: 'link', name: 'In use', row: 'LT-2' }), /That row has now: button "In use" .*If you mean that one: tab\.click\(\{role: "button", name: "In use", row: "LT-2"\}\)/);
+  assert.match(says(rows, { role: 'button', name: 'Delete' }), /no button "Delete" on the page\. With the role button there are: "Edit", "In use"\. Nothing was pressed/);
+  assert.match(says(rows, { role: 'tab', name: 'Done' }), /Nothing there has the role tab/);
 });
 
 test('fields: by their whole label, all of them or none', () => {
@@ -152,7 +178,9 @@ test('the functions named in the help are there, and its example runs', async ()
     // The same town for two people, field by field, is no second attempt.
     assert.doesNotMatch(await run('for (const name of ["A", "B"]) { await tab.fill({ Name: name }); await tab.click({ name: "Next" }); await tab.fill({ City: "Omsk", News: true }); await tab.click({ name: "Save" }); }'), /^!!/);
     assert.match(await run('await tab.press("ENTER")'), /NO_FUNCTION.*tab\.key\("ENTER"\)[\s\S]*line 1/);
-    assert.match(await run('tab.look().split("\\n")'), /NO_AWAIT.*put await before tab\.look/);
+    assert.match(await run('inspect(tab.look().split("\\n").length)'), /\n\d+\n/);
+    assert.match(await run('const lines = () => tab.look().split("\\n"); lines()'), /NO_AWAIT.*put await before tab\.look/);
+    assert.match(await run('inspect(browser.tab().id === tab.id)'), /\ntrue\n/);
     assert.match(await run('fetch("x")'), /There is no fetch here/);
     assert.match(await run('tab.id + 1'), /inspect\(tab\.id \+ 1\)/);
   } finally { programs.close(); }

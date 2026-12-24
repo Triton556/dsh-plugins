@@ -19,7 +19,7 @@ export const HINTS = {
     const { near = [], fields } = error.data || {};
     // Ready to copy only when the row is the one that was meant and just the button in it
     // has another name. A row that says something else now is a new decision.
-    const other = near.find((one) => one.fits && (!step.target?.role || one.role === step.target.role));
+    const other = near.find((one) => one.fits && one.named) || near.find((one) => one.fits && (!step.target?.role || one.role === step.target.role));
     if (!other && near.length) return `${NOTHING} This is not what you asked for any more, so decide again.`;
     if (fields) return `${NOTHING} Use the label exactly as it stands in the list.`;
     return `${NOTHING}${other ? ` If you mean that one: ${call(step, { role: other.role, name: other.name, row: rowFor(step, other) })}` : ''}`;

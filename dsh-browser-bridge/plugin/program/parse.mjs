@@ -16,6 +16,10 @@ const OWN = new Set(['browser', 'inspect']);
 // What a step on a page is called. Written as a statement of its own, it is waited for.
 const STEPS = new Set(['click', 'fill', 'type', 'key', 'hover', 'scroll', 'wait', 'dialog', 'goto', 'back', 'forward', 'reload', 'close', 'upload', 'drag', 'release', 'claim']);
 
+// Reading gives a value; nobody wants the Promise of it.
+const READS = new Set(['look', 'all', 'text', 'picture', 'open', 'tabs', 'read', 'history', 'status', 'log', 'requests']);
+const isRead = (node) => node?.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed && READS.has(node.callee.property.name) && node.callee.object.type !== 'Literal';
+
 const placeOf = (code, at) => {
   const before = code.slice(0, at).split('\n');
   return { line: before.length, column: before.at(-1).length, text: code.split('\n')[before.length - 1] ?? '' };
@@ -68,7 +72,7 @@ export function prepare(code) {
     throw new ProgramError(`${what}.\n${shown(code, line, column)}\n${hint}`);
   }
 
-  const edits = []; const early = [];
+  const edits = []; const early = []; const inner = [];
   const put = (at, text, until = at) => edits.push({ at, until, text });
   const own = (id) => {
     if (!OWN.has(id.name)) return;
@@ -99,8 +103,18 @@ export function prepare(code) {
       }
     }
     if (inAsync && node.type === 'ExpressionStatement' && isStep(node.expression)) put(node.start, 'await ');
+    // "await browser.tabs()[0]" and "tab.text().includes(…)" ask a Promise for the value it
+    // does not have yet. Waiting for something that is no Promise does no harm.
+    const waited = !inAsync ? null
+      : node.type === 'MemberExpression' && !(!node.computed && ['then', 'catch', 'finally'].includes(node.property.name)) ? node.object
+        : node.type === 'VariableDeclarator' ? node.init
+          : node.type === 'ForOfStatement' ? node.right : null;
+    const printed = inAsync && node.type === 'CallExpression' && node.callee.name === 'inspect' ? node.arguments : [];
+    for (const one of [waited, ...printed]) if (isRead(one)) { put(one.start, '(await '); inner.push({ at: one.end, until: one.end, text: ')' }); }
   }, true);
 
+  // A bracket that closes inside comes before one that closes around it.
+  edits.unshift(...inner);
   edits.sort((a, b) => a.at - b.at || a.until - b.until);
   let source = ''; let at = 0;
   for (const edit of edits) { source += code.slice(at, edit.at) + edit.text; at = Math.max(at, edit.until); }

@@ -12,7 +12,9 @@
 
   // A regular expression travels as its two texts.
   const packed = (value) => (value instanceof RegExp ? { source: value.source, flags: value.flags } : Array.isArray(value) ? value.map(packed) : plainObject(value) ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, packed(one)])) : value);
+  let used; // the number of the tab that was used last
   const send = async (op, args = {}, tab, say) => {
+    if (tab) used = tab.id;
     const answer = JSON.parse(await call(op, q({ args: packed(args), ...(tab ? { tabId: tab.id, saw: seen.has(tab.id) } : {}), ...(say ? { say } : {}) })));
     if (answer.error) throw new BrowserError(answer.error.code, answer.error.message);
     return answer.data;
@@ -184,8 +186,8 @@
   const handle = (data) => guard(new Tab(data), 'tab', TAB_ALSO);
 
   class Browser {
-    async open(url, options = {}) { known(options, ['label', 'resume'], 'browser.open'); const data = await send('open', { url: String(url), ...options }, undefined, `open ${url}`); seen.add(data.tabId); const tab = handle(data); if (data.after?.dialog) hidden(tab, 'question', data.after.dialog.message); return tab; }
-    tab(id) { const number = Number(id?.id ?? id); if (!Number.isInteger(number)) fail('INVALID_ARGUMENT', 'browser.tab takes the number of a tab, as browser.tabs() shows it'); return handle({ tabId: number }); }
+    async open(url, options = {}) { known(options, ['label', 'resume'], 'browser.open'); const data = await send('open', { url: String(url), ...options }, undefined, `open ${url}`); seen.add(data.tabId); used = data.tabId; const tab = handle(data); if (data.after?.dialog) hidden(tab, 'question', data.after.dialog.message); return tab; }
+    tab(id = used) { const number = Number(id?.id ?? id); if (!Number.isInteger(number)) fail('INVALID_ARGUMENT', 'browser.tab takes the number of a tab, as browser.tabs() shows it'); return handle({ tabId: number }); }
     async tabs(match) { const data = await send('tabs', match ? { match: String(match) } : {}); return data.tabs.filter((tab) => match || tab.control === 'you').map(handle); }
     async history(match, options = {}) { known(options, ['days'], 'browser.history'); return (await send('history', { match: match === undefined ? '' : String(match), ...options })).pages; }
     async read(urls, options = {}) {

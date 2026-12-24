@@ -2,7 +2,7 @@
 // host -> extension -> page. What was pressed is read from the page itself or from the
 // server, never from the answer of the tool.
 //
-//   node setup.mjs prepare --channel=dev && node test/program-e2e.mjs [--only=word]
+//   node setup.mjs prepare --channel=dev && node test/program-e2e.mjs [--visible] [--only=word]
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ import { layout } from '../setup.mjs';
 import { sleep, startChrome } from './support/chrome.mjs';
 
 const only = process.argv.find((item) => item.startsWith('--only='))?.slice(7);
+const visible = process.argv.includes('--visible');
 const row = (id, name, state) => `<li><b>${id}</b> <span>${name}</span> <i>${state}</i> <button onclick="hit('${id}')">Send</button> <button onclick="hit('${id} all')">Send all</button></li>`;
 const PAGES = {
   '/list': `<h1>Bills</h1><p id=n role=status></p><ul>${row('B-3', 'Anna Berg', 'overdue')}${row('B-30', 'Anna Berg-Lind', 'overdue')}${row('B-12', 'West', 'open')}</ul><script>window.hits=[];const hit=(x)=>{hits.push(x);n.textContent='Sent for '+x}</script>`,
@@ -42,7 +43,7 @@ await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
 const base = `http://127.0.0.1:${server.address().port}`;
 
 const PIPE = `dsh-bridge-program-${process.pid}`;
-const chrome = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, pipe: PIPE });
+const chrome = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible, pipe: PIPE });
 // A private Chrome has no download folder of its own.
 const fetched = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-fetched-'));
 await chrome.cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: fetched, eventsEnabled: false });
@@ -60,6 +61,15 @@ async function open(url) {
   const run = async (code) => { try { const { text, images } = await programs.run({ code }, { agent: { session: { id, header: { cwd: folder } } } }); return { text, images }; } catch (error) { return { text: `!! ${error.message}`, stopped: true }; } };
   const first = await run(`const tab = await browser.open(${JSON.stringify(base + address)});`);
   return { run, first, page: (expression) => chrome.pageEval(address, expression) };
+}
+// A page no agent has to do with, as if the user sat before it.
+async function userPage(address) {
+  await chrome.cdp('Browser.grantPermissions', { origin: base, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+  const { targetId } = await chrome.cdp('Target.createTarget', { url: base + address });
+  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  await chrome.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
+  await sleep(500);
+  return async (expression) => { const { result, exceptionDetails } = await chrome.cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId); if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text); return result.value; };
 }
 const cases = [];
 const it = (name, fn) => { if (!only || name.includes(only)) cases.push({ name, fn }); };
@@ -134,11 +144,16 @@ it('a button that comes late is waited for', async () => {
 
 it('what is copied stays with the agent', async () => {
   const { run, page } = await open('/copy');
+  // A hidden Chrome has a clipboard of its own, so it can stand for the one of the user. In
+  // a visible one it would be the real one, and that is nobody's business here.
+  const users = visible ? null : await userPage('/list?clipboard');
+  if (users) assert.equal(await users("navigator.clipboard.writeText('of the user').then(() => navigator.clipboard.readText())"), 'of the user');
   assert.match((await run('inspect("got", (await tab.click({name: "Copy link"}, {expect: "copied"})).copied)')).text, /got https:\/\/share\.example\/42/);
   assert.match((await run('await tab.click({name: "Paste"}, {expect: "Pasted: https://share.example/42"}); inspect("fine")')).text, /fine/);
   assert.match((await run('inspect("got", (await tab.click({name: "Copy code"})).copied)')).text, /got CODE-7/);
   await run('await tab.click({role: "textbox", name: "Target"}); await tab.key("MOD+V")');
   assert.equal(await page('x.value'), 'CODE-7');
+  if (users) assert.equal(await users('navigator.clipboard.readText()'), 'of the user');
   assert.match((await run('await tab.click({role: "textbox", name: "Secret"}); inspect("got", (await tab.key("MOD+A,MOD+C")).copied)')).text, /got undefined/);
 });
 
@@ -186,7 +201,8 @@ it('cards, sliders and drawings', async () => {
   assert.equal(await page('k.style.left'), '120px');
   const [x, y] = await page('[c.getBoundingClientRect().x + 31, c.getBoundingClientRect().y + 21]');
   await run(`await tab.click({at: [${x}, ${y}]})`);
-  assert.deepEqual(await page('window.at'), [30, 20]);
+  const [left, top] = await page('window.at');
+  assert.ok(Math.abs(left - 30) <= 1 && Math.abs(top - 20) <= 1, `${left}, ${top}`); // screens with 125 %
   assert.match((await run('await tab.click({at: [9000, 10]})')).text, /INVALID_ARGUMENT[\s\S]*outside of the visible part/);
 });
 

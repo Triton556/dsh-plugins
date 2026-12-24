@@ -82,15 +82,23 @@ const brief = (entry) => ({ role: entry.role, name: entry.name || '', row: entry
 // memory: { whole: Set, known, looked, acted }. Returns { entry, row }.
 export function choose(entries, target, memory) {
   const { whole } = memory;
-  const list = pick(entries, target, whole);
+  let list = pick(entries, target, whole);
+  // The picture and the name of an article lead to the same page: either will do.
+  if (list.length > 1 && list.every((entry) => entry.href && entry.href === list[0].href && !/^javascript:/i.test(entry.href))) list = list.slice(0, 1);
   if (list.length > 1) {
     throw new BridgeError('SEVERAL', `${list.length} elements fit ${told(target)}:\n${list.slice(0, 6).map((entry) => `  ${shownAs(entry)}`).join('\n')}${list.length > 6 ? `\n  and ${list.length - 6} more` : ''}`, { data: { several: list.slice(0, 6).map(brief) } });
   }
   if (!list.length) {
     const words = target.row === undefined || pattern(target.row) ? [] : [target.row].flat().flatMap((text) => String(text).split(/\s+/)).filter((word) => plain(word));
     const id = words.find((word) => /\d/.test(word)) || words[0];
-    const near = id ? entries.filter((entry) => entry.backendNodeId && CONTROL.test(entry.role) && (fits(target.row, entry, whole) || stands(id, cellsOf(entry), whole))) : [];
-    throw new BridgeError('NOT_FOUND', `there is no ${told(target)} on the page${near.length ? `. ${near.some((entry) => fits(target.row, entry, whole)) ? 'That row has now' : 'The nearest there is'}: ${near.slice(0, 4).map(shownAs).join('; ')}` : ''}`, { data: { near: near.slice(0, 4).map((entry) => ({ ...brief(entry), fits: Boolean(fits(target.row, entry, whole)) })) } });
+    const controls = entries.filter((entry) => entry.backendNodeId && CONTROL.test(entry.role));
+    const named = (entry) => target.name !== undefined && nameFits(target.name, entry, whole);
+    // The same name first: often only the role was wrong.
+    const near = (id ? controls.filter((entry) => fits(target.row, entry, whole) || stands(id, cellsOf(entry), whole)) : controls.filter(named)).sort((a, b) => named(b) - named(a));
+    const role = String(target.role || '').toLowerCase();
+    const alike = near.length || !role ? [] : [...new Set(entries.filter((entry) => entry.role.toLowerCase() === role && entry.name).map((entry) => JSON.stringify(clip(entry.name, 60))))];
+    const there = near.length || !role ? '' : alike.length ? `. With the role ${role} there are: ${alike.slice(0, 12).join(', ')}${alike.length > 12 ? ` and ${alike.length - 12} more` : ''}` : `. Nothing there has the role ${role}`;
+    throw new BridgeError('NOT_FOUND', `there is no ${told(target)} on the page${near.length ? `. ${id && near.some((entry) => fits(target.row, entry, whole)) ? 'That row has now' : 'The nearest there is'}: ${near.slice(0, 4).map(shownAs).join('; ')}` : there}`, { data: { near: near.slice(0, 4).map((entry) => ({ ...brief(entry), fits: Boolean(target.row === undefined || fits(target.row, entry, whole)), named: named(entry) })) } });
   }
   const [entry] = list;
   const seenIn = (known) => {
@@ -101,7 +109,7 @@ export function choose(entries, target, memory) {
   };
   // Without words for the row, what stands around the button may change by the program's
   // own doing. Before its first step nothing of that is its doing yet.
-  if (target.row !== undefined || !memory.acted) {
+  if (!memory.elsewhere && (target.row !== undefined || !memory.acted)) {
     const change = changedSince(seenIn(memory.known) || seenIn(memory.looked), entry, target);
     if (change) throw new BridgeError('ROW_CHANGED', `before this program began, it stood in ${JSON.stringify(change.was)}; now that is ${JSON.stringify(change.now)}`, { data: { change } });
   }
@@ -121,7 +129,9 @@ export function chooseFields(entries, fields) {
 
 // --- with a tab ----------------------------------------------------------
 
-const memories = new Map(); // `${owner}|${tabId}` -> { program, known, looked, whole, acted }
+// `elsewhere`: the tab shows another address than when the agent looked. What stood in a row
+// there says nothing about the rows here.
+const memories = new Map(); // `${owner}|${tabId}` -> { program, known, knownAt, looked, lookedAt, whole, acted, elsewhere }
 const keyOf = (tab, owner) => `${owner.id}|${tab.tabId}`;
 
 export function forgetTargets(tabId, ownerId) {
@@ -139,11 +149,13 @@ function memoryOf(tab, owner, { program, saw } = {}) {
     if (saw) throw new BridgeError('READ_FIRST', 'the browser extension was restarted and no longer knows what you saw in this tab', { next: 'Look at the page again, then go on.' });
     memories.set(keyOf(tab, owner), memory = { program, known: null, looked: null, whole: new Set(), acted: false });
   }
-  if (memory.program !== program) Object.assign(memory, { program, known: memory.looked || memory.known, acted: false });
+  if (memory.program !== program) Object.assign(memory, { program, known: memory.looked || memory.known, knownAt: memory.looked ? memory.lookedAt : memory.knownAt, acted: false });
   return memory;
 }
 
 const learn = (memory, entries) => { for (const entry of entries) { if (entry.name) memory.whole.add(plain(entry.name)); for (const cell of cellsOf(entry)) memory.whole.add(plain(cell)); } };
+
+const addressOf = async (tab) => (await chrome.tabs.get(tab.tabId)).url;
 
 // The program looks at the whole page. `shown`: the agent itself sees it, so its next
 // decision is made by this.
@@ -151,8 +163,9 @@ export async function look(tab, owner, args) {
   const memory = memoryOf(tab, owner, args);
   const { entries, skipped } = await readAll(tab, owner);
   learn(memory, entries);
-  memory.looked = entries; memory.known ||= entries;
-  if (args.shown) memory.known = entries;
+  const at = await addressOf(tab);
+  if (!memory.known || args.shown) Object.assign(memory, { known: entries, knownAt: at });
+  Object.assign(memory, { looked: entries, lookedAt: at });
   return { entries, skipped };
 }
 
@@ -160,6 +173,7 @@ export async function look(tab, owner, args) {
 export async function findTarget(tab, owner, target, args) {
   const memory = memoryOf(tab, owner, args);
   const { entries } = await readAll(tab);
+  memory.elsewhere = Boolean(memory.known) && await addressOf(tab) !== memory.knownAt;
   try {
     const { entry, row } = choose(entries, target, memory);
     return { ref: await keepOne(tab, owner, entry), row };
