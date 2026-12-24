@@ -18,7 +18,10 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plugins-test-')));
 after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
 
-const env = { ...process.env, DSH_HOME: '', DSH_PROFILE: '', DSH_BRIDGE_PIPE: 'dsh-bb-nowhere', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_GLOBAL: path.join(base, 'none'), GIT_CONFIG_NOSYSTEM: '1' };
+const env = { ...process.env, DSH_HOME: '', DSH_PROFILE: '', DSH_BRIDGE_PIPE: 'dsh-bb-nowhere', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_GLOBAL: path.join(base, 'none'),
+  // Newer Git packs a repository in the background after a commit, and a clone that is made in
+  // that moment misses files (Git 2.55 on macOS).
+  GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'maintenance.auto', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'gc.auto', GIT_CONFIG_VALUE_1: '0', GIT_CONFIG_NOSYSTEM: '1' };
 const git = (cwd, ...args) => { const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' }); assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`); return result.stdout.trim(); };
 
 // The repository as it is on disk now, with changes that are not committed yet.

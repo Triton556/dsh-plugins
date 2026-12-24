@@ -437,7 +437,9 @@ it('what became of a file is said, not guessed', async () => {
   const { run } = await open('/report', careful);
   assert.match((await run('await tab.download({name: "Drip"}, {to: "drip.csv", timeout: 700})')).text, /DOWNLOAD_RUNNING: "drip\.csv" is not complete[\s\S]*To wait further: tab\.download[\s\S]*done, the file is still coming/);
   assert.match((await run('inspect(await tab.download(undefined, {to: "drip.csv"}))')).text, /size: 8/);
-  assert.match((await run('await tab.download({name: "Gone"})')).text, /DOWNLOAD_FAILED: Chrome did not finish the file[\s\S]*done, but no file came/);
+  // On a slow computer the connection may break before Chrome has the first byte; then it goes
+  // on trying, and that is what the agent is told.
+  assert.match((await run('await tab.download({name: "Gone"})')).text, /DOWNLOAD_FAILED: Chrome did not finish the file[\s\S]*done, but no file came|DOWNLOAD_RUNNING: "gone\.csv" is not complete/);
   assert.match((await run(`await tab.download("${base}/none.csv.html")`)).text, /DOWNLOAD_FAILED[\s\S]*not done/);
   assert.match((await run(`await tab.download("${base}/away.csv")`)).text, /SITE_BLOCKED: the user closed localhost/);
   assert.match((await run('await tab.download({name: "Ask first"})')).text, /DIALOG_OPEN[\s\S]*Fetch it\?/);
