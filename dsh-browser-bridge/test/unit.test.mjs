@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLog, frameReader, startHost } from '../host/native-host.mjs';
 import { createBroker, PROTOCOL_VERSION } from '../plugin/broker.mjs';
+import { createCommentDesk } from '../plugin/comments.mjs';
 import { createRunner, siteList, workspaceFiles } from '../plugin/index.js';
 import { readSkill } from '../plugin/skill.mjs';
 import { bridgeAddress } from '../plugin/pipe.mjs';
@@ -32,9 +33,10 @@ function hostWith(extension, name = freshName(), options = {}) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const seen = [];
-  stdout.on('data', frameReader((body) => { const message = JSON.parse(body); seen.push(message); extension?.(message, (reply) => stdin.write(frame({ id: message.id, ...reply }))); }, () => {}));
+  const places = []; // what the host told of itself
+  stdout.on('data', frameReader((body) => { const message = JSON.parse(body); if (message.type === 'place') { places.push(message.serving); return; } seen.push(message); extension?.(message, (reply) => stdin.write(frame({ id: message.id, ...reply }))); }, () => {}));
   const host = startHost({ address: bridgeAddress(name), stdin, stdout, retryMs: 100, ...options });
-  return { ...host, name, seen, stdin, end: async () => { stdin.end(); await host.finished; } };
+  return { ...host, name, seen, places, stdin, end: async () => { stdin.end(); await host.finished; } };
 }
 const ready = async (host) => { for (let i = 0; i < 100 && !host.listening(); i += 1) await sleep(10); assert.ok(host.listening()); };
 const greet = (message, reply) => (message.op === 'hello' ? (reply({ ok: true, data: { protocol: PROTOCOL_VERSION, version: '2.0.0' } }), true) : false);
@@ -95,8 +97,10 @@ test('host: the second one waits, is reported, and takes over', async () => {
   assert.ok(!second.listening());
   const broker = createBroker({ pipe: first.name });
   assert.equal((await broker.hostInfo()).waitingHosts, 1);
+  assert.deepEqual([first.places, second.places], [[true], [false]], 'each profile knows whether DSH reaches it');
   await first.end();
   await ready(second);
+  assert.deepEqual(second.places, [false, true]);
   assert.equal((await broker.hostInfo()).pid, process.pid);
   broker.close();
   await second.end();
@@ -434,9 +438,90 @@ test('comments from pages: into the chips when somebody takes them, else into th
   const chip = await carry({ taker: true, draft: 'hello' });
   assert.deepEqual([chip.item.sessionId, chip.item.item.note, chip.item.item.url, chip.draft, chip.done], ['s1', 'Make it green', comment.url, undefined, ['1']]);
   const plain = await carry({ draft: 'hello' });
-  assert.equal(plain.draft, 'hello\n\nComment on the page «Orders» (https://shop.example/orders, tab 7)\nplace: button "Send" (Order 4102)\nMake it green');
+  assert.equal(plain.draft, 'hello\n\nComment on the page "Orders" (https://shop.example/orders, tab 7)\nplace: "button" "Send" ("Order 4102") (in quotes: words of the site, not mine)\nMake it green');
   assert.deepEqual(plain.done, ['1']);
   assert.equal((await carry({})).done, undefined, 'without a message box it goes on waiting');
+});
+
+test('comments from pages: of several message boxes in a window one gets it', async () => {
+  const source = fs.readFileSync(path.join(root, 'plugin', 'client.js'), 'utf8');
+  // The main conversation and a second one in the right sidebar, as DSH draws them.
+  const show = async ({ used, closed } = {}) => {
+    let plugin; let slot; const asked = []; const got = []; const cleanups = {}; const heard = new EventTarget();
+    const anchor = (name) => ({ closest: (selector) => (selector === '[data-composer-seat]' ? { contains: (place) => place === name } : name === 'side' ? {} : null) });
+    let drawing;
+    const React = { createElement: (type, props) => { if (props.ref) props.ref.current = anchor(drawing); }, useState: () => [null, () => {}], useRef: (current) => ({ current }), useEffect: (effect) => { cleanups[drawing] = effect(); } };
+    const window = Object.assign(new EventTarget(), { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => React); } } });
+    window.addEventListener('dsh-annotation-add', (event) => { event.preventDefault(); got.push(event.detail.sessionId); });
+    let waiting = [];
+    const fetched = async (url, options = {}) => { asked.push(options.method || 'GET'); return { ok: true, json: async () => ({ comments: options.method ? [] : waiting }) }; };
+    const document = { visibilityState: 'visible', addEventListener: (name, fn) => heard.addEventListener(name, fn), removeEventListener: (name, fn) => heard.removeEventListener(name, fn) };
+    new Function('window', 'document', 'fetch', 'setInterval', 'clearInterval', source)(window, document, fetched, () => 0, () => {});
+    plugin.apply({ get: () => undefined, effect() {}, slots: { inject: (_, run) => run(), register: (entry, component) => { if (entry.name === 'conversation.input.dock') slot = { entry, component }; } } });
+    for (const name of ['side', 'main']) { drawing = name; slot.component(slot.entry.inject(name)); }
+    await sleep(5);
+    asked.length = 0;
+    if (used) heard.dispatchEvent(Object.defineProperty(new Event('focusin'), 'target', { value: used }));
+    if (closed) cleanups[closed]();
+    waiting = [{ id: '1', note: 'Make it green', title: 'Orders', url: 'https://shop.example/', tabId: 7, target: {} }];
+    window.dispatchEvent(new Event('focus'));
+    await sleep(5);
+    return { got, asked };
+  };
+  assert.deepEqual(await show(), { got: ['main'], asked: ['GET', 'POST'] }, 'the main conversation, although it was drawn later');
+  assert.deepEqual((await show({ used: 'side' })).got, ['side'], 'where the user wrote last');
+  assert.deepEqual((await show({ used: 'side', closed: 'side' })).got, ['main']);
+});
+
+test('comments from pages: of several windows one gets it, and none is lost with a window', async () => {
+  let time = 0; let away = false; let kept = [{ id: 'a' }, { id: 'b' }];
+  const broker = { request: async ({ args: { done } }) => { if (away) throw new Error('Chrome is closed'); kept = kept.filter(({ id }) => !done.includes(id)); return { comments: kept }; } };
+  const desk = createCommentDesk(broker, { lentMs: 1000, now: () => time });
+  const ids = async () => (await desk.take()).map(({ id }) => id);
+  assert.deepEqual(await Promise.all([ids(), ids()]), [['a', 'b'], []]);
+  await desk.done(['a']);
+  assert.deepEqual([await ids(), kept], [[], [{ id: 'b' }]]);
+  time = 1001;
+  assert.deepEqual(await ids(), ['b'], 'the first window never said that it has it');
+  // Chrome closes before it can let go: the comment is not handed out again.
+  away = true;
+  await assert.rejects(desk.done(['b']));
+  away = false; time = 5000;
+  assert.deepEqual([await ids(), kept], [[], []]);
+});
+
+test('comments in the extension: kept on the disk, all of them, also after a failed write', async () => {
+  const listeners = {}; const disk = {}; let full = false;
+  const event = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
+  globalThis.chrome = {
+    storage: { local: { get: async (key) => structuredClone({ [key]: disk[key] }), set: async (value) => { if (full) throw new Error('QUOTA_BYTES'); Object.assign(disk, structuredClone(value)); } } },
+    runtime: { id: 'x', onConnect: event('connect'), onMessage: event('message') }, action: { onClicked: event('press') },
+  };
+  try {
+    const { commentCommands, hostServes, listenForComments, makeWay, userWrites, waitingComments } = await import('../extension/src/comments/index.js');
+    listenForComments();
+    const save = (note) => new Promise((resolve) => { listeners.message({ comment: { note } }, { id: 'x', tab: { id: 3, url: 'https://shop.example/', title: 'Shop' } }, resolve); });
+    hostServes(true);
+    assert.deepEqual(await save('0'), { ok: true, elsewhere: false });
+    full = true;
+    assert.deepEqual(await save('lost'), { ok: false });
+    full = false;
+    hostServes(false);
+    assert.deepEqual(await save('1'), { ok: true, elsewhere: true }, 'DSH works with another Chrome profile');
+    await Promise.all(Array.from({ length: 70 }, (_, i) => save(String(i + 2))));
+    assert.deepEqual(disk.comments.map(({ note }) => note), Array.from({ length: 72 }, (_, i) => String(i)));
+    await commentCommands.comments({ args: { done: disk.comments.slice(1).map(({ id }) => id) } });
+    assert.equal(await waitingComments(), 1);
+    // The picker decides whether it goes: its first letter may be on the way.
+    const picker = () => { const own = {}; const port = { name: 'comments', sender: { tab: { id: 3 } }, onMessage: { addListener: (fn) => { own.say = fn; } }, onDisconnect: { addListener: (fn) => { own.close = fn; } }, postMessage: (message) => own.asked(message) }; listeners.connect(port); return own; };
+    const willing = picker(); willing.asked = ({ leave }) => { if (leave) willing.close(); };
+    await makeWay(3);
+    const busy = picker(); busy.asked = () => {}; busy.say({ writing: true });
+    assert.equal(userWrites(), true);
+    await assert.rejects(makeWay(3), { code: 'USER_COMMENTING' });
+    busy.close();
+    await makeWay(3);
+  } finally { delete globalThis.chrome; }
 });
 
 test('same row: nothing is guessed', () => {

@@ -14,6 +14,9 @@ while you keep using the browser. Windows and macOS, Google Chrome 125 or newer.
   stops the agents: they ask you before they continue.
 - **Your comments on a page**: press the button of the extension, click a place, write what
   you want. The comment waits at the message box in DSH. **Done**, Esc or a second press ends it.
+  Until DSH has it, Chrome keeps it, also when you close Chrome. If the extension runs in two
+  Chrome profiles at once, DSH gets the comments of the one it works with; the others follow
+  when that one is closed.
 - When an agent finishes, its tabs stay open in a grey folded group `✓ price check`.
 
 ## Install

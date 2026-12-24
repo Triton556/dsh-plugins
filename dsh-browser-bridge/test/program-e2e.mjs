@@ -31,6 +31,18 @@ Object.assign(PAGES, {
   '/broken': `<h1>Broken</h1><script>console.log('hello',{a:1});console.warn('careful');fetch('/missing?token=abc123&page=2');setTimeout(()=>{nowhere.x()},50)</script>`,
   '/wide': `<meta name=viewport content="width=device-width"><h1>Wide</h1><p id=w></p><script>w.textContent=innerWidth+' '+navigator.maxTouchPoints+' '+/Mobile/.test(navigator.userAgent)</script>`,
 });
+Object.assign(PAGES, {
+  // A dialog as many libraries make it: the focus is pulled back when it leaves, on an event and by the clock.
+  '/trap': `<h1>Trap</h1><div id=box role=dialog><form onsubmit="event.preventDefault();sent++"><input id=field><button id=save>Save</button></form></div><script>sent=0;heard=[];const back=()=>field.focus();document.addEventListener('focusin',(e)=>{if(!box.contains(e.target)){heard.push('focusin');back()}});box.addEventListener('focusout',(e)=>{if(!box.contains(e.relatedTarget)){heard.push('focusout');back()}});field.onblur=()=>heard.push('blur');setInterval(()=>{if(!box.contains(document.activeElement))back()},50);for(const t of ['click','mousedown','touchstart'])document.addEventListener(t,(e)=>{if(box.contains(e.target))return;heard.push(t);e.preventDefault();e.stopImmediatePropagation()},true);for(const t of ['keydown','keypress','keyup','beforeinput','input','pointerdown','pointerup'])document.addEventListener(t,(e)=>{if(!box.contains(e.target))heard.push(t)},true)</script>`,
+  // The same at the window, where the page listened before the picker came.
+  '/first': `<h1>First</h1><div id=box><input id=field><button id=go>Go</button></div><script>for(const t of ['focus','focusin'])addEventListener(t,(e)=>{if(e.target!==window&&!box.contains(e.target))field.focus()},true)</script>`,
+  // A page that wants to write the comment itself, on its own and in the middle of the user's events.
+  '/forger': `<h1>Forger</h1><button>Buy</button><script>forged=0;attacks=1;let busy=false;const forge=()=>{if(busy)return;busy=true;if(document.execCommand('insertText',false,'EVIL'))forged++;busy=false};addEventListener('input',()=>{if(!busy&&attacks-->0)forge()},true);addEventListener('keydown',(e)=>{if(e.key==='Enter')forge()},true);setInterval(()=>{const box=document.documentElement.lastElementChild;if(box===document.body)return;document.querySelector('button').click();forge();box.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,composed:true}))},60)</script>`,
+  '/pay': `<body style="margin:0"><button style="width:100vw;height:100vh" onclick="parent.postMessage('pressed','*')">Pay</button>`,
+  '/frames': `<h1>Frames</h1><iframe id=same title=Shop src=/pay width=300 height=150></iframe><p style="height:1500px"></p><iframe id=other title=Payment width=300 height=150></iframe><script>pressed=0;onmessage=()=>pressed++;other.src=location.href.replace('127.0.0.1','localhost').replace(/frames.*/,'pay')</script>`,
+  '/editor': `<section><p style="margin:0;width:200px">Order <b>#</b>1002</p><div id=mail contenteditable aria-label="Your mail" style="width:200px">Dear Anna, my salary is 5000</div><textarea aria-label=Note>hunter</textarea><button id=place role=combobox aria-label=Place>Omsk</button><select><option>Omsk</select><button id=send>Send</button><hr id=edge style="border:0;height:90px;pointer-events:none"></section>`,
+  '/modal': `<h1>Modal</h1><input id=field><button id=also onclick="hit++">Also</button><dialog id=second>Second</dialog><dialog id=own><button id=inside>Inside</button></dialog><script>hit=0;own.showModal()</script>`,
+});
 const agents = [];
 const server = http.createServer((request, response) => {
   if (request.url.startsWith('/wide')) agents.push(request.headers['user-agent']);
@@ -246,45 +258,246 @@ it('a phone view in one tab, and a page as a PDF', async () => {
   assert.equal(fs.readFileSync(path.join(folder, 'page.pdf')).subarray(0, 5).toString(), '%PDF-');
 });
 
+// Comments of the user. The person at the page is played with real mouse and keys, no agent.
+async function person(address, browser = chrome) {
+  const { targetId } = await browser.cdp('Target.createTarget', { url: base + address });
+  await sleep(500);
+  const { sessionId } = await browser.cdp('Target.attachToTarget', { targetId, flatten: true });
+  // The other cases open tabs in the same window; for the picker that means the user left.
+  await browser.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
+  let extension;
+  for (const { url } of await browser.targets((info) => info.type === 'service_worker' && /background\.js/.test(info.url))) { const [, , id] = url.split('/'); if (/Dev$/.test(await browser.workerEval(id, 'chrome.runtime.getManifest().name'))) extension = id; }
+  const page = (expression) => browser.pageEval(address, expression);
+  const mouse = (type, x, y) => browser.cdp('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 }, sessionId);
+  const click = async (x, y) => { for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await mouse(type, x, y); await sleep(150); };
+  const key = async (name, code, text) => { for (const type of ['keyDown', 'keyUp']) await browser.cdp('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code, ...(text && type === 'keyDown' ? { text } : {}) }, sessionId); };
+  // What stands in the box: only the debugger sees through its closed border.
+  const box = async (id) => {
+    const { root } = await browser.cdp('DOM.getDocument', { depth: -1, pierce: true }, sessionId);
+    const find = (node, wanted) => { if (wanted(node)) return node; for (const child of [...(node.shadowRoots || []), ...(node.children || [])]) { const hit = find(child, wanted); if (hit) return hit; } return null; };
+    const attribute = (node, name) => { const at = (node.attributes || []).indexOf(name); return at % 2 ? undefined : node.attributes[at + 1]; };
+    const host = find(root, (node) => /^dsh-/.test(attribute(node, 'id') || ''));
+    const part = host && (id ? find(host, (node) => attribute(node, 'id') === id) : host);
+    if (!part) return null;
+    const { object } = await browser.cdp('DOM.resolveNode', { nodeId: part.nodeId }, sessionId);
+    return (await browser.cdp('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true, functionDeclaration: 'function () { const r = this.getBoundingClientRect(); return { text: this.value ?? this.textContent, seen: this.checkVisibility(), x: r.x + r.width / 2, y: r.y + r.height / 2 }; }' }, sessionId)).result.value;
+  };
+  const enter = async () => { await key('Enter', 13, '\r'); await sleep(200); };
+  return {
+    page, mouse, click, key, box, targetId, extension, enter, cdp: (method, params) => browser.cdp(method, params, sessionId),
+    // What a press on the button of the extension does.
+    press: async () => { await browser.workerEval(extension, `chrome.tabs.query({}).then((all) => { chrome.action.onClicked.dispatch(all.find((tab) => tab.url.endsWith('${address}'))); return true; })`); await sleep(400); },
+    clickOn: async (selector) => { const [x, y] = await page(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`); await click(x, y); },
+    pressIn: async (id) => { const { x, y } = await box(id); await click(x, y); },
+    write: async (text) => { for (const letter of text) await browser.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: letter, text: letter }, sessionId); await sleep(50); },
+    // Enter in the card, which closes when the extension has the comment.
+    save: async () => { await enter(); for (let i = 0; i < 100 && (await box('card'))?.seen; i += 1) await sleep(100); assert.equal((await box('card'))?.seen, false); },
+    // The comments on this page, as soon as there are `count` of them.
+    comments: async (count = 0, from = broker) => { for (let i = 0; ; i += 1) { const mine = (await from.request({ op: 'comments', args: {} })).comments.filter((comment) => comment.url === base + address); if (mine.length >= count || i > 30) return mine; await sleep(100); } },
+    leave: () => browser.cdp('Target.closeTarget', { targetId }),
+  };
+}
+
 it('a comment of the user waits until DSH has it, and the page takes no part', async () => {
   const address = '/list?comment';
-  const { targetId } = await chrome.cdp('Target.createTarget', { url: base + address });
-  await sleep(500);
-  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
-  // The other cases open tabs in the same window; for the picker that means the user left.
-  await chrome.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
-  let extension;
-  for (const { url } of await chrome.targets((info) => info.type === 'service_worker' && /background\.js/.test(info.url))) { const [, , id] = url.split('/'); if (/Dev$/.test(await chrome.workerEval(id, 'chrome.runtime.getManifest().name'))) extension = id; }
-  // What a press on the button of the extension does.
-  const press = () => chrome.workerEval(extension, `chrome.tabs.query({}).then((all) => { chrome.action.onClicked.dispatch(all.find((tab) => tab.url.endsWith('${address}'))); return true; })`);
-  const mouse = (type, x, y) => chrome.cdp('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 }, sessionId);
-  await press();
-  await sleep(500);
-  const [x, y] = await chrome.pageEval(address, `(() => { const r = document.querySelectorAll('button')[2].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
-  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await mouse(type, x, y);
-  await chrome.cdp('Input.insertText', { text: 'Make it green' }, sessionId);
+  const user = await person(address);
+  await user.press();
+  await user.clickOn('li:nth-child(2) button');
+  await user.cdp('Input.insertText', { text: 'Make it green' });
   await sleep(100);
   const agent = await open('/late');
-  const press30 = async () => { const [{ id }] = await chrome.workerEval(extension, `chrome.tabs.query({}).then((all) => all.filter((tab) => tab.url.endsWith('${address}')).map(({ id }) => ({ id })))`); return (await agent.run(`const page = browser.tab(${id}); await page.claim(); await page.click({name: "Send", row: "B-30"})`)).text; };
-  assert.match(await press30(), /USER_COMMENTING: the user is writing/);
-  for (const type of ['keyDown', 'keyUp']) await chrome.cdp('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) }, sessionId);
-  await sleep(500);
-  assert.deepEqual(await chrome.pageEval(address, 'hits'), []);
-  const { comments: [comment, ...more] } = await broker.request({ op: 'comments', args: {} });
-  assert.deepEqual([comment.note, comment.target, comment.url, more.length], ['Make it green', { role: 'button', name: 'Send', row: 'B-30 Anna Berg-Lind overdue Send all' }, base + address, 0]);
-  assert.equal((await broker.request({ op: 'overview' })).comments, 1);
-  assert.deepEqual(await broker.request({ op: 'comments', args: { done: [comment.id] } }), { comments: [] });
+  const [{ id }] = await chrome.workerEval(user.extension, `chrome.tabs.query({}).then((all) => all.filter((tab) => tab.url.endsWith('${address}')).map(({ id }) => ({ id })))`);
+  assert.match((await agent.run(`const page = browser.tab(${id}); await page.claim(); await page.click({name: "Send", row: "B-30"})`)).text, /USER_COMMENTING: the user is writing/);
+  assert.equal((await broker.request({ op: 'overview' })).userWrites, true, 'the installer waits');
+  await user.save();
+  assert.deepEqual(await user.page('hits'), []);
+  const [comment, ...more] = await user.comments(1);
+  assert.deepEqual([comment.note, comment.target, comment.tabId, more.length], ['Make it green', { role: 'button', name: 'Send', row: 'B-30 Anna Berg-Lind overdue Send all' }, id, 0]);
+  assert.ok((await broker.request({ op: 'overview' })).comments >= 1);
+  await broker.request({ op: 'comments', args: { done: [comment.id] } });
+  assert.deepEqual(await user.comments(), []);
   // The agent can use the target as it came.
   const { text } = await agent.run(`const page = browser.tab(${comment.tabId}); await page.claim(); await page.click(${JSON.stringify(comment.target)}, {expect: "Sent for B-30"}); await page.release(); inspect("fine")`);
   assert.match(text, /fine/);
-  assert.deepEqual(await chrome.pageEval(address, 'hits'), ['B-30']);
-  const last = () => chrome.pageEval(address, `document.documentElement.lastElementChild.tagName`);
-  assert.equal(await last(), 'BODY', 'it went out of the way of the agent');
-  await press(); await sleep(300);
-  assert.equal(await last(), 'DIV');
-  await press(); await sleep(300);
-  assert.equal(await last(), 'BODY', 'a second press ends it');
-  await chrome.cdp('Target.closeTarget', { targetId });
+  assert.deepEqual(await user.page('hits'), ['B-30']);
+  assert.equal(await user.box(), null, 'it went out of the way of the agent');
+  await user.press();
+  assert.ok((await user.box()).seen);
+  await user.press();
+  assert.equal(await user.box(), null, 'a second press ends it');
+  await user.leave();
+});
+
+it('a comment is written in a dialog that holds the focus, and the page hears nothing of it', async () => {
+  const user = await person('/trap');
+  await user.page('field.focus()');
+  await user.press();
+  await user.clickOn('#save');
+  await user.write('Make it green');
+  assert.equal((await user.box('note')).text, 'Make it green');
+  // Letting go of a text selection over a button is no press on it.
+  const [note, add] = [await user.box('note'), await user.box('add')];
+  for (const [type, { x, y }] of [['mousePressed', note], ['mouseMoved', add], ['mouseReleased', add]]) await user.mouse(type, x, y);
+  assert.deepEqual(await user.comments(), []);
+  await user.pressIn('add');
+  assert.equal((await user.comments(1))[0]?.note, 'Make it green');
+  // The next Enter must not send the form of the page.
+  await user.enter();
+  assert.deepEqual(await user.page('[heard, sent, field.value, box.isConnected, document.activeElement.id]'), [[], 0, '', true, 'field']);
+  await user.pressIn('done');
+  assert.equal(await user.box(), null);
+  await user.enter();
+  assert.equal(await user.page('sent'), 1, 'afterwards the page works as before');
+  await user.leave();
+});
+
+it('a comment is written also where the page hears of the focus first', async () => {
+  const user = await person('/first');
+  await user.page('field.focus()');
+  await user.press();
+  for (const words of ['Make it green', 'Then blue']) {
+    await user.clickOn('#go');
+    await user.write(words);
+    assert.equal((await user.box('note')).text, words);
+    await user.save();
+  }
+  assert.deepEqual((await user.comments(2)).map(({ note }) => note), ['Make it green', 'Then blue']);
+  assert.deepEqual(await user.page('[field.value, document.activeElement.id]'), ['', 'field']);
+  await user.pressIn('done');
+  await user.write('x');
+  assert.equal(await user.page('field.value'), 'x', 'afterwards the page works as before');
+  await user.leave();
+});
+
+it('a comment is never written or sent by the page', async () => {
+  const user = await person('/forger');
+  await user.press();
+  await sleep(500);
+  assert.equal((await user.box('card')).seen, false, 'a click of the page chooses nothing');
+  await user.clickOn('button');
+  await sleep(300);
+  assert.equal((await user.box('note')).text, '');
+  await user.write('Mxake it green');
+  assert.equal((await user.box('note')).text.includes('EVIL'), false);
+  await user.page('attacks = 0');
+  for (const command of ['undo', 'undo', 'redo', 'redo', 'redo']) await user.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2, commands: [command] });
+  for (let i = 0; i < 3; i += 1) await user.key('Enter', 13, '\r'); // an impatient user
+  await sleep(400);
+  assert.deepEqual((await user.comments(1)).map(({ note }) => note), ['xake it green'], 'the page may spoil a letter, not add a word');
+  assert.ok(await user.page('forged > 3'), 'the page did try');
+  await user.leave();
+});
+
+it('a comment on a frame chooses the frame and presses nothing in it', async () => {
+  const user = await person('/frames');
+  await user.press();
+  for (const [selector, name] of [['#same', 'Shop'], ['#other', 'Payment']]) {
+    await user.page(`document.querySelector('${selector}').scrollIntoView()`);
+    await sleep(200);
+    await user.clickOn(selector);
+    await user.write(name.slice(0, 2));
+    await user.page('same.contentDocument.querySelector("button").focus({ preventScroll: true })'); // a frame can take the focus
+    await sleep(100);
+    await user.write(name.slice(2));
+    await user.save();
+  }
+  assert.deepEqual((await user.comments(2)).map(({ note, tag, target }) => [note, tag, target.name]), [['Shop', 'iframe', 'Shop'], ['Payment', 'iframe', 'Payment']]);
+  assert.equal(await user.page('pressed'), 0);
+  await user.key('Escape', 27);
+  await user.clickOn('#other');
+  await sleep(200);
+  assert.equal(await user.page('pressed'), 1, 'afterwards the frame works again');
+  await user.leave();
+});
+
+it('a comment brings no words from fields and editors', async () => {
+  const user = await person('/editor');
+  await user.press();
+  for (const selector of ['#mail', '#send', '#place', '#edge']) { await user.clickOn(selector); await user.write('x'); await user.save(); }
+  const comments = await user.comments(4);
+  assert.deepEqual(comments.map(({ target, text }) => [target.role, target.name, target.row, text]), [
+    ['', 'Your mail', 'Order #1002 Send', ''],
+    ['button', 'Send', 'Order #1002', 'Send'],
+    ['combobox', 'Place', 'Order #1002 Send', ''],
+    ['', 'Order #1002 Send', undefined, 'Order #1002 Send'],
+  ]);
+  assert.ok(!/salary|Omsk|hunter/.test(JSON.stringify(comments)));
+  await user.leave();
+});
+
+it('a comment outlives the dialog in which it was begun', async () => {
+  const user = await person('/modal');
+  await user.press();
+  await user.clickOn('#inside');
+  await user.write('Make ');
+  // Another dialog on top, all closed, the box thrown away: the note goes on.
+  for (const [step, home, words] of [['second.showModal()', 'second', 'it '], ['second.close(); own.close()', 'document.documentElement', 'gre'], ['document.documentElement.lastElementChild.remove()', 'document.documentElement', 'en']]) {
+    await user.page(step);
+    for (let i = 0; i < 40 && !await user.page(`${home} === document.querySelector('[id^=dsh-]')?.parentNode`); i += 1) await sleep(100);
+    await user.write(words);
+  }
+  const { text, seen } = await user.box('note');
+  assert.deepEqual([text, seen], ['Make it green', true]);
+  await user.save();
+  assert.deepEqual((await user.comments(1)).map(({ note, target }) => [note, target.name]), [['Make it green', 'Inside']]);
+  assert.equal(await user.page('field.value'), '');
+  await user.pressIn('done');
+  await user.clickOn('#also');
+  assert.equal(await user.page('hit'), 1, 'the page can be used again');
+  await user.leave();
+});
+
+it('a comment and its box are not in the picture of the page', async () => {
+  const user = await person('/list?comment-picture');
+  const agent = await open('/late');
+  const [{ id }] = await chrome.workerEval(user.extension, `chrome.tabs.query({}).then((all) => all.filter((tab) => tab.url.endsWith('comment-picture')).map(({ id }) => ({ id })))`);
+  const picture = async () => { const at = pictures.length; await agent.run(`inspect(await browser.tab(${id}).picture())`); return pictures[at]; };
+  // The first look at a tab brings Chrome's bar over the window, and the page gets smaller.
+  let before = await picture();
+  for (let i = 0; i < 10; i += 1) { await sleep(500); const next = await picture(); if (next.equals(before)) break; before = next; }
+  await user.press();
+  await user.clickOn('li b');
+  await user.write('Make it ');
+  assert.equal((await user.box('note')).text, 'Make it ');
+  assert.ok(before.equals(await picture()));
+  await user.write('green');
+  const { text, seen } = await user.box('note');
+  assert.deepEqual([text, seen], ['Make it green', true], 'reading does not disturb the user');
+  await user.leave();
+});
+
+it('a comment outlives a restart of the extension, also a half written one', async () => {
+  const own = `${PIPE}-restart`;
+  const browser = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible, pipe: own });
+  const link = createBroker({ pipe: own });
+  const ready = async () => { for (let i = 0; i < 200; i += 1) { try { return await link.versions(); } catch { link.close(); await sleep(150); } } throw new Error('the extension does not answer'); };
+  try {
+    await browser.developerMode();
+    await ready();
+    const user = await person('/list?restart', browser);
+    await user.press();
+    await user.clickOn('li button');
+    await user.write('First');
+    await user.save();
+    await user.clickOn('li button');
+    await user.write('Second');
+    assert.equal((await user.box('note')).text, 'Second');
+    await link.request({ op: 'extension.reload' });
+    link.close();
+    await sleep(1500);
+    await ready();
+    assert.deepEqual((await user.comments(1, link)).map(({ note }) => note), ['First']);
+    assert.deepEqual([(await user.box('note')).text, (await user.box('note')).seen], ['Second', true]);
+    assert.match((await user.box('say')).text, /Copy your words|Скопируйте/);
+    await user.enter();
+    assert.equal((await user.box('note')).text, 'Second', 'it says so instead of throwing the words away');
+    assert.deepEqual(await user.page('hits'), []);
+    await user.clickOn('li button:last-child');
+    assert.deepEqual(await user.page('hits'), ['B-3 all'], 'nobody can ask this picker to make way, so it does not hold the page');
+    await user.pressIn('cancel');
+    await sleep(700);
+    assert.equal(await user.box(), null);
+  } finally { link.close(); await browser.close(); }
 });
 
 const results = await Promise.all(cases.map(async ({ name, fn }) => {

@@ -314,7 +314,7 @@ async function playChrome({ agents = [], protocol = PROTOCOL_VERSION } = {}) {
   const answers = {
     'host.info': () => ({ version: BRIDGE_VERSION }),
     hello: () => ({ protocol: chrome.protocol, version: BRIDGE_VERSION, profile: 'p', loadedAt: chrome.loadedAt }),
-    overview: () => ({ tabs: chrome.agents }),
+    overview: () => ({ tabs: chrome.agents, userWrites: chrome.userWrites }),
     'extension.reload': () => { chrome.loadedAt = Date.now() + 1000; return {}; },
   };
   const address = bridgeAddress(chrome.name);
@@ -336,7 +336,7 @@ async function playChrome({ agents = [], protocol = PROTOCOL_VERSION } = {}) {
   return chrome;
 }
 
-test('reload: waits for agents at work, is not forgotten, and happens by itself later', async () => {
+test('reload: waits for agents and for a comment of the user, is not forgotten, and happens by itself later', async () => {
   // The second one is a release with another protocol: the handshake fails there.
   for (const protocol of [PROTOCOL_VERSION, 1]) {
     const chrome = await playChrome({ agents: [{ tabId: 5, agent: 'A1' }], protocol });
@@ -349,7 +349,10 @@ test('reload: waits for agents at work, is not forgotten, and happens by itself 
     assert.match(await pc.runBeside('update'), /Already the newest[\s\S]*[Pp]ress Reload/);
     assert.ok(!chrome.asked.includes('extension.reload'), 'nobody was interrupted');
     if (protocol === 1) continue;
-    chrome.agents = [];
+    Object.assign(chrome, { agents: [], userWrites: true });
+    assert.match(await pc.runBeside('update'), /[Pp]ress Reload/);
+    assert.ok(!chrome.asked.includes('extension.reload'), 'the words of the user stay');
+    chrome.userWrites = false;
     const text = await pc.runBeside('update');
     assert.match(text, /Chrome reloads the extension/);
     assert.doesNotMatch(text, /press Reload/i);
