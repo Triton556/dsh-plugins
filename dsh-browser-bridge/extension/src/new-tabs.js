@@ -10,12 +10,15 @@ import { quietly, sleep } from './util.js';
 
 const active = new Map();  // windowId -> { now, before, at }
 const opened = new Map();  // source tabId -> [tabId]
-const acting = new Map();  // tabId -> until when a new tab counts as the agent's doing
-const AFTER_ACTION_MS = 6000; // Chrome lets a click open tabs for about five seconds
+const acting = new Map();  // tabId -> until when what happens there is the agent's doing
+const AFTER_ACTION_MS = 6000; // a click lets a page open tabs, copy and so on for five seconds
 let windows = [];          // the focused window and the one before it
 
 export function actionStarts(tabId) { acting.set(tabId, Infinity); }
 export function actionEnds(tabId) { acting.set(tabId, Date.now() + AFTER_ACTION_MS); }
+// Whether a new tab, a file or a copied text comes from a step of the agent. The user may
+// work in a tab they lent, and what they do there stays theirs.
+export const agentActs = (tabId) => (acting.get(tabId) || 0) > Date.now();
 
 export function takeOpened(tabId) {
   const list = opened.get(tabId) || [];
@@ -38,7 +41,7 @@ export function listenForNewTabs() {
     const source = owners.record(sourceTabId);
     if (!source || !source.owner) return;
     // The user clicked a link in a tab they lent: that tab is theirs.
-    if (!((acting.get(sourceTabId) || 0) > Date.now())) return;
+    if (!agentActs(sourceTabId)) return;
     opened.set(sourceTabId, [...(opened.get(sourceTabId) || []), tabId]);
     const watched = await watchedInstead(sourceTabId, tabId);
     await owners.take(tabId, { id: source.owner }, 'agent');

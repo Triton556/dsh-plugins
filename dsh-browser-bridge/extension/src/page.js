@@ -3,7 +3,7 @@
 import { BridgeError } from './errors.js';
 import { emulateFocus, send } from './debugger.js';
 import { drawUntil } from './draw.js';
-import { callInFrame, callOnObject, listFrames } from './frames.js';
+import { callInFrame, callOnObject, listAllFrames, listFrames } from './frames.js';
 import * as inPage from './in-page.js';
 import { assertAllowed, frameProblem } from './policy.js';
 import { methodOf } from './requests.js';
@@ -186,8 +186,7 @@ export async function scroll(tab, target, { to: where, pages = 1, by, expect } =
 
 export async function screenshot(tab, target, { format = 'png', fullPage = false } = {}, controlled) {
   if (controlled) await emulateFocus(tab);
-  const { closed } = await listFrames(tab);
-  for (const frame of closed) if (await frameShows(tab, frame, fullPage || Boolean(target))) throw new BridgeError('SITE_BLOCKED', `the picture would show a part of a closed site (${frame.problem.message})`, { next: 'Read the page with browser_ax, which leaves that part out.' });
+  await assertNothingClosed(tab, fullPage || Boolean(target));
   const params = { format, ...(format === 'jpeg' ? { quality: 80 } : {}) };
   if (target || fullPage) {
     const { cssContentSize: size, cssVisualViewport: view } = await send(tab, 'Page.getLayoutMetrics');
@@ -207,7 +206,16 @@ export async function screenshot(tab, target, { format = 'png', fullPage = false
     }
   }
   const { data } = await drawUntil(tab, capture(tab, params));
+  // Once more: in its first moment a frame is there and has no place on the page yet.
+  await assertNothingClosed(tab, fullPage || Boolean(target));
   return { data, format, clipped: Boolean(fullPage && params.clip.height === FULL_PAGE_HEIGHT) };
+}
+
+// For everything that shows a page as a picture. `everywhere`: the whole page, not only the
+// part in view.
+export async function assertNothingClosed(tab, everywhere) {
+  const { closed } = await listAllFrames(tab);
+  for (const frame of closed) if (await frameShows(tab, frame, everywhere)) throw new BridgeError('SITE_BLOCKED', `the picture would show a part of a closed site (${frame.problem.message})`, { next: 'Read the page with browser_ax, which leaves that part out.' });
 }
 
 // Many pages carry a frame that nobody sees, for counting visits or against robots.

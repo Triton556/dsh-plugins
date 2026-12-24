@@ -8,8 +8,10 @@
 import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
 import { frameProblem } from './policy.js';
+import { sleep } from './util.js';
 
 const MAX_FRAMES = 30;
+const LATE_FRAMES_MS = 1000;
 const WORLD = 'dsh-bridge';
 
 const readable = (url) => /^(https?:|about:(blank|srcdoc)|blob:)/i.test(url || 'about:blank');
@@ -21,12 +23,14 @@ export async function listFrames(tab) {
   const frames = [];
   const skipped = [];
   const closed = [];
+  let met = 0;
   const visit = async (sessionId) => {
     const { frameTree } = await send(tab, 'Page.getFrameTree', {}, { sessionId });
     // The page that holds a frame from another site is known by the session above.
     const above = (tab.children.get(sessionId) || { parent: '' }).parent;
     const walk = (node, parent) => {
       const { id, loaderId, url } = node.frame;
+      met += 1;
       const problem = frameProblem(url, tab.policy);
       if (problem) { skipped.push(problem.message); closed.push({ frameId: id, problem, sessionId: node === frameTree ? above : sessionId }); return; }
       if (!readable(url) || frames.length >= MAX_FRAMES) { skipped.push(url.slice(0, 80)); return; }
@@ -54,7 +58,16 @@ export async function listFrames(tab) {
     frame.parent = above ? above.frameId : null;
     if (!above) skipped.push(frame.url.slice(0, 80));
   }
-  return { frames: frames.filter((frame) => !frame.sessionId || frame.parent), skipped, closed };
+  return { frames: frames.filter((frame) => !frame.sessionId || frame.parent), skipped, closed, met };
+}
+
+// Chrome tells of a frame from another site a moment after the page has it. Returns the list
+// once it holds as many frames as the page says it has.
+export async function listAllFrames(tab) {
+  for (const end = Date.now() + LATE_FRAMES_MS; ; await sleep(50)) {
+    const all = await listFrames(tab);
+    if (Date.now() > end || !all.frames.length || !(all.met <= await callInFrame(tab, all.frames[0], () => window.length))) return all;
+  }
 }
 
 export function assertFrameAllowed(tab, frame) {

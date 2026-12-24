@@ -10,22 +10,33 @@ import { send } from '../debugger.js';
 import { drawUntil } from '../draw.js';
 import { listFrames } from '../frames.js';
 import { pointOn, readyForInput } from '../input.js';
-import { sleep } from '../util.js';
+import { quietly, sleep } from '../util.js';
 
 const STEPS = 12;
 const INTERCEPT_MS = 300;
+const UNDO_MS = 3000; // a page that hangs gets it later, but nobody waits for that
+
+// Until a question of the page is answered Chrome takes no commands for it.
+function whenAnswered(tab, run) {
+  if (!tab.dialog) return run();
+  const hear = (method) => { if (method === 'Page.javascriptDialogClosed') { tab.hearers.delete(hear); setTimeout(run); } };
+  tab.hearers.add(hear);
+  return undefined;
+}
 
 const mouse = (tab, frame, type, { x, y }, more = {}) => send(tab, 'Input.dispatchMouseEvent', { type, x: Math.round(x), y: Math.round(y), ...more }, frame);
 const HELD = { button: 'left', buttons: 1 };
 
 async function drag(tab, frame, from, to, sending) {
   let intercepted = null;
+  let pressed = false;
   const hear = (method, params) => { if (method === 'Input.dragIntercepted') intercepted = params.data; };
   tab.hearers.add(hear);
   await send(tab, 'Input.setInterceptDrags', { enabled: true }, frame);
   try {
     await drawUntil(tab, mouse(tab, frame, 'mouseMoved', from));
     sending();
+    pressed = true;
     await mouse(tab, frame, 'mousePressed', from, { ...HELD, clickCount: 1 });
     for (let i = 1; i <= STEPS && !intercepted; i += 1) {
       const move = mouse(tab, frame, 'mouseMoved', { x: from.x + ((to.x - from.x) * i) / STEPS, y: from.y + ((to.y - from.y) * i) / STEPS }, HELD);
@@ -33,10 +44,16 @@ async function drag(tab, frame, from, to, sending) {
     }
     for (const until = Date.now() + 60; !intercepted && Date.now() < until;) await sleep(20);
     if (intercepted) for (const type of ['dragEnter', 'dragOver', 'drop']) { await send(tab, 'Input.dispatchDragEvent', { type, x: Math.round(to.x), y: Math.round(to.y), data: intercepted }, frame); await sleep(30); }
+    pressed = false;
     await mouse(tab, frame, 'mouseReleased', to, { button: 'left', buttons: 0, clickCount: 1 });
   } finally {
     tab.hearers.delete(hear);
-    if (!tab.gone && !tab.dialog) await send(tab, 'Input.setInterceptDrags', { enabled: false }, frame).catch(() => {});
+    // With a button that is still down, or drags held back, the user could drag nothing here.
+    const soon = { ...frame, timeoutMs: UNDO_MS };
+    await whenAnswered(tab, async () => {
+      if (pressed) await quietly(() => drawUntil(tab, mouse(tab, soon, 'mouseReleased', to, { button: 'left', buttons: 0, clickCount: 1 })));
+      await quietly(() => send(tab, 'Input.setInterceptDrags', { enabled: false }, soon));
+    });
   }
   return intercepted ? 'dropped' : 'moved';
 }

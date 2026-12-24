@@ -1,8 +1,9 @@
 // DSH Browser Bridge: service worker entry. See ../DESIGN.md for the whole path.
 
 import { abilitySession } from './src/abilities/index.js';
+import { freeClipboard, holdClipboard, listenForCopies, watchFrames } from './src/clipboard.js';
 import { listenForComments } from './src/comments/index.js';
-import { configureDebugger, detach, listenToChrome } from './src/debugger.js';
+import { configureDebugger, letGo, listenToChrome } from './src/debugger.js';
 import { tabMoved } from './src/commands.js';
 import { connect, keepAlive } from './src/host-link.js';
 import { keepUserPlace, listenForNewTabs } from './src/new-tabs.js';
@@ -14,13 +15,16 @@ import { forgetTargets } from './src/targets.js';
 const ALARM = 'dsh-bridge-keepalive';
 
 configureDebugger({
-  onStoppedByUser: () => { owners.ready().then(() => owners.stopByUser()); },
+  onStoppedByUser: async () => { await owners.ready(); for (const tabId of await owners.stopByUser()) await letGo(tabId); },
   onDialog: keepUserPlace,
-  onSessionStart: abilitySession,
+  onSessionStart: (tab) => { abilitySession(tab); watchFrames(tab); },
+  onSessionEnd: freeClipboard,
+  beforeFocus: holdClipboard,
 });
 listenToChrome();
 listenForNewTabs();
 listenForComments();
+listenForCopies();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   forgetSnapshots(tabId);
@@ -44,7 +48,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM) return;
   keepAlive();
   await owners.ready();
-  for (const tabId of await owners.releaseIdle()) await detach(tabId);
+  for (const tabId of await owners.releaseIdle()) await letGo(tabId);
 });
 
 connect();

@@ -5,6 +5,7 @@
 // and while it stands in the same row (same.js), so a whole form can be filled from
 // one snapshot. After any change the agent gets a new reference with the present text.
 
+import { boxNode } from './comments/index.js';
 import { BridgeError } from './errors.js';
 import { send } from './debugger.js';
 import { callOnObject, listFrames, objectOf } from './frames.js';
@@ -235,7 +236,10 @@ async function readFrame(tab, frame, context) {
   const layout = await pageLayout(tab, frame);
   const start = entries.length;
 
+  // The box in which the user writes a comment is no part of the page.
+  const box = frame.parent ? undefined : await boxNode(tab);
   const visit = async (node, level, spoken) => {
+    if (box && node.backendDOMNodeId === box) return;
     const role = roleOf(node);
     const kept = !node.ignored && keep(node, role, mode, spoken);
     if (kept) {
@@ -358,6 +362,8 @@ async function pageLayout(tab, frame) {
   const listens = new Set((nodes.isClickable && nodes.isClickable.index) || []);
   const parentOf = nodes.parentIndex;
   const order = new Map(nodes.backendNodeId.map((id, i) => [id, i]));
+  const box = frame.parent ? undefined : order.get(await boxNode(tab));
+  if (box !== undefined) for (let i = box; i === box || parentOf[i] >= box; i += 1) cursor.delete(i);
   const candidates = [];
   for (const index of cursor.keys()) {
     const name = strings[nodes.nodeName[index]];

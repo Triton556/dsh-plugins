@@ -83,7 +83,7 @@ async function press(tab, item, sessionId) {
 }
 
 // `owner`: whose clipboard the keys for copy and paste use.
-export async function pressKeys(tab, keys, sending, progress = () => {}, owner = { id: '' }, copied = () => {}) {
+export async function pressKeys(tab, keys, sending, progress = () => {}, owner = { id: '' }) {
   const items = parseKeys(keys);
   let focus = await focusedFrame(tab);
   await readyForInput(tab, focus.frame);
@@ -94,7 +94,7 @@ export async function pressKeys(tab, keys, sending, progress = () => {}, owner =
     pressed.push(item.combo);
     progress(pressed);
     const clip = clipboardKey(item);
-    if (clip) { const text = await pressClipboard(tab, owner, clip, focus.frame); if (text) copied(text); } else await press(tab, item, focus.sessionId);
+    if (clip) await pressClipboard(tab, owner, clip, focus.frame); else await press(tab, item, focus.sessionId);
   }
   return pressed;
 }

@@ -5,7 +5,7 @@
 import { BridgeError } from '../errors.js';
 import { assertAllowed } from '../policy.js';
 import { clip } from '../util.js';
-import { withoutSecrets } from './log.js';
+import { cleanAddress } from './log.js';
 
 const DAY_MS = 86400000;
 const MOST = 200;
@@ -18,6 +18,6 @@ export const commands = () => ({
     const days = Math.min(Math.max(Number(args.days) || 30, 1), 3650);
     const found = await chrome.history.search({ text: String(args.match || ''), startTime: Date.now() - days * DAY_MS, maxResults: 1000 });
     const pages = found.filter((one) => /^https?:/i.test(one.url) && open(one.url, policy)).sort((a, b) => b.lastVisitTime - a.lastVisitTime);
-    return { pages: pages.slice(0, MOST).map((one) => ({ title: clip(one.title || '', 160), url: withoutSecrets(one.url), visited: new Date(one.lastVisitTime).toISOString().slice(0, 16), times: one.visitCount })), total: pages.length };
+    return { pages: pages.slice(0, MOST).map((one) => ({ title: clip(one.title || '', 160), url: cleanAddress(one.url), visited: new Date(one.lastVisitTime).toISOString().slice(0, 16), times: one.visitCount })), total: pages.length };
   },
 });

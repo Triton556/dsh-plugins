@@ -217,6 +217,7 @@ function afterwards(after = {}) {
   if (after.fileChooser) lines.push('The page asks for a file: call browser_upload without ref.');
   if (after.warning) lines.push(`Note: ${after.warning}.`);
   if (after.downloads) lines.push(`A download began: ${after.downloads.map((name) => JSON.stringify(name)).join(', ')}. It goes to the download folder of the user.`);
+  if (after.copiedLate) lines.push(`An earlier step copied this only after it had ended, and MOD+V pastes it now:\n${quoted(after.copiedLate)}`);
   if (after.copied) lines.push(`Copied. It is kept for you, MOD+V pastes it; the clipboard of the user is not touched:\n${quoted(after.copied)}`);
   return lines;
 }
