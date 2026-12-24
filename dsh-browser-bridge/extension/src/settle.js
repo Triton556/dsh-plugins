@@ -7,6 +7,7 @@
 // So the bridge waits for the requests that began with the step. Older ones do not count,
 // or a page that keeps a line open to its server would hold up every step.
 
+import { send } from './debugger.js';
 import { quietly, sleep } from './util.js';
 
 const LIMIT_MS = 2000;
@@ -28,6 +29,9 @@ export async function settled(tab, since, fresh) {
   }
   const end = Date.now() + LIMIT_MS;
   let waited = false;
+  // The page answers when it is through with what the step set off, so a request that this makes
+  // is known by then. A pause alone was too short on a slow computer.
+  await quietly(() => send(tab, 'Runtime.evaluate', { expression: '0' }, { timeoutMs: LIMIT_MS }));
   while (Date.now() < end && !tab.dialog && !tab.gone && underWay(tab, since)) {
     while (Date.now() < end && !tab.dialog && !tab.gone && underWay(tab, since)) await sleep(30);
     await sleep(DRAW_MS);
