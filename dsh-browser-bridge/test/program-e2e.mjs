@@ -64,10 +64,12 @@ async function open(url) {
 const cases = [];
 const it = (name, fn) => { if (!only || name.includes(only)) cases.push({ name, fn }); };
 
-it('opening shows the page, and variables stay', async () => {
+it('variables stay, and a page is printed when it is wanted', async () => {
   const { run, first } = await open('/list');
-  assert.match(first.text, /The page now[\s\S]*button "Send" {2}\(in "B-30 Anna Berg-Lind overdue Send all"\)/);
-  assert.match((await run('inspect(tab)')).text, /tab \d+ "Page \/list/);
+  assert.equal(first.text, 'Done. Nothing was printed.');
+  assert.match((await run('inspect(tab); inspect(await tab.look())')).text, /tab \d+ "Page \/list[\s\S]*button "Send" {2}\(in "B-30 Anna Berg-Lind overdue Send all"\)/);
+  await run('await tab.click({name: "Send", row: "B-3"})');
+  assert.match((await run('inspect(await tab.text())')).text, /Sent for B-3/);
 });
 
 it('a step presses the row that was named, and expects whole words', async () => {
@@ -233,6 +235,8 @@ it('a comment of the user waits until DSH has it, and the page takes no part', a
   const { targetId } = await chrome.cdp('Target.createTarget', { url: base + address });
   await sleep(500);
   const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  // The other cases open tabs in the same window; for the picker that means the user left.
+  await chrome.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
   let extension;
   for (const { url } of await chrome.targets((info) => info.type === 'service_worker' && /background\.js/.test(info.url))) { const [, , id] = url.split('/'); if (/Dev$/.test(await chrome.workerEval(id, 'chrome.runtime.getManifest().name'))) extension = id; }
   // What a press on the button of the extension does.

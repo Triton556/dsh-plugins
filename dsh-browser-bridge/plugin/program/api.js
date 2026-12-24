@@ -59,8 +59,11 @@
   const inspect = (...values) => {
     const pictures = []; const find = (value) => { if (value && typeof value === 'object') { if (value[IMAGE]) pictures.push(value[IMAGE]); else if (Array.isArray(value)) value.forEach(find); } };
     values.forEach(find);
-    print(q({ text: values.map((value) => text(value, 0, [])).join(' '), pictures }));
+    // A whole page goes out by itself, so that the other side can leave out what was seen.
+    print(q({ parts: values.map((value) => (typeof value === 'string' && pageTexts.has(value) ? { page: pageTexts.get(value), text: value } : { text: text(value, 0, []) })), pictures }));
   };
+  const pageTexts = new Map(); // text of a whole page -> { tab, kind, whole }
+  const pageText = (all, page) => { if (pageTexts.size > 20) pageTexts.delete(pageTexts.keys().next().value); pageTexts.delete(all); pageTexts.set(all, page); return all; };
 
   // An answer that is not waited for must not look like an empty one.
   const awaited = (name, promise) => new Proxy(promise, { get(own, key) {
@@ -104,9 +107,9 @@
     constructor(data) { this.id = data.tabId ?? data.id; this.url = data.url; this.title = data.title; if (data.control === 'you') this.yours = true; else if (data.control) this.heldBy = data.control; if (data.active) this.active = true; }
     _now(data) { if (data.url) this.url = data.url; if (data.title !== undefined) this.title = data.title; return data; }
     async _items(what) { const data = this._now(await send('look', {}, this)); seen.add(this.id); return data.items.map((item) => new Element(item, this)).filter((e) => matches(e, what)); }
-    async look(what = {}) { const list = await this._items(known(what, ['role', 'name', 'row'], 'tab.look')); return list.length ? list.map(line).join('\n') : Object.keys(what).length ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
+    async look({ all, ...what } = {}) { const list = await this._items(known(what, ['role', 'name', 'row'], 'tab.look')); const part = Object.keys(what).length; const shown = list.map(line).join('\n'); return list.length ? (part ? shown : pageText(shown, { tab: this.id, kind: 'look', whole: Boolean(all) })) : part ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
     async all(what = {}) { return this._items(known(what, ['role', 'name', 'row'], 'tab.all')); }
-    async text() { let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return all; }
+    async text(options = {}) { known(options, ['all'], 'tab.text'); let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return pageText(all, { tab: this.id, kind: 'text', whole: Boolean(options.all) }); }
     async picture(options = {}) { known(options, ['of', 'fullPage'], 'tab.picture'); const data = await send('shot', { ...(options.fullPage ? { fullPage: true } : {}), ...(options.of ? described(options.of, 'tab.picture: of') : {}) }, this); const image = {}; hidden(image, IMAGE, data.picture); return image; }
     async click(target, options = {}) { known(options, ['expect', 'button', 'double', 'modifiers', 'again'], 'tab.click'); const { expect, ...rest } = options;
       // A point in the visible part, as tab.picture() shows it: for maps and drawings.
