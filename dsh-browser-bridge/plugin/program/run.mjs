@@ -26,6 +26,8 @@ const STEPS_SHOWN = 40;
 // Whether every program that did something is answered with the page as well, or only one
 // that stopped.
 const AFTER_ACTING = false;
+// Whether a page that is printed again shows only what changed (pages.mjs).
+const CHANGES_ONLY = true;
 // After these the page itself is not the question, or cannot be read.
 const NO_PAGE = new Set(['DIALOG_OPEN', 'TAB_CLOSED', 'TAB_CRASHED', 'TAB_UNLOADED', 'TAB_OWNED', 'SITE_BLOCKED', 'STOPPED_BY_USER', 'BROWSER_NOT_RUNNING', 'BROWSER_CHANGED', 'BRIDGE_DENIED', 'PROTOCOL_MISMATCH', 'PAGE_NOT_RESPONDING', 'SESSION_LOST']);
 
@@ -63,7 +65,7 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
     let question = null; // what the page asks, as long as nobody answered
     const events = []; // new tabs and files: a program that does not print them must not miss them
     let shownNow = ''; // the page that was printed since the last step: its tab and kind
-    const forms = new Map(); // tab -> { values, fresh, sent }: what this program filled in and sent
+    const forms = new Map(); // tab -> { values, fresh, sent }: what this program filled in, and its last press
 
     const ask = (op, args, tabId, more = {}) => broker.request({ op, owner, policy, args, ...(tabId === undefined ? {} : { tabId }) }, { signal: exec.signal, acting: OPS[op] !== 'read', deadlineMs: deadlineFor(op, args), ...more });
 
@@ -76,11 +78,12 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (note) steps.push(note);
         // A loop of attempts on a slow page sends the same form twice. In a trial that saved
         // a contact two times; in a shop it is a second order. The whole form counts, not one
-        // field: many people may live in the same town.
+        // field: many people may live in the same town. And only when nothing else was done
+        // between the two: whoever opened another record in the meantime means that one.
         const press = op === 'click' || op === 'key' || (op === 'type' && args.submit);
         const form = forms.get(tabId);
         const sent = press && form ? q([Object.entries(form.values).sort(), args.target || args.keys || args.ref]) : '';
-        if (sent && form.fresh && form.sent.has(sent) && !args.again) throw Object.assign(new Error(`this program has filled in the same values and pressed this before (${Object.values(form.values).filter((value) => value !== 'true' && value !== 'false').slice(0, 3).map(q).join(', ')})`), { code: 'REPEATED' });
+        if (sent && form.fresh && form.sent === sent && !args.again) throw Object.assign(new Error(`this program has filled in the same values and pressed this before (${Object.values(form.values).filter((value) => value !== 'true' && value !== 'false').slice(0, 3).map(q).join(', ')})`), { code: 'REPEATED' });
         if (op === 'status') return q({ data: { text: await statusText(owner, args) } });
         const files = op === 'upload' ? { files: await filesOf(args.files, exec) } : {};
         // A name that cannot be used is refused before anything is fetched.
@@ -89,8 +92,8 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (tabId !== undefined) last = { tabId, owner, acted: last?.acted || OPS[op] === 'act' };
         const data = await ask(op, { ...args, ...files, program, saw }, tabId);
         if (op === 'open') last = { tabId: data.tabId, owner, acted: true };
-        if (op === 'fill') { const { values = {}, sent: before = new Set() } = form || {}; for (const field of args.fields) values[`${field.name} ${q(field.row ?? '')}`] = field.value; forms.set(tabId, { values, fresh: true, sent: before }); }
-        if (sent) { form.sent.add(sent); form.fresh = false; }
+        if (op === 'fill') { const { values = {}, sent: before = '' } = form || {}; for (const field of args.fields) values[`${field.name} ${q(field.row ?? '')}`] = field.value; forms.set(tabId, { values, fresh: true, sent: before }); }
+        else if (form && OPS[op] !== 'read' && !['scroll', 'hover'].includes(op)) Object.assign(form, { sent, fresh: false });
         if (op === 'close') last = null;
         if (op === 'record') {
           const film = `${owner.id} ${tabId}`;
@@ -125,7 +128,7 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
 
     const print = (text) => {
       const { parts, pictures: shownHere } = JSON.parse(text);
-      const part = parts.map((one) => { if (!one.page) return one.text; shownNow = `${one.page.tab} ${one.page.kind}`; return pages.show(owner.id, { ...one.page, text: one.text }); }).join(' ');
+      const part = parts.map((one) => { if (!one.page) return one.text; shownNow = `${one.page.tab} ${one.page.kind}`; return CHANGES_ONLY ? pages.show(owner.id, { ...one.page, text: one.text }) : one.text; }).join(' ');
       if (size < PRINTED_MAX) printed.push(size + part.length > PRINTED_MAX ? `${part.slice(0, PRINTED_MAX - size)}\n… cut here: the program printed too much. Print only what you need.` : part);
       size += part.length;
       if (size > PRINTED_MAX) pages.forget(owner.id); // it did not see all of it
@@ -166,8 +169,8 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         const data = await ask('look', { program, shown: true }, tabId, { deadlineMs: 15000 });
         const lines = data.items.map(line);
         if (!lines.length) return '';
-        const all = `browser.tab(${tabId}).look({all: true})`;
-        return `\nThe page now (tab ${tabId}, ${data.url}):\n${pages.show(owner.id, { tab: tabId, kind: 'look', text: lines.slice(0, PAGE_LINES).join('\n') }, all)}${lines.length > PAGE_LINES ? `\n… and ${lines.length - PAGE_LINES} more lines: inspect(await ${all})` : ''}`;
+        const page = lines.slice(0, PAGE_LINES).join('\n');
+        return `\nThe page now (tab ${tabId}, ${data.url}):\n${CHANGES_ONLY ? pages.show(owner.id, { tab: tabId, kind: 'look', text: page }) : page}${lines.length > PAGE_LINES ? `\n… and ${lines.length - PAGE_LINES} more lines: inspect(await browser.tab(${tabId}).look())` : ''}`;
       } catch (failed) {
         // An open question holds the whole page; the agent has to know that before all else.
         return failed.code === 'DIALOG_OPEN' ? `\n${explain(failed).message}` : '';

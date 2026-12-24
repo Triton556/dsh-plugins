@@ -175,7 +175,9 @@ test('the functions named in the help are there, and its example runs', async ()
     const twice = 'for (let i = 0; i < 2; i++) { await tab.fill({ Name: "Eva" }); await tab.click({ name: "Save" }); }';
     assert.match(await run(twice), /REPEATED.*"Eva"[\s\S]*4\. click "Save": not done, REPEATED/);
     assert.doesNotMatch(await run(twice.replace('"Save" }', '"Save" }, { again: true }')), /^!!/);
-    // The same town for two people, field by field, is no second attempt.
+    // The same state for two records is no second attempt, nor the same town for two people.
+    assert.doesNotMatch(await run('for (const id of ["A", "B"]) { await tab.click({ name: "Edit", row: id }); await tab.fill({ Name: "Done" }); await tab.click({ name: "Save" }); }'), /^!!/);
+    assert.doesNotMatch(await run('for (const id of ["A", "B"]) { await tab.goto("https://shop.example/" + id); await tab.fill({ Name: "Done" }); await tab.click({ name: "Save" }); }'), /^!!/);
     assert.doesNotMatch(await run('for (const name of ["A", "B"]) { await tab.fill({ Name: name }); await tab.click({ name: "Next" }); await tab.fill({ City: "Omsk", News: true }); await tab.click({ name: "Save" }); }'), /^!!/);
     assert.match(await run('await tab.press("ENTER")'), /NO_FUNCTION.*tab\.key\("ENTER"\)[\s\S]*line 1/);
     assert.match(await run('inspect(tab.look().split("\\n").length)'), /\n\d+\n/);
@@ -191,17 +193,20 @@ test('a page printed again shows what changed, and nothing that was not seen is 
   const rows = Array.from({ length: 30 }, (_, i) => `button "Send"  (in "Order ${4100 + i} open")`);
   const show = (lines, more = {}) => pages.show('a', { ...page, text: lines.join('\n'), ...more });
   assert.equal(show(rows), rows.join('\n'));
-  assert.match(show(rows), /^The page is as you saw it last \(30 lines/);
+  assert.equal(show(rows), 'The page is as you saw it last (30 lines).');
+  assert.equal(show(rows), rows.join('\n'), 'printed once more, it is wanted');
   const next = rows.map((row, i) => (i === 2 ? 'text "Order 4102 sent"' : row));
-  assert.equal(show(next), 'Only what changed since you saw this page last; 29 lines are as before (tab.look({all: true}) prints everything):\n- button "Send"  (in "Order 4102 open")\n+ text "Order 4102 sent"');
+  assert.equal(show(next), 'Only what changed since you saw this page last; 29 lines are as before:\n- button "Send"  (in "Order 4102 open")\n+ text "Order 4102 sent"');
   assert.match(show([...next].reverse()), /only in another order/);
   assert.equal(show(next, { whole: true }), next.join('\n'));
   // Two buttons that look the same are two lines, and one of them may go.
   assert.match(show([...next, next[0]]), /30 lines are as before[\s\S]*\n\+ button "Send" {2}\(in "Order 4100 open"\)$/);
   assert.equal(show(rows.map((row) => `${row} x`)), rows.map((row) => `${row} x`).join('\n'), 'another page comes whole');
   assert.equal(pages.show('b', { ...page, text: rows.join('\n') }), rows.join('\n'), 'another agent has seen nothing');
-  for (let i = 0; i < 13; i += 1) show(rows);
-  assert.equal(show(rows), rows.join('\n'), 'once in a while the whole page');
+  const turn = (i) => rows.map((row, n) => (n === i % 30 ? `${row} ${i}` : row));
+  show(rows, { whole: true });
+  for (let i = 0; i < 12; i += 1) assert.match(show(turn(i)), /^Only what changed/);
+  assert.equal(show(turn(12)), turn(12).join('\n'), 'once in a while the whole page');
   pages.forget('a');
   assert.equal(show(rows), rows.join('\n'));
 });
