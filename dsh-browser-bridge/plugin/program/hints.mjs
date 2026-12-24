@@ -41,6 +41,7 @@ export const HINTS = {
   // --- the input ---
   VALUE_NOT_APPLIED: () => 'The page did not take the value. Try tab.type(text, {into}) or click the control by hand.',
   UNSUPPORTED_INPUT: () => NOTHING,
+  NOTHING_COPIED: () => 'Copy first: a Copy button of the page, or tab.key("MOD+C"); that step returns {copied}. What the user copied is not for you.',
   NOT_FOCUSED: () => `${NOTHING} Name the field: tab.type(text, {into: {name: "…"}}).`,
   INVALID_ARGUMENT: () => NOTHING,
   INVALID_SELECTOR: () => `${NOTHING} Wait for a visible text instead.`,
@@ -79,7 +80,8 @@ export const HINTS = {
   FILE_ACCESS_OFF: () => 'The user has to switch on "Allow access to file URLs" for DSH Browser Bridge in chrome://extensions.',
   CAPTURE_UNAVAILABLE: () => 'Read the page with tab.look() or tab.text().',
   FILE_EXISTS: () => 'Nothing was written over. Choose another name.',
-  DOWNLOAD_NOT_STARTED: (error) => (error.data?.clicked ? `The click itself is done. ${LOOK}` : 'Name the link or button: tab.download({name: "…"}).'),
+  DOWNLOAD_NOT_STARTED: (error) => (error.data?.clicked ? `The click itself is done. If the server needs longer, tab.download() without a target waits for its file. ${LOOK}` : 'Name the link or button: tab.download({name: "…"}).'),
+  DOWNLOAD_RUNNING: () => 'It goes on by itself. To wait further: tab.download(undefined, {to: "…"}).',
   HISTORY_OFF: () => 'Only the user can open it: right click on the icon of DSH Browser Bridge in Chrome, Options, "Agents may search the browsing history". Tell the user, or go on without it.',
   VIDEO_FAILED: () => 'What was done in the tab stays done. Go on without a video, or try once more.',
   DOWNLOAD_FAILED: () => 'Say so to the user, or try the link once more.',

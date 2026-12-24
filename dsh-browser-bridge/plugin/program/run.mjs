@@ -36,11 +36,13 @@ const short = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : t
 
 // The outcome of a step that was sent, but not as expected, is an error for a program:
 // a loop must not run on after it.
-function unmet(data, args) {
+function unmet(op, data, args) {
   const wanted = args.expect && (args.expect.text || args.expect.url || args.expect.selector);
-  if (!wanted || data.expectation === 'met') return null;
+  const without = op === 'download' && !data.file; // the page asked before it gave the file
+  if ((!wanted && !without) || data.expectation === 'met') return null;
   // The page asks something, so what was expected cannot come before the answer.
   if (data.after?.dialog) return { code: 'DIALOG_OPEN', message: `the step was sent, and now the page asks: ${q(data.after.dialog.message)}` };
+  if (without) return { code: 'DOWNLOAD_NOT_STARTED', message: 'the click was sent, but the page went away before a file came', data: { clicked: true } };
   if (!data.expectation) return null;
   const news = (data.changes?.changed || []).map((one) => one.replace(/^\s*s\d+e\d+ /, '').replace(/ \(new\)$/, '')).slice(0, 5);
   const name = q(wanted);
@@ -104,20 +106,27 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
           for (let from = 0, first = true; first || from; first = false) { const part = await ask('record.part', { film: data.film, from }); parts.push(Buffer.from(part.data, 'base64')); from = part.next; }
           const { path } = await keepFile.write(films.get(film), Buffer.concat(parts));
           films.delete(film);
-          return q({ data: { path, seconds: data.seconds, size: data.size, ...(data.cut ? { cut: true } : {}) } });
+          return q({ data: { path, seconds: data.seconds, size: data.size, ...(data.cut ? { cut: true } : {}), ...(data.leftOut ? { leftOut: 'moments with a site the user closed to agents' } : {}) } });
         }
         if (op === 'pdf') return q({ data: await keepFile.write(place, data.data) });
-        if (place && data.file) { data.file = { ...data.file, ...await keepFile.copy(place, data.file.path) }; await ask('download.moved', { id: data.file.id }); }
+        if (op === 'download' && data.file) {
+          const { file } = data;
+          if (place) { Object.assign(file, await keepFile.copy(place, file.path)); if (!file.stays) await ask('download.moved', { id: file.id }); }
+          // A file is known only by the moment it began, so its own name is always told.
+          if (place && file.called !== place.name.split('/').pop()) events.push(`${place.name}: the page calls this file ${q(file.called)}.`);
+          if (file.perhapsOf) events.push(`${q(file.called)} may belong to the earlier click on ${file.perhapsOf.map(q).join(' or ')}, which had brought no file in time. Check it by its name. tab.download() waits for the other one.`);
+        }
         if (op === 'shot') { pictures.push(await savePicture(data)); return q({ data: { picture: pictures.length } }); }
         if (OPS[op] === 'act') question = data.after?.dialog || null;
         for (const tab of data.after?.newTabs || []) events.push(`A new tab came: ${tab.tabId} ${q(tab.title || '')} ${tab.url || ''}`.trimEnd());
+        if (data.after?.copiedLate) events.push(`An earlier step copied ${q(short(data.after.copiedLate, 200))} only after it had ended, and MOD+V pastes that now. An expect makes a step wait for what it copies.`);
         for (const name of data.after?.downloads || []) events.push(`A download began: ${q(name)}. tab.download() gives the file.`);
-        const missed = unmet(data, args);
+        const missed = unmet(op, data, args);
         if (note) note.state = missed ? `done, ${missed.code}` : data.closed === false ? 'the page asks first' : 'done';
         return q(missed ? { error: explain(missed, step) } : { data });
       } catch (error) {
         if (note) {
-          note.state = error.code === 'UNCERTAIN' ? 'sent, but UNCERTAIN whether it happened' : error.data?.clicked ? 'done, but no file came' : `not done, ${error.code || 'INTERNAL'}`;
+          note.state = error.code === 'UNCERTAIN' ? 'sent, but UNCERTAIN whether it happened' : error.code === 'DOWNLOAD_RUNNING' ? 'done, the file is still coming' : error.data?.clicked ? 'done, but no file came' : `not done, ${error.code || 'INTERNAL'}`;
           // The same refusal again and again, from a loop, needs one line.
           const before = steps.at(-2);
           if (before && before.say === note.say && before.state === note.state) steps.pop();
