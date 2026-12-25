@@ -25,25 +25,33 @@ export function around(rect, view) {
 const visible = async (tabId) => { const tab = await chrome.tabs.get(tabId); return tab.active ? tab : null; };
 
 // Two steps, because the box of the picker is invisible during the first one.
-const taken = new Map(); // tabId -> the window as a data: address
+const taken = new Map(); // tabId -> { picture, frames }: the window as a data: address, and what stood in it
+const KEPT_MS = 5000;     // nothing is painted over in it yet, so it does not stay
+
+const framesIn = async (tabId) => ((await chrome.webNavigation.getAllFrames({ tabId })) || []).map((frame) => frame.url);
 
 // False when the tab is no longer the one in front: then the picture would show another page.
 export async function take(tabId) {
-  taken.delete(tabId);
+  const own = {};
+  taken.set(tabId, own); // one that was asked for earlier and comes later does not count
   const tab = await visible(tabId);
   if (!tab) return false;
+  const before = await framesIn(tabId);
   const picture = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 95 });
   if ((await visible(tabId))?.url !== tab.url) return false;
-  taken.set(tabId, picture);
+  const frames = [...new Set([...before, ...await framesIn(tabId)])];
+  if (taken.get(tabId) !== own) return false;
+  Object.assign(own, { picture, frames });
+  setTimeout(() => { if (taken.get(tabId) === own) taken.delete(tabId); }, KEPT_MS);
   return true;
 }
 
-// `blank`: places that are painted over. Returns a data: address.
+// `blank`: places that are painted over. Returns { picture: a data: address, frames }.
 export async function cut(tabId, { rect, blank, view }) {
-  const picture = taken.get(tabId);
+  const one = taken.get(tabId);
   taken.delete(tabId);
-  if (!picture) return null;
-  const whole = await createImageBitmap(await (await fetch(picture)).blob());
+  if (!one?.picture) return null;
+  const whole = await createImageBitmap(await (await fetch(one.picture)).blob());
   const part = around(rect, view);
   const dense = whole.width / view.width; // pixels of the screen for one of the page
   const scale = Math.min(dense, LONGEST / Math.max(part.width, part.height));
@@ -58,8 +66,11 @@ export async function cut(tabId, { rect, blank, view }) {
     draw.fillStyle = '#5b6270'; draw.font = `${11 * scale}px sans-serif`; draw.textBaseline = 'middle';
     draw.fillText('hidden', (one.x - part.x + 6) * scale, (one.y - part.y + one.height / 2) * scale);
   }
+  // The outline of the picker may lie under the paint.
+  draw.strokeStyle = '#4d6bfe'; draw.lineWidth = 2 * scale;
+  draw.strokeRect((rect.x - part.x - 1) * scale, (rect.y - part.y - 1) * scale, (rect.width + 2) * scale, (rect.height + 2) * scale);
   const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg', quality: QUALITY })).arrayBuffer());
   let text = '';
   for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return `data:image/jpeg;base64,${btoa(text)}`;
+  return { picture: `data:image/jpeg;base64,${btoa(text)}`, frames: one.frames };
 }

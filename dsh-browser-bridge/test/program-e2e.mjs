@@ -57,6 +57,8 @@ Object.assign(PAGES, {
   '/frames': `<h1>Frames</h1><iframe id=same title=Shop src=/pay width=300 height=150></iframe><p style="height:1500px"></p><iframe id=other title=Payment width=300 height=150></iframe><script>pressed=0;onmessage=()=>pressed++;other.src=location.href.replace('127.0.0.1','localhost').replace(/frames.*/,'pay')</script>`,
   '/editor': `<section><p style="margin:0;width:200px">Order <b>#</b>1002</p><div id=mail contenteditable aria-label="Your mail" style="width:200px">Dear Anna, my salary is 5000</div><textarea aria-label=Note>hunter</textarea><button id=place role=combobox aria-label=Place>Omsk</button><select><option>Omsk</select><button id=send>Send</button><hr id=edge style="border:0;height:90px;pointer-events:none"></section>`,
   '/private': `<body style="margin:20px;background:#fff"><button id=red style="width:100px;height:40px;background:#f00;border:0"></button><input id=name value="hunter2" style="display:block;width:200px;height:30px;margin:10px 0;background:#0f0;border:0"><input id=empty placeholder="Your name" style="display:block;width:200px;height:30px;margin:10px 0;background:#00f;border:0"><iframe src=/pay style="width:200px;height:40px;border:0"></iframe>`,
+  // Filled fields are red and nothing else is, so one red point in a picture is a leak.
+  '/leaks': `<style>body{margin:20px;background:#fff}input,textarea{display:block;width:200px;height:30px;border:0;margin:6px 0;background:#f00;color:#f00}button{display:block;width:120px;height:30px;margin:6px 0;border:0;background:#fff}#list{height:60px;width:220px;overflow:auto}dialog{border:0;padding:20px;background:#fff}</style><button id=place>Place</button><div id=closed></div><div id=framed></div><div id=list>${'<input value=x>'.repeat(9)}</div><button id=below>Below</button><p style="height:1500px"></p><script>const inner=(host,html)=>{host.attachShadow({mode:'closed'}).innerHTML='<style>input,iframe{display:block;width:200px;height:30px;border:0;background:#f00}</style>'+html};inner(closed,'<input value=4111>');inner(framed,'<iframe srcdoc="<body bgcolor=red>"></iframe>');function late(){const e=document.createElement('input');e.style.background='#fff';place.after(e);addEventListener('click',()=>setTimeout(()=>{e.value='late';e.style.background='#f00'},30),{once:true,capture:true});addEventListener('mousedown',()=>setTimeout(()=>{e.value='late';e.style.background='#f00'},30),{once:true,capture:true})}function over(){const t=document.createElement('textarea');t.value='x';t.style='position:absolute;left:20px;top:20px;width:400px;height:300px';document.body.append(t);const d=document.createElement('dialog');d.innerHTML='<button id=yes>Yes</button>';document.body.append(d);d.showModal()}</script>`,
   '/modal': `<h1>Modal</h1><input id=field><button id=also onclick="hit++">Also</button><dialog id=second>Second</dialog><dialog id=own><button id=inside>Inside</button></dialog><script>hit=0;own.showModal()</script>`,
 });
 // Pages of the clipboard. A frame of another site stands for an advertisement.
@@ -695,6 +697,35 @@ it('a comment brings a picture of the place, without what stands in fields and f
   assert.equal(third.picture, undefined);
   const { comments } = await link.request({ op: 'comments', policy: { blockedSites: ['127.0.0.1'] }, args: {} });
   assert.deepEqual(comments.map((one) => 'picture' in one), [false, false, false], 'no picture of a site that is closed to agents');
+}));
+
+it('a picture leaks nothing: closed trees, zoom, movement, late values, lists and dialogs', () => ownChrome('leaks', async ({ browser, link, ready }) => {
+  await ready();
+  const user = await person('/leaks', browser);
+  const { cdp } = user;
+  const pictured = async () => { for (let i = 0; i < 30 && !(await user.box('picture'))?.wide; i += 1) await sleep(100); return Boolean((await user.box('picture'))?.wide); };
+  const count = async (picture) => browser.workerEval(user.extension, `(async () => { const image = await createImageBitmap(await (await fetch(${JSON.stringify(picture)})).blob()); const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d'); canvas.drawImage(image, 0, 0); const { data } = canvas.getImageData(0, 0, image.width, image.height); let red = 0; let grey = 0; for (let i = 0; i < data.length; i += 4) { if (data[i] > 200 && data[i + 1] < 90 && data[i + 2] < 90) red += 1; if (Math.abs(data[i] - 201) < 6 && Math.abs(data[i + 1] - 206) < 6 && Math.abs(data[i + 2] - 217) < 6) grey += 1; } return { red, grey: grey / (data.length / 4) }; })()`);
+  // Chrome takes two pictures a second, and a page that moves needs both.
+  const comment = async (selector) => { await sleep(700); await user.clickOn(selector); await user.write('x'); const has = await pictured(); await user.save(); return has; };
+  await user.press();
+  assert.equal(await comment('#place'), true, 'an ordinary place has a picture');
+  assert.equal(await comment('#below'), true, 'one beside a list has a picture');
+  await user.page('late()');
+  assert.equal(await comment('#place'), true, 'one where a field was filled meanwhile has a picture');
+  // While the page glides there is a picture without a leak, or none.
+  await user.page('void setTimeout(() => scrollBy({ top: 60, behavior: "smooth" }), 720)');
+  await comment('#below');
+  await user.page('scrollTo(0, 0); over()');
+  assert.equal(await comment('#yes'), true, 'one in a dialog has a picture');
+  // It lay over the place, and of a field the user points at the picture shows what stands in it.
+  await user.page('document.querySelector("dialog").close(); document.querySelector("textarea").remove()');
+  await cdp('Emulation.setPageScaleFactor', { pageScaleFactor: 1.8 });
+  await sleep(300);
+  await comment('#place');
+  const pictures = (await user.comments(6, link)).map(({ picture }) => picture);
+  const seen = await Promise.all(pictures.map((picture) => (picture ? count(picture) : null)));
+  for (const [i, one] of seen.entries()) assert.ok(!one || one.red < 20, `picture ${i + 1}: ${JSON.stringify(seen)}`);
+  assert.ok(seen[4].grey < 0.75, `the dialog is not painted over: ${JSON.stringify(seen[4])}`);
 }));
 
 it('a comment is written in a dialog that holds the focus, and the page hears nothing of it', async () => {

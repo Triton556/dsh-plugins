@@ -495,7 +495,6 @@ test('comments in the extension: kept on the disk, all of them, also after a fai
   const event = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
   globalThis.chrome = {
     storage: { local: { get: async (keys) => structuredClone(Object.fromEntries([keys].flat().map((key) => [key, disk[key]]))), set: async (value) => { if (full || (tight && Object.keys(value).length > 1)) throw new Error('QUOTA_BYTES'); Object.assign(disk, structuredClone(value)); }, remove: async (keys) => { for (const key of keys) delete disk[key]; } } },
-    webNavigation: { getAllFrames: async () => [{ url: 'https://shop.example/' }, { url: 'https://bank.example/pay' }] },
     runtime: { id: 'x', onConnect: event('connect'), onMessage: event('message') }, action: { onClicked: event('press') },
   };
   try {
@@ -517,7 +516,7 @@ test('comments in the extension: kept on the disk, all of them, also after a fai
     const [{ id: first }] = disk.comments;
     await commentCommands.comments({ args: { done: [first] } });
     const picture = 'data:image/jpeg;base64,/9j/';
-    const pictured = (note, tag, value = picture) => new Promise((resolve) => { listeners.message({ comment: { note, tag, picture: value } }, { id: 'x', tab: { id: 3, url: 'https://shop.example/', title: 'Shop' } }, resolve); });
+    const pictured = (note, tag, value = picture) => new Promise((resolve) => { listeners.message({ comment: { note, tag, picture: value, frames: ['https://shop.example/', 'https://bank.example/pay'] } }, { id: 'x', tab: { id: 3, url: 'https://shop.example/', title: 'Shop' } }, resolve); });
     for (const [note, tag, value] of [['button', 'button'], ['frame', 'iframe'], ['forged', 'button', 'https://evil.example/x.jpg']]) assert.equal((await pictured(note, tag, value)).ok, true);
     tight = true;
     assert.equal((await pictured('no room', 'button')).ok, true, 'a full disk takes the words');

@@ -47,7 +47,7 @@
 
   // --- the state: choosing a place, writing about it, sending ---
 
-  let chosen = null;   // { element, place, before, picture } while the user writes; before had the focus
+  let chosen = null;   // { element, place, before, picture, frames } while the user writes; before had the focus
   let words = '';      // what the user wrote
   let sending = false; // a comment is on its way once
   let count = 0;
@@ -55,7 +55,7 @@
   // --- where the box stands ---
 
   // The document and the open shadow trees in it: many sites keep dialogs and frames there.
-  const treesIn = (scope) => [scope, ...[...scope.querySelectorAll('*')].flatMap((e) => (e.shadowRoot ? treesIn(e.shadowRoot) : []))];
+  const treesIn = (scope, rootOf = (e) => e.shadowRoot) => [scope, ...[...scope.querySelectorAll('*')].flatMap((e) => { const inner = rootOf(e); return inner ? treesIn(inner, rootOf) : []; })];
   let trees = treesIn(document);
   const everywhere = (...selectors) => trees.flatMap((tree) => selectors.flatMap((selector) => [...tree.querySelectorAll(selector)]));
 
@@ -187,13 +187,14 @@
   }
   // Everything about the place is taken now: the page may draw it anew while the user writes.
   function ask(element) {
+    settle(); // the dialog the user points into may have opened just now
     chosen = { element, place: describe(element), before: focused() };
     outline(element); cover();
     const r = element.getBoundingClientRect();
     card.style.display = 'block'; words = note.value = '';
     beside(r);
     write();
-    photograph(chosen, r);
+    photograph(chosen);
   }
   function beside(r) {
     const height = card.offsetHeight; const below = r.bottom + 10;
@@ -203,31 +204,85 @@
   // The picture shows the page as the user saw it, with the outline and without our box. The
   // box is only made transparent, so the first letters already go into the note. What stands
   // in fields and frames is painted over, unless the user pointed at that very one.
-  const PICTURE_MS = 1000;
+  const PICTURE_MS = 600; // for each of two tries; usually Chrome needs less than 100
   const clearly = (seen) => { for (const id of ['bar', 'card', 'tag']) $(id).style.filter = seen ? '' : 'opacity(0)'; $('box').style.background = seen ? '' : 'none'; };
-  const holds = (e) => e.matches(FRAMES.join()) || (e.matches('input') ? !/^(button|submit|reset|checkbox|radio|range|color|image|file|hidden)$/.test(e.type) && e.value : isField(e) && (e.value || e.innerText || '').trim());
-  async function photograph(mine, r) {
-    const view = { width: innerWidth, height: innerHeight };
-    const blank = everywhere(FIELD, ...FRAMES).filter((e) => e !== mine.element && holds(e)).map((e) => e.getBoundingClientRect()).filter((one) => one.width && one.height).map(({ x, y, width, height }) => ({ x, y, width, height }));
+  // A date or number that is not finished has no value yet, but it is on the screen.
+  const holds = (e) => e.matches(FRAMES.join()) || (e.matches('input')
+    ? !/^(button|submit|reset|checkbox|radio|range|color|image|hidden)$/.test(e.type) && (e.value || e.validity.badInput)
+    : isField(e) && ((e.value || e.innerText || '').trim() || e.querySelector('img,canvas,video')));
+  // Login boxes and password managers like to live in closed trees.
+  const anyRoot = (e) => (e !== host && e instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(e) : null);
+  const above = (e) => e.parentElement || e.getRootNode().host;
+  const edges = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
+  const common = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
+  const real = (r) => r.right - r.left >= 1 && r.bottom - r.top >= 1;
+  // The part of a field that its scrolling and clipping ancestors let through. An ancestor clips
+  // only what is placed in it: a fixed thing nobody, an absolute one its positioned ancestors.
+  function shown(e) {
+    let r = edges(e); let place = getComputedStyle(e).position;
+    for (let up = above(e); up && place !== 'fixed'; up = above(up)) {
+      const look = getComputedStyle(up);
+      if (place === 'absolute' && look.position === 'static') continue;
+      if (look.overflowX !== 'visible' || look.overflowY !== 'visible') r = common(r, edges(up));
+      place = look.position;
+    }
+    return r;
+  }
+  const without = (r, hole) => {
+    const h = common(r, hole);
+    if (!real(h)) return [r];
+    return [{ ...r, bottom: h.top }, { ...r, top: h.bottom }, { ...r, top: h.top, bottom: h.bottom, right: h.left }, { ...r, top: h.top, bottom: h.bottom, left: h.right }].filter(real);
+  };
+  // What covers fields is not painted over with them: the dialog the user pointed into, and the
+  // chosen thing itself. Only where it really is on top, and nothing shines through.
+  const solid = (e) => /^rgb\(|, 1\)$/.test(getComputedStyle(e).backgroundColor) && getComputedStyle(e).opacity === '1';
+  function covers(top, r) {
+    const c = common(r, edges(top)); if (!real(c) || !solid(top)) return false;
+    return [[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]].every(([x, y]) => {
+      const hit = at(c.left + (c.right - c.left) * x, c.top + (c.bottom - c.top) * y);
+      return !hit || top.contains(hit);
+    });
+  }
+  // Everything as it lies on the screen now. A page zoomed with two fingers shows a part of itself.
+  function scene(element) {
+    const tops = [element.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true],[popover]'), element].filter(Boolean);
+    const hidden = treesIn(document, anyRoot).flatMap((tree) => [...tree.querySelectorAll(`${FIELD},${FRAMES.join()}`)])
+      .filter((e) => e !== element && holds(e) && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+      .flatMap((e) => tops.filter((top) => !top.contains(e)).reduce((parts, top) => parts.flatMap((r) => (covers(top, r) ? without(r, edges(top)) : [r])), [shown(e)].filter(real)));
+    const { scale, offsetLeft, offsetTop } = visualViewport;
+    const inView = (r) => ({ x: Math.round(r.left - offsetLeft), y: Math.round(r.top - offsetTop), width: Math.round(r.right - r.left), height: Math.round(r.bottom - r.top) });
+    return { rect: inView(edges(element)), blank: hidden.map(inView), view: { width: innerWidth / scale, height: innerHeight / scale } };
+  }
+  let turn = 0;
+  async function photograph(mine) {
+    const own = turn += 1; const ours = () => chosen === mine && turn === own && mine.element.isConnected;
+    let shot = null;
     clearly(false);
-    await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 200); });
-    let picture = null;
     try {
-      const ready = await Promise.race([chrome.runtime.sendMessage({ picture: 'take' }), new Promise((done) => { setTimeout(done, PICTURE_MS); })]);
-      clearly(true);
-      if (ready && chosen === mine) picture = await chrome.runtime.sendMessage({ picture: { rect: mine.place.rect, blank, view } });
-    } catch { clearly(true); /* the words count */ }
-    if (chosen !== mine || !picture) return;
+      await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 200); });
+      // The page may scroll or fill a field in this moment. Then the paint would miss it. And
+      // sometimes Chrome does not answer for a second.
+      for (let i = 0; i < 2 && !shot && ours(); i += 1) {
+        const before = scene(mine.element);
+        const taken = await Promise.race([chrome.runtime.sendMessage({ picture: 'take' }), new Promise((done) => { setTimeout(done, PICTURE_MS); })]);
+        if (taken === false || !ours()) break;
+        if (taken && JSON.stringify(scene(mine.element)) === JSON.stringify(before)) shot = before;
+      }
+      if (turn === own) clearly(true);
+      if (shot) shot = await chrome.runtime.sendMessage({ picture: shot });
+    } catch { shot = null; /* the words count */ }
+    if (turn === own) clearly(true);
+    if (!shot || !ours()) return;
     // Drawn, not loaded: many sites allow no pictures but their own.
-    const bytes = Uint8Array.from(atob(picture.slice(picture.indexOf(',') + 1)), (letter) => letter.charCodeAt(0));
+    const bytes = Uint8Array.from(atob(shot.picture.slice(shot.picture.indexOf(',') + 1)), (letter) => letter.charCodeAt(0));
     const image = await createImageBitmap(new Blob([bytes]));
-    if (chosen !== mine) return;
-    mine.picture = picture;
+    if (!ours()) return;
+    Object.assign(mine, shot);
     const canvas = $('picture');
     canvas.width = image.width; canvas.height = image.height;
     canvas.getContext('2d').drawImage(image, 0, 0);
     $('shot').style.display = 'block';
-    beside(r);
+    beside(mine.element.getBoundingClientRect());
   }
   function drop() { chosen.picture = null; $('shot').style.display = 'none'; write(); }
   function dismiss() {
@@ -243,7 +298,7 @@
     if (!words.trim()) { write(); return; }
     note.readOnly = sending = true;
     let saved = null;
-    try { saved = await chrome.runtime.sendMessage({ comment: { note: words.trim(), ...chosen.place, picture: chosen.picture } }); } catch { /* the extension was reloaded under the page */ }
+    try { saved = await chrome.runtime.sendMessage({ comment: { note: words.trim(), ...chosen.place, picture: chosen.picture, frames: chosen.frames } }); } catch { /* the extension was reloaded under the page */ }
     note.readOnly = sending = false;
     if (!saved?.ok) { $('say').textContent = T.failed; return; }
     count += 1;

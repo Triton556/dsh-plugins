@@ -4,8 +4,8 @@
 // No debugger and no agent takes part, so Chrome shows no bar, and the picker works on
 // every ordinary page. The user points at one thing and says something about it; that is
 // their own act, so it also works on sites that are closed to agents. Their words about that one
-// thing leave the page, and a picture of it, but never the value of a field; of a closed site
-// DSH gets no picture.
+// thing leave the page, and a picture of it. What stands in fields does not, except in the
+// picture of a field they pointed at. Of a closed site DSH gets no picture.
 
 import { send } from '../debugger.js';
 import { BridgeError } from '../errors.js';
@@ -112,7 +112,7 @@ export function listenForComments() {
   });
 }
 
-async function keep({ note, target = {}, tag, idAttr, classes, selector, text, rect, picture }, tab) {
+async function keep({ note, target = {}, tag, idAttr, classes, selector, text, rect, picture, frames }, tab) {
   const comment = {
     id: crypto.randomUUID(), at: Date.now(), tabId: tab.id, url: clip(tab.url, 500), title: clip(tab.title, 200),
     note: clip(note, 4000), target: { role: clip(target.role, 40), name: clip(target.name, 200), ...(target.row ? { row: clip(target.row, 200) } : {}) },
@@ -120,10 +120,11 @@ async function keep({ note, target = {}, tag, idAttr, classes, selector, text, r
     rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null,
   };
   if (isPicture(picture)) {
-    // A frame that was chosen shows a site of its own, which may be closed to agents.
-    const frames = /^(iframe|frame|object|embed)$/.test(tag) ? (await chrome.webNavigation.getAllFrames({ tabId: tab.id })).map((frame) => frame.url) : [];
+    // A frame that was chosen shows a site of its own, which may be closed to agents. What
+    // counts is what stood in it when the picture was taken: some move on by themselves.
+    const sites = /^(iframe|frame|object|embed)$/.test(tag) && Array.isArray(frames) ? frames.map((url) => clip(url, 500)) : [];
     // The disk may be too full for a picture and still take the words.
-    try { return await change((list) => [...list, { ...comment, pictured: true, frames }], { [pictureKey(comment.id)]: picture }); } catch { /* without it */ }
+    try { return await change((list) => [...list, { ...comment, pictured: true, frames: sites }], { [pictureKey(comment.id)]: picture }); } catch { /* without it */ }
   }
   return change((list) => [...list, comment]);
 }

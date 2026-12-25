@@ -23,8 +23,14 @@ What must stay true:
   just that. What a page can still do from inside a key press of the user is take words away,
   and the user sees it.
 - **The picture shows no more than the words tell**: fields and frames in it are painted over,
-  unless the user pointed at that very one. DSH gets none of a site that is closed to agents
-  (`withPictures`), also when only a frame that was chosen shows such a site.
+  unless the user pointed at that very one. Closed shadow trees count too: login boxes live there.
+  DSH gets none of a site that is closed to agents (`withPictures`), also when only a frame that
+  was chosen shows such a site; what counts is what stood in the frame at that moment.
+- **The paint fits the picture.** Everything is measured before and after it is taken (`scene`). If
+  the page moved or a field was filled meanwhile, it is taken once more, then not at all. On a
+  page zoomed with two fingers the places are those of the visible part.
+- **Only what lies on top is left unpainted**: the dialog the user pointed into, where it really
+  covers the fields and nothing shines through (`covers`).
 - **The box is made transparent for the picture, never hidden**: it keeps the focus, and the first
   letters go into the note. A picture that fails or takes too long costs nothing but itself.
 - **The card draws the picture on a canvas.** As an image many sites would refuse it (`img-src`).
