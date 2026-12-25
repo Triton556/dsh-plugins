@@ -203,16 +203,20 @@
   // The picture shows the page as the user saw it, with the outline and without our box. The
   // box is only made transparent, so the first letters already go into the note. What stands
   // in fields and frames is painted over, unless the user pointed at that very one.
-  const PICTURE_MS = 1500;
+  const PICTURE_MS = 1000;
   const clearly = (seen) => { for (const id of ['bar', 'card', 'tag']) $(id).style.filter = seen ? '' : 'opacity(0)'; $('box').style.background = seen ? '' : 'none'; };
   const holds = (e) => e.matches(FRAMES.join()) || (e.matches('input') ? !/^(button|submit|reset|checkbox|radio|range|color|image|file|hidden)$/.test(e.type) && e.value : isField(e) && (e.value || e.innerText || '').trim());
   async function photograph(mine, r) {
+    const view = { width: innerWidth, height: innerHeight };
     const blank = everywhere(FIELD, ...FRAMES).filter((e) => e !== mine.element && holds(e)).map((e) => e.getBoundingClientRect()).filter((one) => one.width && one.height).map(({ x, y, width, height }) => ({ x, y, width, height }));
     clearly(false);
     await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 200); });
     let picture = null;
-    try { picture = await Promise.race([chrome.runtime.sendMessage({ picture: { rect: mine.place.rect, blank, view: { width: innerWidth, height: innerHeight } } }), new Promise((done) => { setTimeout(done, PICTURE_MS); })]); } catch { /* the words count */ }
-    clearly(true);
+    try {
+      const ready = await Promise.race([chrome.runtime.sendMessage({ picture: 'take' }), new Promise((done) => { setTimeout(done, PICTURE_MS); })]);
+      clearly(true);
+      if (ready && chosen === mine) picture = await chrome.runtime.sendMessage({ picture: { rect: mine.place.rect, blank, view } });
+    } catch { clearly(true); /* the words count */ }
     if (chosen !== mine || !picture) return;
     // Drawn, not loaded: many sites allow no pictures but their own.
     const bytes = Uint8Array.from(atob(picture.slice(picture.indexOf(',') + 1)), (letter) => letter.charCodeAt(0));

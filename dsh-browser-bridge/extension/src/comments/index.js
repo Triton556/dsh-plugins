@@ -11,7 +11,7 @@ import { send } from '../debugger.js';
 import { BridgeError } from '../errors.js';
 import { frameProblem } from '../policy.js';
 import { quietly, sleep } from '../util.js';
-import { pictureOf } from './picture.js';
+import { cut, take } from './picture.js';
 
 // A picker answers at once, but not on a busy computer or in a page that hangs.
 const LEAVE_MS = 3000;
@@ -105,7 +105,7 @@ export function listenForComments() {
   });
   chrome.runtime.onMessage.addListener((message, sender, answer) => {
     if (sender.id !== chrome.runtime.id || !sender.tab || !message) return undefined;
-    if (message.picture) { pictureOf(sender.tab.id, message.picture).then(answer, () => answer(null)); return true; }
+    if (message.picture) { (message.picture === 'take' ? take(sender.tab.id) : cut(sender.tab.id, message.picture)).then(answer, () => answer(null)); return true; }
     if (!message.comment) return undefined;
     keep(message.comment, sender.tab).then(() => answer({ ok: true, elsewhere }), () => answer({ ok: false }));
     return true; // the answer comes later

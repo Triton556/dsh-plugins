@@ -24,27 +24,39 @@ export function around(rect, view) {
 
 const visible = async (tabId) => { const tab = await chrome.tabs.get(tabId); return tab.active ? tab : null; };
 
-// `blank`: places that are painted over. Returns a data: address, or null when the tab is no
-// longer the one in front: then the picture would show another page.
-export async function pictureOf(tabId, { rect, blank, view }) {
+// Two steps, because the box of the picker is invisible during the first one.
+const taken = new Map(); // tabId -> the window as a data: address
+
+// False when the tab is no longer the one in front: then the picture would show another page.
+export async function take(tabId) {
+  taken.delete(tabId);
   const tab = await visible(tabId);
-  if (!tab) return null;
-  const taken = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-  if ((await visible(tabId))?.url !== tab.url) return null;
-  const whole = await createImageBitmap(await (await fetch(taken)).blob());
-  const cut = around(rect, view);
+  if (!tab) return false;
+  const picture = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 95 });
+  if ((await visible(tabId))?.url !== tab.url) return false;
+  taken.set(tabId, picture);
+  return true;
+}
+
+// `blank`: places that are painted over. Returns a data: address.
+export async function cut(tabId, { rect, blank, view }) {
+  const picture = taken.get(tabId);
+  taken.delete(tabId);
+  if (!picture) return null;
+  const whole = await createImageBitmap(await (await fetch(picture)).blob());
+  const part = around(rect, view);
   const dense = whole.width / view.width; // pixels of the screen for one of the page
-  const scale = Math.min(dense, LONGEST / Math.max(cut.width, cut.height));
-  const canvas = new OffscreenCanvas(Math.round(cut.width * scale), Math.round(cut.height * scale));
+  const scale = Math.min(dense, LONGEST / Math.max(part.width, part.height));
+  const canvas = new OffscreenCanvas(Math.round(part.width * scale), Math.round(part.height * scale));
   const draw = canvas.getContext('2d');
-  draw.drawImage(whole, cut.x * dense, cut.y * dense, cut.width * dense, cut.height * dense, 0, 0, canvas.width, canvas.height);
+  draw.drawImage(whole, part.x * dense, part.y * dense, part.width * dense, part.height * dense, 0, 0, canvas.width, canvas.height);
   whole.close();
   for (const one of blank) {
     draw.fillStyle = '#c9ced9';
-    draw.fillRect((one.x - cut.x) * scale, (one.y - cut.y) * scale, one.width * scale, one.height * scale);
+    draw.fillRect((one.x - part.x) * scale, (one.y - part.y) * scale, one.width * scale, one.height * scale);
     if (one.width < 60 || one.height < 14) continue;
     draw.fillStyle = '#5b6270'; draw.font = `${11 * scale}px sans-serif`; draw.textBaseline = 'middle';
-    draw.fillText('hidden', (one.x - cut.x + 6) * scale, (one.y - cut.y + one.height / 2) * scale);
+    draw.fillText('hidden', (one.x - part.x + 6) * scale, (one.y - part.y + one.height / 2) * scale);
   }
   const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg', quality: QUALITY })).arrayBuffer());
   let text = '';
