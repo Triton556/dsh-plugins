@@ -48,15 +48,32 @@ async function panel() {
   const cdp = (method, params) => chrome.cdp(method, params, sessionId);
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
   const run = async (expression, contextId) => { const { result, exceptionDetails } = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, ...(contextId ? { contextId } : {}) }); if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text); return result.value; };
-  const until = async (expression, what) => { for (let i = 0; i < 80; i += 1) { if (await run(`Boolean(${expression})`).catch(() => false)) return; await sleep(50); } throw new Error(`waited in vain for ${what || expression}`); };
+  const until = async (expression, what) => { for (let i = 0; i < 240; i += 1) { if (await run(`Boolean(${expression})`).catch(() => false)) return; await sleep(50); } throw new Error(`waited in vain for ${what || expression}`); };
   await until('window.seat');
   // The page runs in a process of its own. Its answer comes by the way that an artifact has.
-  const ask = async (code) => run(`new Promise((done) => { const id = Math.random(); addEventListener('message', function hear(e) { if (e.data?.probe === id) { removeEventListener('message', hear); done(e.data.value); } }); [...box.children].find((one) => one.style.visibility !== 'hidden').contentWindow.postMessage({ probe: id, code: ${JSON.stringify(code)} }, '*'); setTimeout(() => done('no answer'), 2000); })`);
+  const ask = async (code) => run(`new Promise((done) => { const id = Math.random(); addEventListener('message', function hear(e) { if (e.data?.probe === id) { removeEventListener('message', hear); done(e.data.value); } }); [...box.children].find((one) => one.style.visibility !== 'hidden')?.contentWindow.postMessage({ probe: id, code: ${JSON.stringify(code)} }, '*'); setTimeout(() => done('no answer'), 2000); })`);
   const mouse = async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); await sleep(120); };
+  // Every version has its number, so that a page is known when it is there.
+  let version = 0;
+  const start = async (html, keep = 'all') => { version += 1; await run(`void show(${JSON.stringify(`${PROBE}<meta name=v content=${version}>${html}`)}, ${JSON.stringify(keep)})`); return version; };
+  const there = async (n) => { for (const end = Date.now() + 12000; Date.now() < end;) { if (await ask('document.readyState === "complete" && document.querySelector("meta[name=v]")?.content') === String(n)) return; await sleep(50); } throw new Error(`version ${n} never came`); };
+  // What needs a moment on a busy computer: asked again until it is right, for twelve seconds.
+  const soon = async (code, right) => { let value; for (const end = Date.now() + 12000; Date.now() < end;) { value = await ask(code); try { assert.deepEqual(value, right); return; } catch { await sleep(50); } } assert.deepEqual(value, right); };
   return {
-    run, until, ask, mouse, key: async (key, code, modifiers = 0) => { for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers, ...(type === 'keyDown' && key === 'Enter' ? { text: '\r' } : {}) }); await sleep(100); }, cdp,
-    show: async (html, keep) => { const n = await run('log.filter((one) => one.type === "shown").length'); await run(`void show(${JSON.stringify(PROBE + html)}, ${JSON.stringify(keep || 'all')})`); await until(`log.filter((one) => one.type === "shown").length > ${n}`, 'the page'); },
-    press: async (selector) => { const [x, y] = await ask(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`); await mouse(x, y); },
+    run, until, ask, soon, mouse, key: async (key, code, modifiers = 0) => { for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers, ...(type === 'keyDown' && key === 'Enter' ? { text: '\r' } : {}) }); await sleep(100); }, cdp,
+    start, there,
+    show: async (html, keep) => there(await start(html, keep)),
+    // A page that has just been drawn may not take a press yet.
+    press: async (selector) => {
+      const presses = () => run('log.filter((one) => one.type === "dsh-page-press" && !one.again).length');
+      const before = await presses();
+      for (let i = 0; i < 20; i += 1) {
+        const [x, y] = await ask(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+        await mouse(x, y);
+        for (let k = 0; k < 6; k += 1) { if (await presses() !== before) return; await sleep(40); }
+      }
+      throw new Error(`no press on ${selector}`);
+    },
     type: (text) => cdp('Input.insertText', { text }),
     heard: (type) => run(`log.filter((one) => one.type === ${JSON.stringify(type)})`),
     close: () => chrome.cdp('Target.closeTarget', { targetId }),
@@ -77,7 +94,7 @@ it('a new version keeps the place, though the text above has grown, and nothing 
   assert.equal(await seen(), before);
   assert.equal(await user.ask('document.body.innerText.includes("A new beginning")'), true);
   assert.equal(await user.run('least'), 1, 'there was a page to see at every moment');
-  assert.equal(await user.run('box.children.length'), 1);
+  await user.until('box.children.length === 1', 'the old page to go');
   await user.show(long(3), 'nothing');
   assert.equal(await user.ask('scrollY'), 0, 'another page starts at its top');
   await user.close();
@@ -92,7 +109,7 @@ it('a new version keeps what the user filled in, and nothing that the page did',
   await sleep(1600); // not in the middle of a word
   await user.show(form(2));
   // The cursor comes a few frames after the page: nothing hidden can take the focus.
-  for (let i = 0; i < 40 && await user.ask('document.activeElement.id') !== 'name'; i += 1) await sleep(50);
+  await user.soon('document.activeElement.id', 'name');
   assert.deepEqual(await user.ask('[document.querySelector("p").textContent, document.getElementById("name").value, tick.checked, document.querySelector("details").open, page.value, seen.textContent, document.activeElement.id]'),
     ['Version 2', 'Anna', true, true, 'by the page 2', 'Hello Anna', 'name']);
   await user.type('!');
@@ -107,10 +124,12 @@ it('a new version waits until the user has stopped typing', async () => {
   const user = await panel();
   await user.show('<input id=a>one');
   await user.press('#a'); await user.type('x');
-  await user.run(`void show(${JSON.stringify(`${PROBE}<input id=a>two`)})`);
-  for (const letter of 'yyyyyyy') { await sleep(90); await user.type(letter); }
-  assert.match(await user.ask('document.body.innerText'), /one/);
-  await user.until('log.filter((one) => one.type === "shown").length > 1', 'the new version');
+  const two = await user.start('<input id=a>two');
+  let at = Date.now(); let pause = 0;
+  for (const letter of 'yyyyyyy') { await sleep(90); await user.type(letter); pause = Math.max(pause, Date.now() - at); at = Date.now(); }
+  const seen = await user.ask('document.body.innerText');
+  if (Math.max(pause, Date.now() - at) < 1000) assert.match(seen, /one/); // on a busy computer the test itself makes pauses
+  await user.there(two);
   assert.deepEqual(await user.ask('[document.body.innerText.trim(), a.value]'), ['two', 'xyyyyyyy']);
   await user.close();
 });
@@ -118,8 +137,8 @@ it('a new version waits until the user has stopped typing', async () => {
 it('what goes wrong in a page is told, with the right line', async () => {
   const user = await panel();
   await user.show(`\n<img src=beside.png><script src="https://cdn.example/chart.js"></script>\n<script>\nsetTimeout(() => { nowhere.x() });\nPromise.reject(new Error('late'));\nconsole.error('careful', { a: 1 });\nfor (let i = 0; i < 3; i += 1) setTimeout(() => { throw new Error('again') });\n</script>`);
-  await user.until('log.filter((one) => one.type === "dsh-page-problems").at(-1)?.problems.length >= 6', 'six problems');
-  const { problems } = (await user.heard('dsh-page-problems')).at(-1);
+  await user.until('Math.max(0, ...log.filter((one) => one.type === "dsh-page-problems").map((one) => one.problems.length)) >= 6', 'six problems');
+  const { problems } = (await user.heard('dsh-page-problems')).sort((a, b) => a.problems.length - b.problems.length).at(-1);
   const has = (kind, text) => problems.find((one) => one.kind === kind && one.text.includes(text));
   assert.equal(has('script', 'nowhere')?.where, 'line 4');
   assert.equal(has('script', 'again')?.times, 3);
@@ -146,7 +165,7 @@ it('a link is handed to the panel, and the page stays', async () => {
 
 it('a page that goes away by itself comes back once', async () => {
   const user = await panel();
-  await user.show(`<p>Artifact</p><script>if(!window.name)setTimeout(()=>{location.href='${base}/away'},100)</script>`);
+  await user.start(`<p>Artifact</p><script>if(!window.name)setTimeout(()=>{location.href='${base}/away'},100)</script>`);
   await user.until('log.some((one) => one.type === "left")', 'the first time');
   await user.until('log.filter((one) => one.type === "left").length === 2', 'the second time');
   assert.deepEqual((await user.heard('left')).map(({ again }) => again), [false, true]);
@@ -157,7 +176,7 @@ it('a page that goes away by itself comes back once', async () => {
 it('a page cannot reach the network, wherever its header stands', async () => {
   const user = await panel();
   await user.show(`<header>No head</header><img src="${base}/away"><script>fetch('${base}/away').then(()=>{document.title='reached'},()=>{document.title='refused'})</script>`);
-  await user.until('log.filter((one) => one.type === "dsh-page-problems").at(-1)?.problems.length >= 2', 'both refusals');
+  await user.until('Math.max(0, ...log.filter((one) => one.type === "dsh-page-problems").map((one) => one.problems.length)) >= 2', 'both refusals');
   assert.equal(await user.ask('document.title'), 'refused');
   await user.close();
 });
@@ -196,9 +215,9 @@ it('nothing typed is lost: while the next version loads, and when one in between
   const slow = '<script>for (const end = performance.now() + 500; performance.now() < end;);</script>';
   await user.show('<textarea id=t></textarea><div id=note contenteditable>Notes</div>one');
   await user.press('#note'); await user.type('my '); await user.press('#t'); await user.type('Hello'); await sleep(1600);
-  await user.run(`void show(${JSON.stringify(`${PROBE}<textarea id=t></textarea><div id=note contenteditable>Notes</div>two${slow}`)})`);
+  const two = await user.start(`<textarea id=t></textarea><div id=note contenteditable>Notes</div>two${slow}`);
   for (const letter of ' world') { await sleep(70); await user.type(letter); }
-  await user.until('log.filter((one) => one.type === "shown").length > 1', 'the second version');
+  await user.there(two);
   assert.deepEqual(await user.ask('[document.body.innerText.includes("two"), t.value, note.textContent.replace(/my\\s/, "")]'), [true, 'Hello world', 'Notes']);
   await sleep(1600);
   await user.show('nothing yet');
@@ -263,7 +282,7 @@ it('a page that leads elsewhere by a script keeps the words, and a link opens th
   await user.show(`<textarea id=t></textarea><div onclick="event.stopPropagation()"><a id=a href="https://a.example/">a</a></div><button id=go onclick="location.href='${base}/away'">go</button>`);
   await user.press('#t'); await user.type('my words'); await user.press('#a');
   assert.deepEqual((await user.heard('dsh-page-open')).map(({ href }) => href), ['https://a.example/']);
-  for (const times of [2, 3]) { await user.press('#go'); await user.until(`log.filter((one) => one.type === 'shown' && one.frame).length >= ${times}`, 'the artifact again'); assert.equal(await user.ask('t.value'), 'my words'); }
+  for (const times of [1, 2]) { await user.press('#go'); await user.until(`log.filter((one) => one.type === 'left').length >= ${times}`, 'the page to leave'); await user.soon('t.value', 'my words'); }
   await user.close();
 });
 
@@ -293,8 +312,7 @@ it('a press with the keys is one too, a tick of a script is none, and a hidden p
   await user.run('box.style.display = "none"');
   await user.show(page(2));
   await user.run('box.style.display = ""');
-  await user.until('log.filter((one) => one.type === "shown" && one.frame).length > 2', 'the page drawn once more');
-  assert.deepEqual(await user.ask('[document.querySelector("b").textContent, w.textContent]'), ['2', '600']);
+  await user.soon('[document.querySelector("b").textContent, w.textContent]', ['2', '600']);
   await user.close();
 });
 

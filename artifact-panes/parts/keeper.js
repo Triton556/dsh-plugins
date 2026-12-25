@@ -24,6 +24,7 @@ export function installKeeper(win, { lines = 0 } = {}) {
   const tell = (type, more) => apply(postMessage, port, [{ type, ...more }]);
   const { now: clock } = win.performance;
   const time = () => apply(clock, win.performance, []);
+  const blind = !win.innerWidth; // the scripts of the page run without a width, and draw empty charts
   const clip = (value, size = 300) => String(value).replace(/\s+/g, ' ').trim().slice(0, size);
 
   // --- what went wrong ---
@@ -240,7 +241,7 @@ export function installKeeper(win, { lines = 0 } = {}) {
   let heard = false;
   function listen() {
     win.addEventListener('dsh-keeper', () => { heard = true; });
-    win.addEventListener('load', (event) => { if (event.isTrusted) tell('dsh-page-loaded'); });
+    win.addEventListener('load', (event) => { if (event.isTrusted) tell('dsh-page-loaded', { blind }); });
     win.addEventListener('pagehide', (event) => { if (event.isTrusted) tell('dsh-page-bye', { state: save(), pressed: time() - pressed < 5000 }); });
     win.addEventListener('error', onError, true);
     win.addEventListener('unhandledrejection', ({ reason }) => note('script', (reason && reason.message) || reason));

@@ -5,7 +5,9 @@
 const ASK_MS = 1500;      // a page that hangs does not answer, one on a busy computer answers late
 const RESTORE_MS = 1500;
 const LOAD_MS = 6000;
+const DRAWN_MS = 100;     // no frames are drawn in a window that is minimised
 const VISIBLE_MS = 300;   // until a panel that is shown again has its size
+const BLIND_TIMES = 3;    // a page may have no width of its own accord
 const SETTLE_MS = 1000;   // the frame and the page in it tell of a load by different ways
 const LEFT_AGAIN_MS = 10000;
 const HOLD_MS = 1000;
@@ -24,12 +26,13 @@ const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
 // address; the artifact is back, or not when it happens again at once. mixed(): the new version
 // brought another text into a field that the user had changed; theirs stands there.
 export function createSeat(box, { policy = '', look = () => {}, told = () => {}, hear = () => {}, shown = () => {}, left = () => {}, mixed = () => {} }) {
+  const view = box.ownerDocument.defaultView;
   const pages = new Set();
   let live = null;      // the page on the screen
   let turn = 0;         // only the last show() may take the seat
   let leftAt = 0;
   let latest = null;
-  let blind = false;    // the page was loaded while the panel was hidden, so its charts are empty
+  let blind = 0;        // so often in a row the page began without a width
 
   function open(url, hidden) {
     const frame = box.ownerDocument.createElement('iframe');
@@ -47,18 +50,22 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
       setTimeout(() => { page.answers.delete(id); done(null); }, ms);
       page.here.then(() => page.port.postMessage({ type, id, ...more }));
     });
-    page.loaded = new Promise((done) => {
+    page.loaded = new Promise((done) => { page.finish = done; });
+    page.close = () => { pages.delete(page); page.port?.close(); frame.remove(); };
+    pages.add(page);
+    box.append(frame);
+    // The frame is drawn before anything is loaded into it. Else the page may run before it learns
+    // how wide it is, one time in four on a busy computer.
+    Promise.race([new Promise((done) => { view.requestAnimationFrame(() => view.requestAnimationFrame(done)); }), wait(DRAWN_MS)]).then(() => {
+      if (!pages.has(page)) return;
       frame.addEventListener('load', () => {
         page.loads += 1;
-        done();
+        page.finish();
         // The artifact tells of each of its loads. A document that does not is a foreign one.
         setTimeout(() => { if (page.loads > page.toldLoads) wentAway(page); }, SETTLE_MS);
       });
+      frame.src = url;
     });
-    page.close = () => { pages.delete(page); page.port?.close(); frame.remove(); };
-    pages.add(page);
-    frame.src = url;
-    box.append(frame);
     return page;
   }
 
@@ -77,7 +84,7 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
     page.port = port;
     port.onmessage = ({ data }) => {
       if (data.type === 'dsh-page-done') { page.answers.get(data.id)?.(data.state || {}); page.answers.delete(data.id); }
-      else if (data.type === 'dsh-page-loaded') page.toldLoads += 1;
+      else if (data.type === 'dsh-page-loaded') { page.toldLoads += 1; page.blind = data.blind; judge(page); }
       else if (data.type === 'dsh-page-bye') wentAway(page, data);
       else if (page === live || !OF_THE_USER.includes(data.type)) told(data, page.frame);
     };
@@ -93,7 +100,6 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
       return;
     }
   };
-  const view = box.ownerDocument.defaultView;
   view.addEventListener('message', onMessage);
 
   // keep: 'all' takes over the place and what the user filled in, 'place' only the place,
@@ -115,7 +121,6 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
     };
     let state = old && keep !== 'nothing' ? await ask() : leftState;
     if (stale()) return;
-    blind = !box.clientWidth;
     const page = open(url + (state?.hash || ''), Boolean(state));
     if (!state) { old?.close(); live = page; }
     let isLoaded = false;
@@ -142,17 +147,26 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
     }
     shown(page.frame);
     if (conflicts) mixed();
+    judge(page);
     // Whoever talks to the page needs the finished one.
     if (!isLoaded) page.loaded.then(() => { if (live === page) shown(page.frame); });
   }
 
-  // DSH hides the panel of another chat or tab without a size. A chart that was drawn there has
-  // none either, so the page is loaded once more when it can be seen.
-  const sizes = new view.ResizeObserver(() => {
-    if (!blind || !box.clientWidth) return;
-    blind = false;
-    setTimeout(() => { if (latest && live) show(latest[0], 'all'); }, VISIBLE_MS);
-  });
+  // A chart that is drawn without a width stays empty. DSH hides the panel of another chat or tab
+  // without one. Then it is loaded once more as soon as it can be seen.
+  // The word about it may come before the page is shown or after.
+  function judge(page) {
+    if (page !== live || page.blind === undefined || page.judged) return;
+    page.judged = true;
+    blind = page.blind ? blind + 1 : 0;
+    lookAgain();
+  }
+  let looking = 0;
+  function lookAgain() {
+    clearTimeout(looking);
+    if (blind && blind <= BLIND_TIMES && box.clientWidth) looking = setTimeout(() => { if (latest && live && blind) show(latest[0], 'all'); }, VISIBLE_MS);
+  }
+  const sizes = new view.ResizeObserver(lookAgain);
   sizes.observe(box);
 
   function empty() {
@@ -163,6 +177,6 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
   return {
     show, empty,
     lookAgain: () => { for (const page of pages) look(page.frame); },
-    close: () => { sizes.disconnect(); empty(); view.removeEventListener('message', onMessage); },
+    close: () => { sizes.disconnect(); clearTimeout(looking); empty(); view.removeEventListener('message', onMessage); },
   };
 }

@@ -57,8 +57,9 @@ What must stay true:
   ticks, the setter of the browser for text. Frameworks overlook anything else.
 - **The place is held by the heading**, not by a number of pixels: the text above it may have
   grown. Not by one that floats or is hidden. Who stands at the end stays at the end.
-- **A page that was loaded while its panel was hidden is loaded once more** when it can be seen: a
-  chart that was drawn without a width stays empty.
+- **A page never runs without its width**, or its charts stay empty. The frame is drawn before
+  anything is loaded into it; else one page in four began at zero on a busy computer. A page that
+  was loaded while its panel was hidden is loaded once more when it can be seen.
 - **A new version waits while the user types**, at most twenty seconds, and takes over what they
   did while it was loading.
 - **The focus comes after the swap.** Nothing in a hidden frame can take it.
