@@ -174,8 +174,10 @@ test('video: a page that only passes through a closed site is not in the film', 
   const shows = (data) => cdp('Page.screencastFrame', { data, metadata: {}, sessionId: 1 });
   shows('before'); await sleep(100);
   cdp('Page.frameNavigated', { frame: { id: 'main', url: 'https://mybank.example/' } }); shows('bank');
-  cdp('Page.frameNavigated', { frame: { id: 'main', url: 'https://shop.example/' } }); shows('still the bank'); await sleep(1050);
+  cdp('Page.frameNavigated', { frame: { id: 'main', url: 'https://shop.example/' } }); shows('still the bank'); const then = Date.now(); await sleep(600);
   assert.ok(sent.filter((method) => method === 'Page.startScreencast').length > 1, 'a page that stands still is asked for a picture');
+  // From a busy computer a picture comes much later than the news that its page has gone.
+  cdp('Page.screencastFrame', { data: 'the bank, late', metadata: { timestamp: then / 1000 }, sessionId: 1 });
   shows('after'); await sleep(20);
   const { leftOut } = await ask('record', { on: false }, { policy });
   assert.deepEqual([got, leftOut], [['before', 'after'], true]);

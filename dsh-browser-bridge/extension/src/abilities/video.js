@@ -13,7 +13,8 @@ const LONGEST_MS = 5 * 60000;
 const SHORTEST_MS = 80; // about twelve pictures a second
 const MOST = 60 * 1024 * 1024; // characters of pictures that are kept
 const BATCH = 4 * 1024 * 1024;
-const LINGERS_MS = 1000; // the last picture of a page may arrive after the news of the next one
+const LOOK_MS = 400; // how often a page with a closed site is asked whether it has gone
+const APART_MS = 60; // the clocks of two processes differ by up to 16 ms on Windows
 const LAST_LOOK_MS = 3000; // for the pictures that came last
 const FORGOTTEN_MS = 5 * 60000;
 const PAGE = 'src/abilities/video-maker.html';
@@ -25,31 +26,47 @@ export function session(tab) {
   tab.hearers.add((method, params) => {
     const film = tab.recording;
     if (!film) return;
-    // A page may only pass through a closed site, and be elsewhere before anybody could look.
-    if (method === 'Page.frameNavigated' && frameProblem(params.frame.url, tab.policy)) film.closedAt = Date.now();
+    // Chrome names a site when it begins to load it, so before it can be seen. A page may only
+    // pass through a closed one, and be elsewhere before anybody could look.
+    const url = params.url || params.frame?.url || params.targetInfo?.url;
+    if (url && /^(Page\.frame|Target\.)/.test(method) && frameProblem(url, tab.policy)) { film.leftOut = true; shut(tab, film); }
     if (method !== 'Page.screencastFrame') return;
     send(tab, 'Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
     if (film.size + params.data.length > MOST || Date.now() - film.began > LONGEST_MS) { film.full = true; return; }
-    const at = Date.now();
+    // What counts is when it was taken: from a busy computer it comes a second later.
+    const at = Math.min(Date.now(), params.metadata?.timestamp * 1000 || Infinity);
     film.work = film.work.then(() => keep(tab, film, at, params));
   });
 }
 
-async function beginPictures(tab) {
+async function begin(tab, film) {
+  const { turn } = film;
   await send(tab, 'Page.stopScreencast').catch(() => {});
+  await sleep(APART_MS);
+  if (tab.recording !== film || film.turn !== turn) return;
+  film.since = Date.now() - APART_MS / 2;
   await send(tab, 'Page.startScreencast', PICTURES);
 }
 
+// A closed site may be on the screen from now on. No picture counts until it has gone and Chrome has
+// begun anew, for one that was taken before may still be on its way. A new beginning also brings a
+// picture of a page that stands still.
+function shut(tab, film) {
+  film.turn += 1; film.since = Infinity;
+  clearTimeout(film.look);
+  film.look = setTimeout(async () => {
+    const { turn } = film; const open = () => tab.recording === film && film.turn === turn;
+    if (!open()) return;
+    const gone = await mayBeShown(tab, film);
+    if (!open()) return;
+    if (gone) await quietly(() => begin(tab, film)); else shut(tab, film);
+  }, LOOK_MS);
+}
+
 async function keep(tab, film, at, { data, metadata }) {
-  const allowed = await mayBeShown(tab, film);
-  const lingers = at - film.closedAt < LINGERS_MS;
-  if (lingers) film.leftOut = true;
-  if (lingers || !allowed) {
-    // A page that then stands still sends no other picture, only a new beginning does.
-    clearTimeout(film.again);
-    film.again = setTimeout(() => { if (tab.recording === film) quietly(() => beginPictures(tab)); }, LINGERS_MS);
-    return;
-  }
+  if (at < film.since) return;
+  if (!await mayBeShown(tab, film)) shut(tab, film);
+  if (at < film.since) return; // also when the news came while it was asked
   film.view = { width: metadata.deviceWidth, height: metadata.deviceHeight };
   // Of several pictures in one short moment the last one stays. Leaving out pictures by
   // count loses the last one before a pause, and with it the result of a click.
@@ -69,8 +86,8 @@ async function mayBeShown(tab, film) {
     if (film.holdsClosed) await assertNothingClosed(tab, true);
     film.frameNews = frameNews;
     return true;
-  } catch (error) {
-    if (error.code === 'SITE_BLOCKED') film.closedAt = Date.now();
+  } catch (error) { // closed, or nobody knows
+    if (error.code === 'SITE_BLOCKED') film.leftOut = true;
     return false;
   }
 }
@@ -106,10 +123,10 @@ async function start(tab, sending) {
   sending();
   await emulateFocus(tab);
   tab.recording = {
-    began: Date.now(), size: 0, pictures: [], marks: [], work: Promise.resolve(), closedAt: 0,
+    began: Date.now(), size: 0, pictures: [], marks: [], work: Promise.resolve(), turn: 0, since: 0,
     mark(x, y) { if (this.view) this.marks.push({ at: Date.now(), x: x / this.view.width, y: y / this.view.height }); },
   };
-  try { await beginPictures(tab); }
+  try { await begin(tab, tab.recording); }
   catch (error) { tab.recording = null; throw failed(`Chrome did not start the recording (${error.message})`); }
   tab.keep.add('video');
   return { recording: true };
@@ -123,7 +140,7 @@ async function stop(tab, owner, sending) {
   if (!film) throw new BridgeError('INVALID_ARGUMENT', 'nothing is being recorded in this tab', { next: 'The recording ends when the tab is closed or released.' });
   sending();
   const end = film.full ? film.pictures.at(-1)?.at : Date.now();
-  tab.recording = null; tab.keep.delete('video');
+  tab.recording = null; tab.keep.delete('video'); clearTimeout(film.look);
   await quietly(() => send(tab, 'Page.stopScreencast'));
   await Promise.race([film.work, sleep(LAST_LOOK_MS)]);
   const { pictures } = film;

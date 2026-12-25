@@ -41,6 +41,7 @@ Object.assign(PAGES, {
   '/files': `<h1>Files</h1><a href="/report.csv">Report</a> <button onclick="const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['made here']));a.download='made.txt';a.click()">Make a file</button> <button>Nothing</button> <a href="/secret.csv">Secret</a>`,
   '/report': `<h1>Reports</h1><a href="/slow-March.csv?wait=8800">March</a> <a href="/April.csv">April</a> <button onclick="for(const x of ['one','two','three']){const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob([x]));a.download=x+'.txt';a.click()}">All three</button> <a href="/drip.csv">Drip</a> <a href="/gone.csv">Gone</a> <button onclick="if(confirm('Fetch it?'))location.href='/asked.csv'">Ask first</button>`,
   '/board': `<h1>Board</h1><div draggable=true role=button aria-label="Card 7" ondragstart="event.dataTransfer.setData('text/plain','7')" style="width:80px;height:30px">Card 7</div><div role=button aria-label=Done style="width:200px;height:80px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault();n.textContent=confirm('Move the card?')?'moved':'stays'">Done</div><div role=button aria-label=Later style="width:200px;height:80px;border:1px solid" ondragover="event.preventDefault()" ondrop="event.preventDefault();setTimeout(()=>{n.textContent=confirm('Sure?')?'moved later':'stays'},10)">Later</div><p id=n role=status></p><script>window.ends=0;addEventListener('dragend',()=>{ends++})</script>`,
+  '/red': `<style>html,body{background:#f00;color:#f00}</style>Red`,
   '/holds': `<h1>Holds a frame</h1><p id=t>0</p><script>setInterval(()=>{t.textContent=+t.textContent+1},100)</script>`,
   '/drag': `<h1>Drag</h1><style>.box{border:1px solid;min-height:40px;margin:8px;padding:8px}#s{position:relative;width:300px;height:20px;background:#ddd}#k{position:absolute;left:0;top:0;width:20px;height:20px;background:#06c}</style><div class=box id=a><div draggable=true role=button aria-label="Card 7" ondragstart="event.dataTransfer.setData('text/plain','7')">Card 7</div></div><div class=box id=b role=button aria-label=Done ondragover="event.preventDefault()" ondrop="event.preventDefault();this.append(document.querySelector('[draggable]'));window.dropped=event.dataTransfer.getData('text/plain')">Done</div><div id=s><div id=k role=button aria-label=Knob></div></div><canvas id=c width=200 height=80 style="border:1px solid"></canvas><script>k.onmousedown=(e)=>{const from=e.clientX;const move=(m)=>{k.style.left=Math.max(0,Math.min(280,m.clientX-from))+'px'};addEventListener('mousemove',move);addEventListener('mouseup',()=>removeEventListener('mousemove',move),{once:true})};c.onclick=(e)=>{window.at=[e.offsetX,e.offsetY]}</script>`,
   '/broken': `<h1>Broken</h1><script>console.log('hello',{a:1});console.warn('careful');fetch('/missing?token=abc123&page=2');fetch('http://localhost:'+location.port+'/x?api_key=abc123').catch(()=>{});setTimeout(()=>{nowhere.x()},50)</script>`,
@@ -498,15 +499,29 @@ it('what became of a file is said, not guessed', async () => {
 
 it('no picture, PDF or film shows a site that is closed to agents', async () => {
   const { run, page } = await open('/holds', careful);
-  const frame = (more = '') => page(`(() => { const f = document.createElement('iframe'); f.src = '${other()}/list?closed'; ${more}; document.body.append(f); window.f = f; return new Promise((done) => { f.onload = done; }).then(() => 1); })()`);
+  const frame = (more = '') => page(`(() => { const f = document.createElement('iframe'); f.src = '${other()}/red'; ${more}; document.body.append(f); window.f = f; return new Promise((done) => { f.onload = done; }).then(() => 1); })()`);
   await run('await tab.record("clean"); await pause(700)');
   await frame();
   await run('await pause(900)');
   await page('f.remove()');
   const { text } = await run('await pause(2200); inspect(await tab.record(false))');
-  assert.match(text, /leftOut: "moments with a site the user closed to agents"/);
+  // Every picture of the film is looked at: the closed site is red, and nothing else is.
   const film = fs.readFileSync(path.join(folder, 'clean.webm')).toString('base64');
-  assert.ok(film.length > 1000);
+  const [looked, red] = await page(`(async () => {
+    const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(new Blob([Uint8Array.from(atob('${film}'), (c) => c.charCodeAt(0))], { type: 'video/webm' }));
+    await new Promise((done, failed) => { v.onloadeddata = done; v.onerror = () => failed(new Error(v.error.message)); });
+    const pen = new OffscreenCanvas(v.videoWidth, v.videoHeight).getContext('2d', { willReadFrequently: true }); let looked = 0; let red = 0;
+    for (let at = 0; at < v.duration; at += 0.1) {
+      v.currentTime = at; await new Promise((done) => { v.onseeked = done; }); pen.drawImage(v, 0, 0); looked += 1;
+      const { data } = pen.getImageData(0, 0, v.videoWidth, v.videoHeight); let count = 0;
+      for (let i = 0; i < data.length; i += 4) if (data[i] > 180 && data[i + 1] < 90 && data[i + 2] < 90) count += 1;
+      red = Math.max(red, count);
+    }
+    return [looked, red];
+  })()`);
+  assert.ok(looked > 4, `${looked} pictures looked at`);
+  assert.equal(red, 0, 'nothing of the closed site is in the film');
+  assert.match(text, /leftOut: "moments with a site the user closed to agents"/);
   await frame();
   for (const step of ['tab.picture()', 'tab.pdf("closed.pdf")', 'tab.record("closed")']) assert.match((await run(`await ${step}`)).text, /SITE_BLOCKED: the picture would show a part of a closed site/, step);
   assert.equal(fs.existsSync(path.join(folder, 'closed.pdf')), false);

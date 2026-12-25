@@ -35,6 +35,10 @@ What must stay true:
   PDF and film. In its first moment a frame of another site is not in `listFrames` yet, and
   then it has no place on the page: asked only before, 5 of 12 pictures showed a closed site.
   A film goes on asking, leaves out the moments with a closed site, and says so.
+- **A picture of a film is judged by when it was taken** (`shut`, `begin` in `video.js`). Judged by
+  when it came, a closed site was in the film as soon as Chrome was more than a second late. So the
+  news that a frame begins to load a closed site ends the pictures, and they count again only after
+  the site has gone and Chrome has begun anew.
 - **Addresses lose the values of keys** before they reach an agent (`withoutSecrets`), after
   "?", "#" and before "@", also those inside messages. Headers and bodies of requests are not
   read at all. The address of an open tab itself is shown as it is.
