@@ -4,6 +4,7 @@
 // ../client.js are committed, so an install needs no build step.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import { CATALOG, OUTPUT, LIMITS } from './contracts.js';
 const base = new URL('./',import.meta.url);
 const source = name => fs.readFileSync(new URL(name,base),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
@@ -34,6 +35,9 @@ const parts = head+'const ARTIFACT_KEEPER_TAG = '+JSON.stringify(keeper)+';\nwin
 const [b0,b1] = [page.indexOf(begin,lineEnd),page.indexOf(finish,lineEnd)];
 if(b0 < 0 || b1 < 0) throw new Error('client.js: the region of the parts is gone');
 const patched = page.slice(0,from+marker.length)+client+'\n'+'const ARTIFACT_TOOLS_DISPATCHER_SOURCE = '+JSON.stringify(iframe)+';'+page.slice(lineEnd,b0+begin.length)+parts+page.slice(b1);
+// The parts share one scope: a name declared in two of them breaks the whole panel. Nothing is
+// written then.
+new vm.Script(patched,{filename:'client.js'});
 fs.writeFileSync(pagePath,patched);
 const manifest = {generator:'tools/build.mjs',files:['contracts.js','artifacts-root.js','bridge.js','host.js','iframe.js','client.js','capture.js','coordinator.js','iframe-dispatcher.js','client-bundle.js','integration-fragments.txt','tool-schemas.json'].map(name=>{const data=fs.readFileSync(new URL(name,base));return {name,bytes:data.length,sha256:crypto.createHash('sha256').update(data).digest('hex')};})};
 fs.writeFileSync(new URL('manifest.json',base),JSON.stringify(manifest,null,2)+'\n');

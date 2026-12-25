@@ -5,7 +5,7 @@
 const ASK_MS = 1500;      // a page that hangs does not answer, one on a busy computer answers late
 const RESTORE_MS = 1500;
 const LOAD_MS = 6000;
-const DRAWN_MS = 100;     // no frames are drawn in a window that is minimised
+const FRAME_MS = 100;     // no frames are drawn in a window that is minimised
 const VISIBLE_MS = 300;   // until a panel that is shown again has its size
 const BLIND_TIMES = 3;    // a page may have no width of its own accord
 const SETTLE_MS = 1000;   // the frame and the page in it tell of a load by different ways
@@ -56,7 +56,7 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
     box.append(frame);
     // The frame is drawn before anything is loaded into it. Else the page may run before it learns
     // how wide it is, one time in four on a busy computer.
-    Promise.race([new Promise((done) => { view.requestAnimationFrame(() => view.requestAnimationFrame(done)); }), wait(DRAWN_MS)]).then(() => {
+    Promise.race([new Promise((done) => { view.requestAnimationFrame(() => view.requestAnimationFrame(done)); }), wait(FRAME_MS)]).then(() => {
       if (!pages.has(page)) return;
       frame.addEventListener('load', () => {
         page.loads += 1;
