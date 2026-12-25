@@ -132,10 +132,11 @@ async function open(url, runner = programs) {
   return { id, run, first, page: (expression) => chrome.pageEval(address, expression) };
 }
 // On a busy computer a page needs longer than any fixed pause. The empty page that a new tab begins
-// with is complete as well, so the address is asked for too.
+// with is complete as well, so the address is asked for too. A question that comes while the tab
+// leaves that page is sometimes never answered, so it is asked again.
 async function loaded(address, browser = chrome) {
   for (const end = Date.now() + 15000; Date.now() < end;) {
-    if (await browser.pageEval(address, `location.href.endsWith(${JSON.stringify(address)}) && document.readyState === 'complete'`).catch(() => false)) return;
+    if (await browser.pageEval(address, `location.href.endsWith(${JSON.stringify(address)}) && document.readyState === 'complete'`, 1000).catch(() => false)) return;
     await sleep(50);
   }
   throw new Error(`${address} did not load`);
@@ -656,7 +657,7 @@ async function person(address, browser = chrome) {
     // A place whose picture stands in the card; gives its width. Under load Chrome may be slower
     // than the card waits, then the place is chosen once more.
     async choose(selector) {
-      for (let i = 0; i < 10; i += 1) {
+      for (const end = Date.now() + 60000; Date.now() < end;) {
         await this.clickOn(selector);
         for (const end = Date.now() + 2000; Date.now() < end;) { const { wide } = (await box('picture')) || {}; if (wide) return wide; await sleep(80); }
         await this.pressIn('cancel');

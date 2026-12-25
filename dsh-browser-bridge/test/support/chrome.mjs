@@ -109,9 +109,9 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
 
   // Reads the page from outside the bridge, so a check never depends on the code
   // it is checking.
-  async function pageEval(urlPart, expression) {
+  async function pageEval(urlPart, expression, timeoutMs) {
     const target = await waitTarget((info) => (info.type === 'page' || info.type === 'iframe') && info.url.includes(urlPart), 'page ' + urlPart, 3000);
-    return evaluate(await session(target.targetId), expression);
+    return evaluate(await session(target.targetId), expression, timeoutMs);
   }
 
   async function loadExtension(dir) {
