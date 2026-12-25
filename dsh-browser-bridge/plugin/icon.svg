@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <!-- Point and say: the icon of the extension, with air around it like the icons of DSH beside it. -->
+  <defs>
+    <linearGradient id="blue" x1="0" y1="6" x2="0" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4F9BFB"/>
+      <stop offset="1" stop-color="#4B62F0"/>
+    </linearGradient>
+  </defs>
+  <path d="M5 12A5.4 5.4 0 0 1 10.4 6.6L25.6 6.6A5.4 5.4 0 0 1 31 12L31 20.2A5.4 5.4 0 0 1 25.6 25.6L9.896 25.6L6.7 28.733A1 1 0 0 1 5 28.019Z" fill="url(#blue)"/>
+  <path d="M13.02 12.348A1.26 1.26 0 0 1 14.648 10.72L23.496 14.126A1.05 1.05 0 0 1 23.507 16.082L20.401 17.317A1.4 1.4 0 0 0 19.617 18.101L18.382 21.207A1.05 1.05 0 0 1 16.426 21.196Z" fill="#fff"/>
+</svg>

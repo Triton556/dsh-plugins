@@ -366,6 +366,14 @@ test('package: everything the plugin loads is packed, one version everywhere', a
   assert.equal(version('extension/manifest.json'), version('plugin/package.json'));
 });
 
+test('icons: each picture is there, in the size that the manifest says', () => {
+  const { icons, action } = JSON.parse(fs.readFileSync(path.join(root, 'extension/manifest.json'), 'utf8'));
+  for (const [size, file] of [...Object.entries(icons), ...Object.entries(action.default_icon)]) {
+    const png = fs.readFileSync(path.join(root, 'extension', file));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [Number(size), Number(size)], file);
+  }
+});
+
 test('launcher: works for a path with spaces and other letters', () => {
   const text = launcherText(layout('default'), process.platform === 'win32' ? 'C:\\Папка\\node.exe' : "/Users/О'Нил/node");
   if (process.platform === 'win32') assert.match(text, /chcp 65001[\s\S]*"C:\\Папка\\node\.exe" "%~dp0run\.mjs" --channel=default %\*/);

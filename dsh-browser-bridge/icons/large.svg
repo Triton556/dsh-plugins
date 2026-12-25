@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <!-- Point and say: a pointer in a speech bubble. For the list of extensions. -->
+  <defs>
+    <linearGradient id="blue" x1="0" y1="7" x2="0" y2="121" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4F9BFB"/>
+      <stop offset="1" stop-color="#4B62F0"/>
+    </linearGradient>
+  </defs>
+  <path d="M5 36A27 27 0 0 1 32 9L96 9A27 27 0 0 1 123 36L123 72A27 27 0 0 1 96 99L27.44 99L13.5 112.666A5 5 0 0 1 5 109.096Z" fill="url(#blue)"/>
+  <path d="M39.806 35.484A5.94 5.94 0 0 1 47.484 27.806L89.196 43.865A4.95 4.95 0 0 1 89.247 53.085L74.603 58.909A6.6 6.6 0 0 0 70.909 62.603L65.085 77.247A4.95 4.95 0 0 1 55.865 77.196Z" fill="#fff"/>
+</svg>

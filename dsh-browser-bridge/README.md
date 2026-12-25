@@ -12,8 +12,8 @@ while you keep using the browser. Windows and macOS, Google Chrome 125 or newer.
 - **A line under the message box in DSH**: which agent holds which tab.
 - **Chrome's bar "started debugging this browser"** while an agent works. **Cancel** on it
   stops the agents: they ask you before they continue.
-- **Your comments on a page**: press the button of the extension, click a place, write what
-  you want. **Done**, Esc or a second press ends it. The comment waits at the message box in
+- **Your comments on a page**: press the button of the extension (a blue speech bubble with a
+  pointer), click a place, write what you want. **Done**, Esc or a second press ends it. The comment waits at the message box in
   DSH with a picture of the place, in which other filled fields are painted over. There you can
   change it, remove the picture, or delete it.
   Until DSH has it, Chrome keeps it, also when you close Chrome. If the extension runs in two

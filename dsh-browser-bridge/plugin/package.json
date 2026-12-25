@@ -6,7 +6,10 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
-    "./client": "./client.js"
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
@@ -20,6 +23,8 @@
     "client.js",
     "cordis.patch.yml",
     "SKILL.md",
+    "icon.svg",
+    "locale/*.json",
     "program"
   ],
   "engines": {

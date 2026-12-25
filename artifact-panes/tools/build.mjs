@@ -31,7 +31,7 @@ const part = name => source('../parts/'+name);
 // The keeper is written into every page. LINES becomes the number of lines that all our scripts
 // take, so that the lines in its errors are those of the file (withCsp in client.js).
 const keeper = '<script>(()=>{"use strict";'+part('fields.js')+'\n'+part('keeper.js')+'\ninstallKeeper(window,{lines:LINES});\n})();<'+'/script>';
-const parts = head+'const ARTIFACT_KEEPER_TAG = '+JSON.stringify(keeper)+';\nwindow.DSHArtifactParts=(()=>{\n"use strict";\n'+part('outbox.js')+'\n'+part('press.js')+'\n'+part('seat.js')+'\n'+part('page.js')+'\nreturn Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,problemLine,cleanProblems,beside});\n})();\n';
+const parts = head+'const ARTIFACT_KEEPER_TAG = '+JSON.stringify(keeper)+';\nconst ARTIFACTS_ICON = '+JSON.stringify('data:image/svg+xml,'+encodeURIComponent(fs.readFileSync(new URL('../icon.svg',base),'utf8').trim()))+';\nwindow.DSHArtifactParts=(()=>{\n"use strict";\n'+part('outbox.js')+'\n'+part('press.js')+'\n'+part('seat.js')+'\n'+part('page.js')+'\nreturn Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,problemLine,cleanProblems,beside});\n})();\n';
 const [b0,b1] = [page.indexOf(begin,lineEnd),page.indexOf(finish,lineEnd)];
 if(b0 < 0 || b1 < 0) throw new Error('client.js: the region of the parts is gone');
 const patched = page.slice(0,from+marker.length)+client+'\n'+'const ARTIFACT_TOOLS_DISPATCHER_SOURCE = '+JSON.stringify(iframe)+';'+page.slice(lineEnd,b0+begin.length)+parts+page.slice(b1);
