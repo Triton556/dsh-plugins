@@ -13,17 +13,25 @@ test('without a press nothing opens and nothing is answered', async () => {
   assert.equal(press.may('open'), false);
   const answer = press.soon('answer'); pass(300);
   assert.equal(await answer, false);
-  press.told({ typing: true });
-  assert.equal(press.may('answer'), false, 'letters are no press of a button');
-  assert.equal(press.may('draft'), true);
+  assert.equal(press.may('draft'), false);
 });
 
-test('one press opens one thing and gives one answer, for a few seconds', () => {
+test('one press opens one thing and answers each question once, for two minutes', () => {
   const { press, pass } = world();
   press.told({});
-  assert.deepEqual([press.may('open'), press.may('open'), press.may('answer'), press.may('answer')], [true, false, true, false]);
-  press.told({}); pass(6000);
-  assert.deepEqual([press.may('open'), press.may('answer'), press.may('draft')], [false, false, false]);
+  assert.deepEqual(['open', 'open', 'answer a', 'answer a', 'answer b', 'draft', 'draft'].map(press.may), [true, false, true, false, true, true, true]);
+  press.told({ again: true });
+  assert.equal(press.may('open'), false, 'the click at the end of a press is no second one');
+  press.told({}); pass(60000);
+  assert.equal(press.may('answer a'), true, 'the user read "Really send?" first');
+  press.told({}); pass(130000);
+  assert.deepEqual([press.may('open'), press.may('answer a'), press.may('draft')], [false, false, false]);
+});
+
+test('after a press of the agent there is none of the user', () => {
+  const { press } = world();
+  press.told({}); press.told({ agent: true });
+  assert.deepEqual([press.may('answer a'), press.may('draft'), press.byAgent], [false, false, true]);
 });
 
 test('the answer may come before the press that made it', async () => {

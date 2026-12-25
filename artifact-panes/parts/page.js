@@ -145,7 +145,7 @@ export function createArtifactPage(React, { word, policy, toBlob, fingerprint, a
           if (data.type === 'dsh-page-open') follow(String(data.href || ''));
           if (data.type === 'dsh-page-problems') { told.current.set(frame, cleanProblems(data.problems)); if (frame === onTop.current) showProblems(told.current.get(frame)); }
         },
-        hear: (data, frame) => answers({ data, frame, byUser: press.current.soon, sessionId: now.current.sessionId, path: now.current.path, title: now.current.title, say: setNotice }),
+        hear: (data, frame) => answers({ data, frame, byUser: press.current.soon, byAgent: () => press.current.byAgent, sessionId: now.current.sessionId, path: now.current.path, title: now.current.title, say: setNotice }),
         shown: (frame) => {
           if (frame !== onTop.current) closed.current.clear();
           onTop.current = frame;
@@ -155,6 +155,7 @@ export function createArtifactPage(React, { word, policy, toBlob, fingerprint, a
           frame?.dispatchEvent(new CustomEvent('dsh-artifact-shown', { bubbles: true }));
         },
         left: (again) => setNotice(word(again ? 'page.leftAgain' : 'page.left')),
+        mixed: () => setNotice(word('page.mixed')),
       });
       return () => { own.close(); seat.current = null; };
     }, []);

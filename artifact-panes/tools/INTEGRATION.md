@@ -106,16 +106,7 @@ The staged `nativeTabMetadata` uses the observed `sidebar.tabsIn(sessionId)` imp
 
 ## 3. Package dispatcher into artifact HTML
 
-At the existing `renderHtml(bytes)` anchor near production line 699, replace only its return expression in the future integration:
-
-```js
-return window.DSHArtifactToolsV1.withPackagedDispatcher(
-  withPicker(withCsp(bytes)),
-  ARTIFACT_TOOLS_DISPATCHER_SOURCE,
-);
-```
-
-This preserves the CSP and annotation picker. The new fixed script is inserted before `</body>`, after the picker. No `allow-same-origin`, eval, remote script permission or CSP relaxation is needed. Keep the existing `form-action 'none'`, `connect-src 'none'` and frame sandbox. The packaged dispatcher escapes closing script tags. It listens only for the parent window's port handoff; host credentials never cross into the iframe.
+`renderHtml(bytes)` in `client.js` puts everything in front of the page: the policy, `parts/keeper.js`, the picker of annotations and the packaged dispatcher (`withCsp`). No `allow-same-origin`, eval, remote script permission or CSP relaxation is needed. The dispatcher listens only for the parent window's port handoff; host credentials never cross into the iframe.
 
 ## 4. Register iframe identities and reload callbacks
 
@@ -241,4 +232,4 @@ Before production enablement, the orchestrator must verify actual tool visibilit
 
 The older channels through files (`open-request.json`, `ui-command.json`) are gone: anything that could write a file in a workspace could press any button of DSH through them.
 
-Rollback: dispose host registration and coordinator; remove the integration effect, frame load/cleanup callbacks, static fragments and `withPackagedDispatcher` wrapper; restore prior injection/package declarations. Leave transport files inert rather than deleting user data; broker disposal invalidates their capabilities. Restore the old effect only if that is the chosen rollback. Existing artifact bodies, picker, chip fill, annotation timers and screenshot/draft routes remain otherwise intact. No commit or push is included.
+Rollback: dispose host registration and coordinator; remove the integration effect, frame load/cleanup callbacks, static fragments and the dispatcher in `renderHtml`; restore prior injection/package declarations. Leave transport files inert rather than deleting user data; broker disposal invalidates their capabilities. Restore the old effect only if that is the chosen rollback. Existing artifact bodies, picker, chip fill, annotation timers and screenshot/draft routes remain otherwise intact. No commit or push is included.

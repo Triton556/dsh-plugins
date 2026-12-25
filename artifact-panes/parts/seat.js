@@ -5,6 +5,7 @@
 const ASK_MS = 1500;      // a page that hangs does not answer, one on a busy computer answers late
 const RESTORE_MS = 1500;
 const LOAD_MS = 6000;
+const VISIBLE_MS = 300;   // until a panel that is shown again has its size
 const SETTLE_MS = 1000;   // the frame and the page in it tell of a load by different ways
 const LEFT_AGAIN_MS = 10000;
 const HOLD_MS = 1000;
@@ -20,19 +21,22 @@ const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
 // here it also keeps foreign sites out. told(data, frame): a word of keeper.js, which no script of
 // the page can make up. hear(data, frame): a message of the page itself. shown(frame): this frame
 // is the page now, null when none is. left(again): a script of the page sent it to another
-// address; the artifact is back, or not when it happens again at once.
-export function createSeat(box, { policy = '', look = () => {}, told = () => {}, hear = () => {}, shown = () => {}, left = () => {} }) {
+// address; the artifact is back, or not when it happens again at once. mixed(): the new version
+// brought another text into a field that the user had changed; theirs stands there.
+export function createSeat(box, { policy = '', look = () => {}, told = () => {}, hear = () => {}, shown = () => {}, left = () => {}, mixed = () => {} }) {
   const pages = new Set();
   let live = null;      // the page on the screen
   let turn = 0;         // only the last show() may take the seat
   let leftAt = 0;
   let latest = null;
+  let blind = false;    // the page was loaded while the panel was hidden, so its charts are empty
 
   function open(url, hidden) {
     const frame = box.ownerDocument.createElement('iframe');
     const page = { frame, answers: new Map(), port: null, asked: 0, loads: 0, toldLoads: 0 };
     frame.setAttribute('sandbox', SANDBOX);
     if (policy) frame.setAttribute('csp', policy);
+    frame.setAttribute('allow', 'clipboard-write'); // for its "Copy"; Chrome still asks for a press
     frame.className = 'dap-frame';
     look(frame);
     if (hidden) frame.style.visibility = 'hidden';
@@ -58,13 +62,14 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
     return page;
   }
 
-  function wentAway(page) {
+  function wentAway(page, { state = null, pressed = false } = {}) {
     if (!pages.has(page)) return;
-    const again = Date.now() - leftAt < LEFT_AGAIN_MS;
+    // A button of the page that leads elsewhere may be pressed twice.
+    const again = !pressed && Date.now() - leftAt < LEFT_AGAIN_MS;
     leftAt = Date.now();
     page.close();
     if (live === page) { live = null; shown(null); }
-    if (!again && latest) show(...latest);
+    if (!again && latest) show(latest[0], 'all', state);
     left(again);
   }
 
@@ -73,7 +78,7 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
     port.onmessage = ({ data }) => {
       if (data.type === 'dsh-page-done') { page.answers.get(data.id)?.(data.state || {}); page.answers.delete(data.id); }
       else if (data.type === 'dsh-page-loaded') page.toldLoads += 1;
-      else if (data.type === 'dsh-page-bye') wentAway(page);
+      else if (data.type === 'dsh-page-bye') wentAway(page, data);
       else if (page === live || !OF_THE_USER.includes(data.type)) told(data, page.frame);
     };
     page.greet();
@@ -93,7 +98,8 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
 
   // keep: 'all' takes over the place and what the user filled in, 'place' only the place,
   // 'nothing' is a page of its own.
-  async function show(url, keep) {
+  // left: the state of a page that is gone already.
+  async function show(url, keep, leftState = null) {
     latest = [url, keep];
     const own = turn += 1;
     for (const page of [...pages]) if (page !== live) page.close();
@@ -107,17 +113,19 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
       while (!stale() && holds > 0 && (!state || state.typing)) { holds -= state ? 1 : 2; if (state) await wait(HOLD_MS); state = await old.ask('dsh-page-save', {}, ASK_MS); }
       return state && keep === 'place' ? { x: state.x, y: state.y, heading: state.heading, hash: state.hash } : state;
     };
-    let state = old && keep !== 'nothing' ? await ask() : null;
+    let state = old && keep !== 'nothing' ? await ask() : leftState;
     if (stale()) return;
+    blind = !box.clientWidth;
     const page = open(url + (state?.hash || ''), Boolean(state));
     if (!state) { old?.close(); live = page; }
     let isLoaded = false;
     page.loaded.then(() => { isLoaded = true; });
     await Promise.race([page.loaded, wait(LOAD_MS)]);
     const gone = () => stale() || !pages.has(page);
+    let conflicts = 0;
     if (state && !gone()) {
-      await page.ask('dsh-page-restore', { state }, RESTORE_MS);
-      for (let i = 0; i < ROUNDS && !gone(); i += 1) {
+      conflicts = (await page.ask('dsh-page-restore', { state }, RESTORE_MS))?.conflicts || 0;
+      for (let i = 0; i < ROUNDS && old && !gone(); i += 1) {
         const now = await ask();
         if (!now || same(now, state)) break;
         state = now;
@@ -133,9 +141,19 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
       if (focused) { page.frame.focus({ preventScroll: true }); page.port.postMessage({ type: 'dsh-page-focus', focus: state.focus }); }
     }
     shown(page.frame);
+    if (conflicts) mixed();
     // Whoever talks to the page needs the finished one.
     if (!isLoaded) page.loaded.then(() => { if (live === page) shown(page.frame); });
   }
+
+  // DSH hides the panel of another chat or tab without a size. A chart that was drawn there has
+  // none either, so the page is loaded once more when it can be seen.
+  const sizes = new view.ResizeObserver(() => {
+    if (!blind || !box.clientWidth) return;
+    blind = false;
+    setTimeout(() => { if (latest && live) show(latest[0], 'all'); }, VISIBLE_MS);
+  });
+  sizes.observe(box);
 
   function empty() {
     turn += 1; latest = null;
@@ -145,6 +163,6 @@ export function createSeat(box, { policy = '', look = () => {}, told = () => {},
   return {
     show, empty,
     lookAgain: () => { for (const page of pages) look(page.frame); },
-    close: () => { empty(); view.removeEventListener('message', onMessage); },
+    close: () => { sizes.disconnect(); empty(); view.removeEventListener('message', onMessage); },
   };
 }

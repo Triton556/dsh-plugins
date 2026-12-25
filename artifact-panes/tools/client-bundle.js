@@ -447,12 +447,5 @@ function createRuntimeCoordinator({ win = window, ctx, providers = {}, capturePr
   };
 }
 
-function withPackagedDispatcher(html, packagedSource) {
-  if (typeof html !== 'string' || typeof packagedSource !== 'string') throw new Error('Static packaged HTML/source required');
-  const script = '<script>' + packagedSource.replace(/<\/script/gi,'<\\/script') + '<'+'/script>';
-  const at = html.search(/<\/body\s*>/i);
-  return at < 0 ? html + script : html.slice(0,at) + script + html.slice(at);
-}
-
-window.DSHArtifactToolsV1=Object.freeze({createRuntimeCoordinator,withPackagedDispatcher,createClientRuntime,createCaptureAdapter,FrameRegistry,createPanelAdapter,readWorkspaceBootstrap,nativeTabMetadata});
+window.DSHArtifactToolsV1=Object.freeze({createRuntimeCoordinator,createClientRuntime,createCaptureAdapter,FrameRegistry,createPanelAdapter,readWorkspaceBootstrap,nativeTabMetadata});
 })();

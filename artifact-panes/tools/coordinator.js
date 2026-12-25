@@ -36,10 +36,3 @@ export function createRuntimeCoordinator({ win = window, ctx, providers = {}, ca
     stop() { unsubscribe();runtime?.stop();runtime=null;descriptors.clear();current=null; }
   };
 }
-
-export function withPackagedDispatcher(html, packagedSource) {
-  if (typeof html !== 'string' || typeof packagedSource !== 'string') throw new Error('Static packaged HTML/source required');
-  const script = '<script>' + packagedSource.replace(/<\/script/gi,'<\\/script') + '<'+'/script>';
-  const at = html.search(/<\/body\s*>/i);
-  return at < 0 ? html + script : html.slice(0,at) + script + html.slice(at);
-}

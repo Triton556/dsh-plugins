@@ -12,7 +12,7 @@ const begin = client.indexOf('/* csp:begin */');
 const end = client.indexOf('/* csp:end */');
 assert.ok(begin > 0 && end > begin, 'csp markers must exist');
 const block = client.slice(begin, end);
-const { withCsp, atEnd } = new Function(block + '\nreturn { withCsp, atEnd };')();
+const { withCsp } = new Function(block + '\nreturn { withCsp };')();
 
 // Keep fixtures in this suite: the old root test-fixtures directory is ignored
 // by Git, so a clean clone failed before exercising the policy.
@@ -44,10 +44,9 @@ for (const page of ['<!-- made by hand -->\n<!DOCTYPE html>\n<title>A</title><he
 }
 assert.ok(withCsp(Buffer.from('<p>old</p>', 'utf8')).startsWith('<meta'), 'a page without a doctype stays without');
 
-// What comes last must not land in a script that only mentions </body>.
-assert.equal(atEnd('<body>a</body></html>', 'X'), '<body>aX</body></html>');
-assert.equal(atEnd('<body><script>s = "</body>"</script>a</body>', 'X'), '<body><script>s = "</body>"</script>aX</body>');
-assert.equal(atEnd('<body><script>s = "</body>"</script>a', 'X'), '<body><script>s = "</body>"</script>aX');
+// The scripts learn how far they moved the page down, and a file of PowerShell can be read.
+assert.ok(withCsp(Buffer.from('<p>x</p>'), '<script>a(\n\nLINES)</script>').includes('a(\n\n2)'));
+for (const [mark, order] of [['\xff\xfe', (b) => b], ['\xfe\xff', (b) => b.swap16()]]) assert.ok(withCsp(Buffer.concat([Buffer.from(mark, 'latin1'), order(Buffer.from('<h1>Отчёт</h1>', 'utf16le'))])).endsWith('<h1>Отчёт</h1>'));
 
 // A fragment without <head> still gets the policy in front.
 const fragment = withCsp(Buffer.from('<p>hi</p>', 'utf8'));

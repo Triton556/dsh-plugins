@@ -156,6 +156,7 @@ export function createIframeExecutor(win, { documentId, now = Date.now, focusAll
         // Preflight to avoid marking policy errors as ambiguous.
         if (['focus','press'].includes(a.action.kind) && !focusAllowed() && !(a.action.key === 'Enter' && a.action.submit && el.form)) fail('FOCUS_NOT_OWNED','Artifact does not own focus');
         started = true;
+        win.__dshAgentActs?.();
         const data = doAct(a.action);
         return result(context,'applied',data,null,cmd.id);
       }

@@ -12,19 +12,22 @@ const client = read('client.js');
 const policy = client.slice(client.indexOf('/* csp:begin */'), client.indexOf('/* csp:end */'));
 const keeper = /^const ARTIFACT_KEEPER_TAG = (.*);$/m.exec(client)[1];
 const dispatcher = JSON.parse(/^const ARTIFACT_TOOLS_DISPATCHER_SOURCE = (.*);$/m.exec(client)[1]);
+const picker = client.slice(client.indexOf('function dshCommentPicker(config)'), client.indexOf('const PICKER_CONFIG')).trim();
+const inPage = (code) => JSON.stringify(code).replace(/<\/script/g, '<\\/script');
 const PANEL = `<!doctype html><meta charset=utf-8><style>body{margin:0}#box{position:relative;width:600px;height:400px;overflow:hidden}.dap-frame{position:absolute;inset:0;width:100%;height:100%;border:0}</style><div id=box></div><script type=module>
 import { createSeat } from '/seat.js';
 import { FrameRegistry } from '/tools/client.js';
 ${policy}
 const KEEPER = ${keeper.replace(/<\/script/g, '<\\/script')};
 const log = window.log = []; let count = 0; window.least = 9;
-window.seat = createSeat(box, { policy: CSP, told: (data) => log.push(data), hear: (data) => log.push({ type: 'page says', data }), shown: (frame) => { log.push({ type: 'shown', frame: !!frame }); if (frame && window.agent) lease = agent.attach({ sessionId: 's', tabId: 't', path: 'artifacts/a.html', iframe: frame }); }, left: (again) => log.push({ type: 'left', again }) });
+window.seat = createSeat(box, { policy: CSP, told: (data) => log.push(data), hear: (data) => log.push({ type: 'page says', data }), shown: (frame) => { log.push({ type: 'shown', frame: !!frame }); if (frame && window.agent) lease = agent.attach({ sessionId: 's', tabId: 't', path: 'artifacts/a.html', iframe: frame }); }, left: (again) => log.push({ type: 'left', again }), mixed: () => log.push({ type: 'mixed' }) });
 // The tools of the agent, as the panel joins them to the page that is shown.
 window.agent = null; window.lease = null;
 window.tool = async (name, args = {}) => { const id = String(Math.random()); for (let i = 0; i < 40 && !agent.frames.get('t')?.ready; i += 1) await new Promise((done) => setTimeout(done, 25)); const { ok, data, error } = await agent.execute({ id, name, sessionId: 's', deadline: Date.now() + 3000, args: { target: { tabId: 't', documentId: lease.documentId }, ...args } }); return { ok, data, error }; };
 window.withAgent = () => { agent = new FrameRegistry(window); };
-const TOOLS = '<script>' + ${JSON.stringify(dispatcher).replace(/<\/script/g, '<\\/script')} + '<' + '/script>';
-window.show = (html, keep = 'all') => seat.show(URL.createObjectURL(new Blob([atEnd(withCsp(new TextEncoder().encode(html), KEEPER), agent ? TOOLS : '')], { type: 'text/html; charset=utf-8' })), keep);
+const scriptTag = (code) => '<script>' + code.replace(/<\\/script/gi, '<\\\\/script') + '<' + '/script>';
+const TOOLS = scriptTag('(' + ${inPage(picker)} + ')({"hint":"h"});') + scriptTag(${inPage(dispatcher)});
+window.show = (html, keep = 'all') => seat.show(URL.createObjectURL(new Blob([withCsp(new TextEncoder().encode(html), KEEPER + TOOLS)], { type: 'text/html; charset=utf-8' })), keep);
 // The smallest number of pages that could be seen at any moment.
 window.watch = () => { least = 9; const look = () => { least = Math.min(least, [...box.children].filter((one) => one.style.visibility !== 'hidden').length); requestAnimationFrame(look); }; look(); };
 </script>`;
@@ -51,7 +54,7 @@ async function panel() {
   const ask = async (code) => run(`new Promise((done) => { const id = Math.random(); addEventListener('message', function hear(e) { if (e.data?.probe === id) { removeEventListener('message', hear); done(e.data.value); } }); [...box.children].find((one) => one.style.visibility !== 'hidden').contentWindow.postMessage({ probe: id, code: ${JSON.stringify(code)} }, '*'); setTimeout(() => done('no answer'), 2000); })`);
   const mouse = async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); await sleep(120); };
   return {
-    run, until, ask, mouse, cdp,
+    run, until, ask, mouse, key: async (key, code, modifiers = 0) => { for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers, ...(type === 'keyDown' && key === 'Enter' ? { text: '\r' } : {}) }); await sleep(100); }, cdp,
     show: async (html, keep) => { const n = await run('log.filter((one) => one.type === "shown").length'); await run(`void show(${JSON.stringify(PROBE + html)}, ${JSON.stringify(keep || 'all')})`); await until(`log.filter((one) => one.type === "shown").length > ${n}`, 'the page'); },
     press: async (selector) => { const [x, y] = await ask(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`); await mouse(x, y); },
     type: (text) => cdp('Input.insertText', { text }),
@@ -103,11 +106,10 @@ it('a new version waits until the user has stopped typing', async () => {
   await user.show('<input id=a>one');
   await user.press('#a'); await user.type('x');
   await user.run(`void show(${JSON.stringify(`${PROBE}<input id=a>two`)})`);
-  await sleep(700);
+  for (const letter of 'yyyyyyy') { await sleep(90); await user.type(letter); }
   assert.match(await user.ask('document.body.innerText'), /one/);
-  await user.type('y');
   await user.until('log.filter((one) => one.type === "shown").length > 1', 'the new version');
-  assert.deepEqual(await user.ask('[document.body.innerText.trim(), a.value]'), ['two', 'xy']);
+  assert.deepEqual(await user.ask('[document.body.innerText.trim(), a.value]'), ['two', 'xyyyyyyy']);
   await user.close();
 });
 
@@ -219,17 +221,78 @@ it('a page makes up no press, and speaks in nobody else\'s name', async () => {
   await sleep(300);
   assert.deepEqual([(await user.heard('dsh-page-press')).length, (await user.heard('dsh-page-open')).length], [0, 0]);
   await user.press('#b');
-  assert.equal((await user.heard('dsh-page-press')).length, 1);
+  assert.equal((await user.heard('dsh-page-press')).filter(({ again }) => !again).length, 1);
   assert.equal(await user.ask('typeof window.stolen'), 'undefined');
   await user.close();
 });
 
 it('a page that writes itself anew is still the artifact', async () => {
   const user = await panel();
-  await user.show('<button id=go onclick="document.open();document.write(\'<input id=q><a id=l href=other.html>Result</a>\' + probe);document.close()">Go</button><script>const probe = document.scripts[1].outerHTML</script>');
+  await user.show('<button id=go onclick="document.open();document.write(\'<input id=q><a id=l href=other.html>Result</a>\' + probe);document.close()">Go</button><script>const probe = [...document.scripts].find((one) => one.text.includes("e.data.probe")).outerHTML</script>');
   await user.press('#go'); await sleep(500);
   await user.press('#l');
   assert.deepEqual([(await user.heard('left')).length, (await user.heard('dsh-page-open')).map(({ href }) => href)], [0, ['other.html']]);
+  await user.close();
+});
+
+it('our scripts break no script of the page, whatever stands in it', async () => {
+  const user = await panel();
+  await user.show('<h1>İstanbul, İzmir</h1><button id=b>b</button><script>function show(text) { return "<html><body>" + text + "</body></html>"; }\nb.onclick = () => { b.textContent = show(1).length; };</script>');
+  await user.press('#b');
+  assert.deepEqual(await user.ask('[b.textContent, document.body.innerText.trim().split("\\n")[0]]'), ['27', 'İstanbul, İzmir']);
+  await user.close();
+});
+
+it('answers find their question when the agent numbers them anew, and in a list drawn anew', async () => {
+  const user = await panel();
+  const survey = (questions) => questions.map((text, i) => `<div><h3>${text}</h3><label><input type=radio name=q${i + 1} value=yes> yes</label><label><input type=radio name=q${i + 1} value=no> no</label></div>`).join('');
+  const list = (things) => `<ul id=list></ul><script>const things = ${JSON.stringify(things)}.map((name) => ({ name })); const draw = () => { list.innerHTML = things.map((one, i) => \`<li><input type=checkbox id=t\${i} \${one.done ? 'checked' : ''} onchange="things[\${i}].done=this.checked;draw()"><label for=t\${i}>\${one.name}</label></li>\`).join(''); }; draw();</script>`;
+  const answers = `Object.fromEntries([...document.querySelectorAll('h3')].map((h) => [h.textContent, h.parentElement.querySelector(':checked')?.value || '-']).concat([...document.querySelectorAll('#list li')].map((li) => [li.textContent, li.firstChild.checked])))`;
+  await user.show(survey(['Do you take the car?', 'Do you need a hotel?']) + list(['Passport', 'Charger', 'Map']));
+  await user.press('[name=q1]'); await user.press('[name=q2][value=no]'); await user.press('#t0'); await user.press('#t2');
+  await sleep(1600);
+  await user.show(survey(['Do you smoke?', 'Do you take the car?', 'Do you need a hotel?']) + list(['Tickets', 'Passport', 'Charger', 'Map']));
+  assert.deepEqual(await user.ask(answers), { 'Do you smoke?': '-', 'Do you take the car?': 'yes', 'Do you need a hotel?': 'no', Tickets: false, Passport: true, Charger: false, Map: true });
+  await user.close();
+});
+
+it('a page that leads elsewhere by a script keeps the words, and a link opens though the page stops the press', async () => {
+  const user = await panel();
+  await user.show(`<textarea id=t></textarea><div onclick="event.stopPropagation()"><a id=a href="https://a.example/">a</a></div><button id=go onclick="location.href='${base}/away'">go</button>`);
+  await user.press('#t'); await user.type('my words'); await user.press('#a');
+  assert.deepEqual((await user.heard('dsh-page-open')).map(({ href }) => href), ['https://a.example/']);
+  for (const times of [2, 3]) { await user.press('#go'); await user.until(`log.filter((one) => one.type === 'shown' && one.frame).length >= ${times}`, 'the artifact again'); assert.equal(await user.ask('t.value'), 'my words'); }
+  await user.close();
+});
+
+it('what the user answered is not asked again, a log stays at its end, and two hands on one text are told', async () => {
+  const user = await panel();
+  const page = (n, text) => `<textarea id=t>${text}</textarea><input type=checkbox id=gift onchange="if (confirm('Really?')) dlg.showModal()"><dialog id=dlg><button id=close onclick="dlg.close()">Close</button></dialog><div id=log style="height:100px;overflow:auto">${Array.from({ length: 30 * n }, (_, i) => `<p>${i}</p>`).join('')}</div>`;
+  await user.show(page(1, 'Dear sir'));
+  await user.ask('confirm = () => true; log.scrollTop = 1e6');
+  await user.press('#t'); await user.type('!'); await user.press('#gift'); await user.press('#close'); await sleep(1600);
+  await user.show(page(2, 'Dear madam'));
+  assert.deepEqual(await user.ask('[gift.checked, dlg.open, log.scrollHeight - log.clientHeight - log.scrollTop < 4, t.value.includes("Dear sir".slice(0, 4)) && t.value.includes("!")]'), [true, false, true, true]);
+  assert.equal((await user.heard('mixed')).length, 1);
+  await user.close();
+});
+
+it('a press with the keys is one too, a tick of a script is none, and a hidden panel draws again', async () => {
+  const user = await panel();
+  await user.run('withAgent()');
+  const page = (n) => `<textarea id=t></textarea><input type=checkbox id=c><p id=w></p><b>${n}</b><script>w.textContent = innerWidth</script>`;
+  await user.show(page(1));
+  await user.run("tool('dsh_artifact_act', { action: { kind: 'click', selector: '#c' } })");
+  const presses = async () => (await user.heard('dsh-page-press')).filter(({ again, agent }) => !again && !agent).length;
+  assert.equal(await presses(), 0);
+  await user.press('#t'); await user.key('Enter', 13, 2);
+  assert.equal(await presses(), 2);
+  await sleep(1600);
+  await user.run('box.style.display = "none"');
+  await user.show(page(2));
+  await user.run('box.style.display = ""');
+  await user.until('log.filter((one) => one.type === "shown" && one.frame).length > 2', 'the page drawn once more');
+  assert.deepEqual(await user.ask('[document.querySelector("b").textContent, w.textContent]'), ['2', '600']);
   await user.close();
 });
 

@@ -11,6 +11,7 @@ page.js ── reads the file, follows its changes ── seat.js ── a frame
 | `page.js` | `read(signal)`, the path, `addressOf(path)` | the page on the screen; `control.current` with `reload()` and `show(bytes)`; `onFrame(frame)` for the tools of the agent |
 | `seat.js` | an address and what to keep: `all`, `place`, `nothing` | the frame that is the page now |
 | `keeper.js` | a script tag before everything of the page | through a port of its own: loads, presses, problems, links; answers to save and restore |
+| `fields.js` | the page, with keeper.js | what the user put in, and the same fields in the next version |
 | `press.js` | the presses that keeper.js reports | may this open something, may this be an answer |
 | `outbox.js` | the draft of DSH, what waits, the press of the user | the block in the message; which items went out |
 
@@ -18,18 +19,21 @@ These files are the source. `node tools/build.mjs` writes them into `client.js`.
 
 What must stay true:
 
-- **The policy and the keeper are the very first thing in the page**, before its own doctype and
-  comments. Every search for "the right place" was wrong once: `<header>` was taken for `<head>`,
-  and `<!-->` ends a comment for Chrome. A policy that lands in the body means nothing. The same
+- **The policy and all our scripts are the very first thing in the page** (`withCsp`), before its own
+  doctype and comments. Every search for "the right place" was wrong once: `<header>` was taken for
+  `<head>`, `<!-->` ends a comment for Chrome, `</body>` stood in a string of a script. The same
   policy stands at the frame (`csp`), where it also keeps foreign sites out.
 - **The panel decides, the page only tells**, and what matters is told where no script of the page
   can speak: keeper.js runs first and sends a port to the panel; the first greeting counts. It
   takes `postMessage` and the reading of messages before the page could replace them. Messages of
   the page itself (`hear`) are requests, never facts.
-- **Only the user opens and answers.** A press in this very page, seen by the browser as a real
-  one, stands for one opening and one answer within five seconds. The focus or a press elsewhere
-  in DSH is not enough: the page could wait until the user types in the chat. An agent that tries
-  its own page gets `test: true`.
+- **Only the user opens and answers.** A press in this very page, seen by the browser as a real one,
+  stands for one opening and one answer to each question, for two minutes: people read "Really
+  send?" first. With the mouse, a finger or the keys. The focus or a press elsewhere in DSH is not
+  enough: the page could wait until the user types in the chat. When the tools of the agent press,
+  there is no press of the user any more.
+- **What is not taken is said**: to the page (`ok: false`) and to the user. A page that shows "sent"
+  while nothing was stored is the worst of all.
 - **A page never leaves its frame.** The foreign site would stand there under the name of the
   artifact. The keeper catches links and `window.open`. What it cannot catch, such as
   `location.href`, shows itself: every load of the artifact is told through the port, and a load
@@ -39,15 +43,22 @@ What must stay true:
 - **A new version keeps what the user did, not what the page did**: only fields the user typed in,
   only sections they opened. Values set by scripts belong to the version that set them.
   Passwords and files are never kept.
-- **A value goes to the same field or nowhere.** A field is known by its id or name, else by the
-  words around it as they were before the user touched it. Equal ones are told apart by their
-  order only while there are as many of them as before: a tick must not move to another row.
+- **A value goes to the same field or nowhere** (`finder`). A field is its id or name together with
+  the words around it, as they were before the user touched it, without numbers. Agents number
+  their fields anew when they put one in between, so the words count for more than the id.
+  Equal ones are told apart by their order only while there are as many of them as before.
+- **The element itself says nothing**: many pages draw their list anew after every tick.
+- **What the user answered is not asked again**: while values are put back, `confirm` and the dialogs
+  of the page are silent.
+- **When both changed one text, the user's stands there and they are told.** Reload shows the other.
 - **What has no place in this version waits for the next one** (`missing`). Agents write a page in
   steps, and one in between may have no form.
 - **The page hears of a restored value as of a typed one**, and only when it differs: a press for
   ticks, the setter of the browser for text. Frameworks overlook anything else.
 - **The place is held by the heading**, not by a number of pixels: the text above it may have
-  grown. Not by one that floats or is hidden.
+  grown. Not by one that floats or is hidden. Who stands at the end stays at the end.
+- **A page that was loaded while its panel was hidden is loaded once more** when it can be seen: a
+  chart that was drawn without a width stays empty.
 - **A new version waits while the user types**, at most twenty seconds, and takes over what they
   did while it was loading.
 - **The focus comes after the swap.** Nothing in a hidden frame can take it.

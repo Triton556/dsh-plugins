@@ -46,7 +46,9 @@ that waited.
 - `dsh_artifact_list` finds artifacts of this folder, `dsh_artifact_close` closes a tab.
 - `dsh_ui_panel_tabs` lists the other tabs of the panel.
 - A link to a site opens in the user's browser, a link to a file (`other.html`) in a new tab of the
-  panel, `#section` scrolls. Forms work with `onsubmit`; nothing is sent anywhere.
+  panel, `#section` scrolls. Forms work with `onsubmit`; nothing is sent anywhere. "Copy" with
+  `navigator.clipboard.writeText` works. Downloads and `location.reload()` do nothing: write a file
+  for the user yourself, and restart the page with a function of its own.
 
 ## When the user has to choose
 
@@ -67,5 +69,6 @@ addEventListener('message', ({ data }) => {
 
 The answer comes with the user's next message, as an item with `kind: "answer"`; it also lies in
 `.dsh/artifact-panes/answers/<time>-<requestId>.json`. `drafts/` holds unfinished
-choices, not decisions. When you press the button yourself to try the page, the acknowledgement
-has `test: true` and nothing is stored. Show "sent" only after the acknowledgement.
+choices, not decisions. Only a press of the user counts. When you press the button
+yourself to try the page, the acknowledgement has `ok: false, test: true` and nothing is stored: that
+is right. Show "sent" only after the acknowledgement.

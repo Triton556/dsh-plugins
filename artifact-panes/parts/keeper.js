@@ -13,6 +13,8 @@ const TYPING_MS = 1500;   // younger than this, and the user is in the middle of
 const TRIES_MS = [0, 60, 200, 500, 1200]; // pages build parts of themselves after loading
 const SHOWN_AT = 3;       // after this try the page may be shown, found or not
 
+import { createFields } from './fields.js';
+
 export function installKeeper(win, { lines = 0 } = {}) {
   const doc = win.document;
   const { apply } = Reflect;
@@ -20,6 +22,8 @@ export function installKeeper(win, { lines = 0 } = {}) {
   const { postMessage } = port;
   const dataOf = Object.getOwnPropertyDescriptor(win.MessageEvent.prototype, 'data').get;
   const tell = (type, more) => apply(postMessage, port, [{ type, ...more }]);
+  const { now: clock } = win.performance;
+  const time = () => apply(clock, win.performance, []);
   const clip = (value, size = 300) => String(value).replace(/\s+/g, ' ').trim().slice(0, size);
 
   // --- what went wrong ---
@@ -67,82 +71,78 @@ export function installKeeper(win, { lines = 0 } = {}) {
     event.preventDefault();
     if (!leadsNowhere(href)) tell('dsh-page-open', { href });
   }
-  // Behind everything the page itself has at the window, so that its own router goes first.
-  function last(event) { win.removeEventListener(event.type, follow); win.addEventListener(event.type, follow); }
+  // Behind everything the page itself has at the window, so that its own router goes first. If the
+  // page stops the event on its way, then right there.
+  function last(event) {
+    win.removeEventListener(event.type, follow); win.addEventListener(event.type, follow);
+    for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+      const original = event[name];
+      event[name] = () => { apply(original, event, []); win.queueMicrotask(() => follow(event)); };
+    }
+  }
   win.open = (address) => { const href = String(address || '').trim(); if (!leadsNowhere(href) && !staysHere(href)) tell('dsh-page-open', { href }); return null; };
 
   // --- the place of the user, and what they filled in ---
 
   // Only what the user did themself. Values that a script of the page put in belong to the page,
   // and the new version of it may put in others.
-  const filled = new Map();    // field -> its surroundings before the user touched it
+  const fields = createFields(win);
   const unfolded = new Set();
   const scrolled = new Set();
   let missing = {};            // what this version had no place for; the next one may have it again
   let typed = 0;
 
-  const FIELDS = 'input,textarea,select,[contenteditable]';
-  const isEditor = (element) => element.isContentEditable && !element.parentElement?.isContentEditable;
-  const isTick = (element) => /^(radio|checkbox)$/.test(element.type);
-  function fieldOf(target) {
-    if (!target || !target.matches) return null;
-    if (target.matches('input,textarea,select')) return /^(password|file|hidden|submit|button|reset|image)$/.test(target.type) ? null : target;
-    let editor = target.isContentEditable ? target : null;
-    while (editor && editor.parentElement?.isContentEditable) editor = editor.parentElement;
-    return editor;
-  }
-  const said = (element, size = 80) => clip((element && element.textContent) || '', size);
-  // A field without a name of its own is known by the words around it, as they were before the
-  // user touched it: a slider may write its value into its label.
-  const aroundOf = (e) => (e.id ? '' : [e.getAttribute('aria-label') || e.getAttribute('placeholder') || '', said(e.closest('label')), said(e.closest('li,tr,dd,p,fieldset,[role=row],[role=listitem]'), 160), isEditor(e) ? said(e) : ''].join('|'));
-  function touch(field) { if (!filled.has(field)) filled.set(field, aroundOf(field)); }
-
-  function onInput(event) {
-    if (!event.isTrusted) return;
-    tell('dsh-page-press', { typing: true });
-    const field = fieldOf(event.composedPath()[0]);
-    if (!field) return;
-    typed = Date.now(); touch(field);
+  // The panel lets a page open something or answer a question only after one of these.
+  let pressed = -Infinity;
+  function press(more) { pressed = time(); tell('dsh-page-press', more); }
+  function onPress(event) {
+    if (!event.isTrusted || event.repeat) return;
+    if (event.type !== 'keydown' || event.key === 'Enter' || event.key === ' ') press();
   }
   function onClick(event) {
-    if (event.isTrusted) tell('dsh-page-press');
     last(event);
-    const summary = event.isTrusted && event.target.closest && event.target.closest('summary');
+    if (!event.isTrusted) return;
+    // The end of a press that is known already, or one by a screen reader, which has no beginning.
+    press({ again: time() - pressed < 60000 });
+    const summary = event.target.closest && event.target.closest('summary');
     if (summary && summary.parentElement) unfolded.add(summary.parentElement);
+  }
+  // For the tools of the agent: what they press is no press of the user.
+  win.__dshAgentActs = () => { pressed = -Infinity; tell('dsh-page-press', { agent: true }); };
+  function onInput(event) {
+    if (!event.isTrusted) return;
+    const field = fields.fieldOf(event.composedPath()[0]);
+    // A script that presses a tick makes real changes of it for the browser.
+    if (!field || (fields.isTick(field) && time() - pressed > 1000)) return;
+    typed = Date.now();
+    fields.touch(field, event.type !== 'beforeinput');
   }
   function onScroll(event) { if (event.target !== doc) scrolled.add(event.target); }
 
-  // Everything of a kind by name. Equal names are told apart by their order, which holds only
-  // while there are as many of them: `count` says how many.
+  const said = (element, size = 80) => clip((element && element.textContent) || '', size);
+  // Equal names are told apart by their order, which holds only while there are as many of them.
   function named(elements, nameOf) {
     const groups = new Map();
     for (const element of elements) { const name = nameOf(element); if (!groups.has(name)) groups.set(name, []); groups.get(name).push(element); }
     return groups;
   }
-  const ownName = (e) => [e.tagName, e.type || '', e.id, e.getAttribute('name') || '', isTick(e) ? e.getAttribute('value') || '' : ''].join('|');
-  const hasOwnName = (e) => Boolean(e.id || e.getAttribute('name'));
   const KINDS = {
-    fields: { all: () => [...doc.querySelectorAll(FIELDS)].filter((e) => fieldOf(e) === e), name: (e) => `${ownName(e)}|${filled.get(e) ?? aroundOf(e)}` },
     details: { all: () => doc.querySelectorAll('details'), name: (e) => e.id || said(e.querySelector('summary')) },
     boxes: { all: () => doc.querySelectorAll('*'), name: (e) => `${e.tagName}|${e.id}|${e.getAttribute('class') || ''}` },
   };
-  // [name, order, count, value, own name]
   function kept(kind, wanted, valueOf) {
     if (!wanted.size) return [];
-    const { all, name } = KINDS[kind]; const elements = [...all()];
-    const groups = named(elements, name); const own = kind === 'fields' ? named(elements, ownName) : null;
-    return elements.filter((e) => wanted.has(e)).map((e) => { const group = groups.get(name(e)); return [name(e), group.indexOf(e), group.length, valueOf(e), own && hasOwnName(e) && own.get(ownName(e)).length === 1 ? ownName(e) : '']; });
+    const { all, name } = KINDS[kind]; const groups = named(all(), name);
+    return [...wanted].filter((e) => e.isConnected).map((e) => { const group = groups.get(name(e)); return { full: name(e), order: group.indexOf(e), count: group.length, value: valueOf(e) }; });
   }
-  function finder(kind) {
-    const { all, name } = KINDS[kind]; const elements = [...all()];
-    const groups = named(elements, name); const own = kind === 'fields' ? named(elements, ownName) : null;
-    return ([wanted, order, count, , ownWanted]) => {
-      const group = groups.get(wanted);
-      if (group && group.length === count) return group[order];
-      const same = ownWanted && own.get(ownWanted);
-      return same && same.length === 1 ? same[0] : null;
-    };
+  function finderOf(kind, known) {
+    if (kind === 'fields') return fields.finder(known);
+    const { all, name } = KINDS[kind]; const groups = named(all(), name);
+    return ({ full, order, count }) => { const group = groups.get(full); return group && group.length === count ? group[order] : null; };
   }
+  // Who stands at the end of a log wants to see its end.
+  const endOf = (e) => e.scrollHeight - e.clientHeight;
+  const atEnd = (e) => endOf(e) > 40 && e.scrollTop > endOf(e) - 4;
 
   const boxed = (e) => e.getClientRects().length > 0;
   // A title that stays while the page scrolls says nothing about the place.
@@ -165,50 +165,36 @@ export function installKeeper(win, { lines = 0 } = {}) {
     return null;
   }
 
-  const valueOf = (e) => (isTick(e) ? e.checked : e.tagName === 'SELECT' ? [...e.options].filter((one) => one.selected).map((one) => one.value) : isEditor(e) ? e.innerHTML : e.value);
-
   function save() {
-    for (const e of filled.keys()) if (!e.isConnected) filled.delete(e);
-    const focus = fieldOf(doc.activeElement);
-    // Of a radio group only the pressed one says anything.
-    const fields = kept('fields', filled, valueOf).filter(([name, , , value]) => value !== false || !name.startsWith('INPUT|radio'));
+    const page = doc.scrollingElement || doc.documentElement;
     const found = {
-      fields,
+      fields: fields.save(),
       details: kept('details', unfolded, (e) => e.open),
-      boxes: kept('boxes', scrolled, (e) => [e.scrollLeft, e.scrollTop]).filter(([, , , [x, y]]) => x || y),
+      boxes: kept('boxes', scrolled, (e) => [e.scrollLeft, e.scrollTop, atEnd(e)]).filter(({ value: [x, y] }) => x || y),
     };
-    for (const kind of Object.keys(found)) for (const one of missing[kind] || []) if (!found[kind].some((other) => other[0] === one[0] && other[1] === one[1])) found[kind].push(one);
-    return {
-      ...found, typing: Date.now() - typed < TYPING_MS,
-      x: win.scrollX, y: win.scrollY, heading: reading(), hash: win.location.hash,
-      focus: focus ? [...kept('fields', new Set([focus]), () => null)[0], focus.selectionStart ?? null, focus.selectionEnd ?? null] : null,
-    };
+    for (const kind of Object.keys(found)) for (const one of missing[kind] || []) if (!found[kind].some((other) => other.full === one.full && other.order === one.order)) found[kind].push(one);
+    return { ...found, known: fields.known(), typing: Date.now() - typed < TYPING_MS, x: win.scrollX, y: win.scrollY, end: atEnd(page), heading: reading(), hash: win.location.hash, focus: fields.focused() };
   }
 
-  // The page may count, filter or show something by its fields. It hears only of what changed.
-  function put(element, value) {
-    touch(element);
-    if (valueOf(element) === value) return;
-    if (isTick(element)) { if (element.disabled) element.checked = value; else element.click(); return; } // frameworks listen to the press
-    if (element.tagName === 'SELECT') {
-      const there = [...element.options].filter((one) => value.includes(one.value));
-      if (!there.length || JSON.stringify(valueOf(element)) === JSON.stringify(value)) return;
-      for (const one of element.options) one.selected = there.includes(one);
-    } else if (isEditor(element)) element.innerHTML = value;
-    // Past the property that frameworks lay over it, or they take the value for known.
-    else Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);
-    for (const type of ['input', 'change']) element.dispatchEvent(new win.Event(type, { bubbles: true }));
-  }
-
+  let conflicts = 0; // texts that both the user and the new version changed
   const USES = {
-    details: (e, isOpen) => { e.open = isOpen; unfolded.add(e); return true; },
-    fields: (e, value) => { put(e, value); return true; },
-    boxes: (e, [x, y]) => { e.scrollLeft = x; e.scrollTop = y; return Math.abs(e.scrollTop - y) < 2 && Math.abs(e.scrollLeft - x) < 2; }, // it may be filled later
+    details: (e, { value }) => { e.open = value; unfolded.add(e); return true; },
+    fields: (e, one) => { if (fields.put(e, one)) conflicts += 1; return true; },
+    boxes: (e, { value: [x, y, end] }) => { const to = end ? endOf(e) : y; e.scrollLeft = x; e.scrollTop = to; return Math.abs(e.scrollTop - to) < 2 && Math.abs(e.scrollLeft - x) < 2 && (end || to > 0); }, // it may be filled later
   };
+  // The page hears of its fields again, but the user has answered its questions long ago.
+  function quietly(act) {
+    const { alert, confirm, prompt } = win;
+    const before = new Set(doc.querySelectorAll('dialog[open]'));
+    Object.assign(win, { alert: () => {}, confirm: () => true, prompt: () => null });
+    try { act(); } finally { Object.assign(win, { alert, confirm, prompt }); }
+    for (const dialog of doc.querySelectorAll('dialog[open]')) if (!before.has(dialog)) dialog.close();
+  }
   let run = 0;
   // `quick`: a second time, for what the user did meanwhile.
   function restore(state, quick, done) {
     const own = run += 1;
+    if (!quick) conflicts = 0;
     missing = Object.fromEntries(Object.keys(USES).map((kind) => [kind, [...(state[kind] || [])]]));
     let placed = false; let acted = false;
     const act = (event) => { acted = acted || event.isTrusted; };
@@ -218,15 +204,22 @@ export function installKeeper(win, { lines = 0 } = {}) {
       if (own !== run) { end(); return; }
       for (const [kind, use] of Object.entries(USES)) {
         if (!missing[kind].length || (acted && kind === 'boxes')) continue;
-        const find = finder(kind);
-        missing[kind] = missing[kind].filter((one) => { const element = find(one); return !element || !use(element, one[3]); });
+        let find = finderOf(kind, state.known);
+        quietly(() => {
+          missing[kind] = missing[kind].filter((one) => {
+            let element = find(one);
+            if (element && !element.isConnected) { find = finderOf(kind, state.known); element = find(one); } // drawn anew after the one before
+            return !element || !use(element, one);
+          });
+        });
       }
       if (!placed && !acted) {
         const same = state.heading ? headings().filter((e) => headingName(e) === state.heading[0]) : [];
         const e = same[state.heading?.[1]] || same[0];
-        const y = e && boxed(e) ? e.getBoundingClientRect().top + win.scrollY - state.heading[2] : state.y;
+        const page = doc.scrollingElement || doc.documentElement;
+        const y = state.end ? endOf(page) : e && boxed(e) ? e.getBoundingClientRect().top + win.scrollY - state.heading[2] : state.y;
         win.scrollTo({ left: state.x, top: y, behavior: 'instant' });
-        placed = Math.abs(win.scrollY - y) < 2;
+        placed = Math.abs(win.scrollY - y) < 2 && (i > 0 || !state.end); // a log grows after loading
       }
       const all = placed && !Object.values(missing).some((list) => list.length);
       if (done && (all || quick || i >= SHOWN_AT)) { done(); done = null; }
@@ -235,21 +228,11 @@ export function installKeeper(win, { lines = 0 } = {}) {
     attempt(0);
   }
 
-  // Later than the rest: nothing in a page that is still hidden can take the focus.
-  function focusOn([name, order, count, , own, from, to], tries = 10) {
-    const element = finder('fields')([name, order, count, null, own]);
-    if (!element) return;
-    element.focus({ preventScroll: true });
-    if (doc.activeElement !== element) { if (tries) win.setTimeout(() => focusOn([name, order, count, null, own, from, to], tries - 1), 30); return; }
-    if (isEditor(element)) { const range = doc.createRange(); range.selectNodeContents(element); range.collapse(false); win.getSelection().removeAllRanges(); win.getSelection().addRange(range); return; }
-    try { element.setSelectionRange(from, to); } catch { /* not a text field */ }
-  }
-
   port.onmessage = (event) => {
     const { type, id, state, quick, focus } = apply(dataOf, event, []);
     if (type === 'dsh-page-save') tell('dsh-page-done', { id, state: save() });
-    if (type === 'dsh-page-focus' && focus) focusOn(focus);
-    if (type === 'dsh-page-restore') restore(state || {}, quick, () => tell('dsh-page-done', { id }));
+    if (type === 'dsh-page-focus' && focus) fields.focus(focus);
+    if (type === 'dsh-page-restore') restore(state || {}, quick, () => tell('dsh-page-done', { id, state: { conflicts } }));
   };
 
   // --- at work ---
@@ -258,11 +241,12 @@ export function installKeeper(win, { lines = 0 } = {}) {
   function listen() {
     win.addEventListener('dsh-keeper', () => { heard = true; });
     win.addEventListener('load', (event) => { if (event.isTrusted) tell('dsh-page-loaded'); });
-    win.addEventListener('pagehide', (event) => { if (event.isTrusted) tell('dsh-page-bye'); });
+    win.addEventListener('pagehide', (event) => { if (event.isTrusted) tell('dsh-page-bye', { state: save(), pressed: time() - pressed < 5000 }); });
     win.addEventListener('error', onError, true);
     win.addEventListener('unhandledrejection', ({ reason }) => note('script', (reason && reason.message) || reason));
     doc.addEventListener('securitypolicyviolation', (event) => note('blocked', event.blockedURI, event.effectiveDirective));
     for (const type of ['beforeinput', 'input', 'change']) win.addEventListener(type, onInput, true);
+    for (const type of ['pointerdown', 'keydown']) win.addEventListener(type, onPress, true);
     win.addEventListener('click', onClick, true);
     win.addEventListener('auxclick', last, true);
     win.addEventListener('scroll', onScroll, { capture: true, passive: true });

@@ -4,23 +4,30 @@
 //
 // told() gets only what keeper.js reports, which counts only events of the browser itself.
 
-const PRESS_MS = 5000; // so long a press stands for what the page makes of it
-const LATE_MS = 200;   // the press and what the page made of it come by different ways
+const PRESS_MS = 120000; // people read "Really send?" and write a word into a prompt before the page answers
+const LATE_MS = 200;     // the press and what the page made of it come by different ways
+const AT_ONCE = 10;      // one button may answer several questions
 
 export function createPress({ now = () => Date.now(), later = (fn, ms) => setTimeout(fn, ms) } = {}) {
   let press = null;  // { at, used }
-  let typed = -Infinity;
+  let agent = -Infinity;
 
+  // `what` once for a press. An unfinished answer is saved at every change.
   function may(what) {
-    // An unfinished answer is saved at every letter.
-    if (what === 'draft') return now() - Math.max(typed, press ? press.at : -Infinity) <= PRESS_MS;
-    if (!press || now() - press.at > PRESS_MS || press.used.has(what)) return false;
+    if (!press || now() - press.at > PRESS_MS) return false;
+    if (what === 'draft') return true;
+    if (press.used.has(what) || press.used.size >= AT_ONCE) return false;
     press.used.add(what);
     return true;
   }
   return {
-    told: ({ typing }) => { if (typing) typed = now(); else press = { at: now(), used: new Set() }; },
+    // again: the same press goes on. agent: the tools of the agent press now.
+    told: (data) => {
+      if (data.agent) { press = null; agent = now(); } else if (data.again && press) press.at = now(); else press = { at: now(), used: new Set() };
+    },
     may,
+    // Whoever tries the page need not be told that nothing was taken.
+    get byAgent() { return now() - agent < 10000; },
     soon: (what) => new Promise((done) => { if (may(what)) done(true); else later(() => done(may(what)), LATE_MS); }),
   };
 }
