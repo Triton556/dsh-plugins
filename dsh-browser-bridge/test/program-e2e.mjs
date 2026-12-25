@@ -674,8 +674,9 @@ async function person(address, browser = chrome) {
     write: async (text) => { for (const letter of text) await browser.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: letter, text: letter }, sessionId); await sleep(50); },
     // Enter in the card, which closes when the extension has the comment.
     save: async () => { await enter(); for (let i = 0; i < 100 && (await box('card'))?.seen; i += 1) await sleep(100); assert.equal((await box('card'))?.seen, false); },
-    // The comments on this page, as soon as there are `count` of them.
-    comments: async (count = 0, from = broker) => { for (let i = 0; ; i += 1) { const mine = (await from.request({ op: 'comments', args: {} })).comments.filter((comment) => comment.url === base + address); if (mine.length >= count || i > 30) return mine; await sleep(100); } },
+    // The comments on this page, as soon as there are `count` of them. The words wait up to 3.5 s for
+    // their picture (LATE_MS in picker.js), so this has to be more patient.
+    comments: async (count = 0, from = broker) => { for (const until = Date.now() + 10000; ;) { const mine = (await from.request({ op: 'comments', args: {} })).comments.filter((comment) => comment.url === base + address); if (mine.length >= count || Date.now() > until) return mine; await sleep(100); } },
     leave: () => browser.cdp('Target.closeTarget', { targetId }),
   };
 }
