@@ -129,12 +129,16 @@ async function open(url, runner = programs) {
   return { id, run, first, page: (expression) => chrome.pageEval(address, expression) };
 }
 // A page no agent has to do with, as if the user sat before it.
+// On a busy computer a page needs longer than any fixed pause.
+async function loaded(address, browser = chrome) {
+  for (let i = 0; i < 100 && !await browser.pageEval(address, "document.readyState === 'complete'").catch(() => false); i += 1) await sleep(50);
+}
 async function userPage(address) {
   await chrome.cdp('Browser.grantPermissions', { origin: base, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
   const { targetId } = await chrome.cdp('Target.createTarget', { url: base + address });
   const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
   await chrome.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
-  await sleep(500);
+  await loaded(address);
   return async (expression) => { const { result, exceptionDetails } = await chrome.cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId); if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text); return result.value; };
 }
 // Where two pictures (PNG, 8 bits) differ, or ''.
@@ -599,7 +603,7 @@ it('a phone view in one tab, and a page as a PDF', async () => {
 // Comments of the user. The person at the page is played with real mouse and keys, no agent.
 async function person(address, browser = chrome) {
   const { targetId } = await browser.cdp('Target.createTarget', { url: base + address });
-  await sleep(500);
+  await loaded(address, browser);
   const { sessionId } = await browser.cdp('Target.attachToTarget', { targetId, flatten: true });
   // The other cases open tabs in the same window; for the picker that means the user left.
   await browser.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
