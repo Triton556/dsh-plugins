@@ -13,7 +13,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLog, frameReader, startHost } from '../host/native-host.mjs';
 import { createBroker, PROTOCOL_VERSION } from '../plugin/broker.mjs';
 import { createCommentDesk } from '../plugin/comments.mjs';
-import { createRunner, siteList, workspaceFiles } from '../plugin/index.js';
+import { createFileKeeper, workspaceFiles } from '../plugin/files.mjs';
+import { createRunner, siteList } from '../plugin/index.js';
 import { createToolSwitch, toolSet } from '../plugin/tool-set.mjs';
 import { readSkill } from '../plugin/skill.mjs';
 import { bridgeAddress } from '../plugin/pipe.mjs';
@@ -138,7 +139,7 @@ test('log: names what happened, never what was on the page', async () => {
 
 test('broker: no browser, older parts, lost connection, reconnect', async () => {
   const name = freshName();
-  const broker = createBroker({ pipe: name });
+  const broker = createBroker({ pipe: name, backMs: 300 });
   await assert.rejects(broker.request({ op: 'status' }), { code: 'BROWSER_NOT_RUNNING' });
   const old = hostWith((message, reply) => reply({ ok: false, error: 'unknown command: undefined' }), name);
   await ready(old);
@@ -157,6 +158,71 @@ test('broker: no browser, older parts, lost connection, reconnect', async () => 
   assert.equal(await broker.request({ op: 'x' }), 1);
   broker.close();
   await again.end();
+});
+
+test('broker: Chrome stops the extension and starts it again, and nobody hears of it', async () => {
+  const name = freshName();
+  const slow = (message, reply) => greet(message, reply) || message.op === 'ax' || message.op === 'click';
+  const first = hostWith(slow, name);
+  await ready(first);
+  const broker = createBroker({ pipe: name });
+  const reading = broker.request({ op: 'ax' });
+  const action = assert.rejects(broker.request({ op: 'click' }, { acting: true }), { code: 'UNCERTAIN' });
+  await sleep(60);
+  await first.end();
+  await action;
+  const later = broker.request({ op: 'fill' }, { acting: true }); // was never sent, so it may wait as well
+  await sleep(300);
+  const second = hostWith((message, reply) => greet(message, reply) || reply({ ok: true, data: message.op }), name);
+  await ready(second);
+  assert.deepEqual([await reading, await later], ['ax', 'fill']);
+  assert.deepEqual(second.seen.map(({ op }) => op).filter((op) => op !== 'hello').sort(), ['ax', 'fill'], 'the click is not sent again');
+  broker.close();
+  await second.end();
+});
+
+test('broker: a user who has closed Chrome is told so after a short wait, then at once', async () => {
+  const host = hostWith(greet);
+  await ready(host);
+  const broker = createBroker({ pipe: host.name, backMs: 400 });
+  await broker.versions();
+  await host.end();
+  const took = async () => { const from = Date.now(); await assert.rejects(broker.request({ op: 'click' }, { acting: true }), { code: 'BROWSER_NOT_RUNNING' }); return Date.now() - from; };
+  assert.ok(await took() >= 150);
+  await sleep(300);
+  assert.ok(await took() < 150);
+});
+
+test('log: says whether Chrome stopped the extension or only the connection ended', async () => {
+  const file = path.join(os.tmpdir(), `${freshName()}.log`);
+  const host = hostWith(greet, undefined, { log: createLog(file) });
+  await ready(host);
+  host.stdin.write(frame({ id: 'hello', ok: true, data: { version: '2.3.0', fresh: false, ended: 'Native host has exited. {"url":1}' } }));
+  await sleep(50);
+  host.stdin.destroy(Object.assign(new Error('x'), { code: 'EIO' }));
+  await host.finished;
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.deepEqual(lines.filter(({ event }) => event === 'extension').map(({ version, fresh, ended }) => [version, fresh, ended]), [['2.3.0', false, 'Native host has exited. url1']]);
+  assert.equal(lines.at(-1).reason, 'input failed: EIO');
+  fs.rmSync(file);
+});
+
+test('files: a download folder the system keeps shut is named, and no second call hangs in it', async () => {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bb-files-')));
+  const from = path.join(folder, 'from.txt'); fs.writeFileSync(from, 'x');
+  const exec = { agent: { session: { header: { cwd: folder } } } };
+  let answer; const asked = new Promise((resolve) => { answer = resolve; });
+  const keeper = createFileKeeper({ reachMs: 50, openFile: async () => { await asked; return { close: async () => {} }; } });
+  const place = await keeper.check('to.txt', exec, 'download');
+  await assert.rejects(keeper.copy(place, from), (error) => error.code === 'FILE_UNREACHABLE' && error.data.clicked && error.message.includes(from));
+  await assert.rejects(keeper.check('to.txt', exec, 'download'), (error) => error.code === 'FILE_UNREACHABLE' && !error.data);
+  await keeper.check('page.pdf', exec, 'pdf');
+  answer(); await sleep(10);
+  await keeper.copy(await keeper.check('to.txt', exec, 'download'), from);
+  assert.equal(fs.readFileSync(path.join(folder, 'to.txt'), 'utf8'), 'x');
+  const shut = createFileKeeper({ openFile: async () => { throw Object.assign(new Error('no'), { code: 'EPERM' }); } });
+  await assert.rejects(shut.copy({ full: path.join(folder, 'b'), name: 'b' }, from), { code: 'FILE_UNREACHABLE' });
+  fs.rmSync(folder, { recursive: true });
 });
 
 test('broker: a cancelled call is cancelled in the browser too', async () => {
@@ -193,7 +259,7 @@ test('host: an answer meant for the host before it reaches nobody', async () => 
   const old = [];
   const first = hostWith((message, reply) => { if (!greet(message, reply)) old.push(message.id); }, name);
   await ready(first);
-  const one = createBroker({ pipe: name });
+  const one = createBroker({ pipe: name, backMs: 100 });
   const lost = assert.rejects(one.request({ op: 'wait' }), { code: 'BROWSER_NOT_RUNNING' });
   await sleep(80);
   await first.end();
@@ -608,6 +674,8 @@ test('tool sets: one tool as it comes, the other set by the switch, never both',
 test('tool sets: the switch is an entry of its own, off as it comes', async () => {
   const patch = fs.readFileSync(path.join(root, 'plugin/cordis.patch.yml'), 'utf8');
   assert.match(patch, /id: browser-bridge-separate-tools\n\s+name: dsh-browser-bridge\/separate-tools\n\s+disabled: true/);
+  // DSH puts "include:" before the id of every entry that comes from a bundle, and takes no other spelling.
+  for (const file of ['README.md', 'plugin/README.md', 'plugin/README.ru.md', '../bootstrap/INSTALL.md']) assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /"set_plugin", "target": "include:browser-bridge-separate-tools"/, file);
   const { exports } = JSON.parse(fs.readFileSync(path.join(root, 'plugin/package.json'), 'utf8'));
   const { apply, SWITCH } = await import(new URL('../plugin/' + exports['./separate-tools'], import.meta.url));
   const given = []; apply({ provide: (...args) => given.push(args) });

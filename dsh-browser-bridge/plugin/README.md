@@ -23,7 +23,7 @@ at once and for all chats. Agents get one set or the other: when they had both, 
 You can also ask an agent, who does it like this:
 
 ```
-plugin_manager {"action": "set_plugin", "target": "browser-bridge-separate-tools", "enabled": true}
+plugin_manager {"action": "set_plugin", "target": "include:browser-bridge-separate-tools", "enabled": true}
 ```
 
 ## Close a site to agents

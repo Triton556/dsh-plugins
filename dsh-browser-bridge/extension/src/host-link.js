@@ -11,9 +11,16 @@ const HOST_NAME = / Dev$/.test(chrome.runtime.getManifest().name) ? 'com.dsh.bro
 // What the installer of a newer release asks an older extension; it has to work always.
 const ACROSS_VERSIONS = new Set(['overview', 'extension.reload']);
 
+const FIRST_RETRY_MS = 200; // agents at work wait for this
+const LONGEST_RETRY_MS = 15000;
+const STEADY_MS = 1000;     // a host that ends sooner each time is asked for less and less often
+
 let port = null;
 let retry = null;
-let retryMs = 1000;
+let retryMs = FIRST_RETRY_MS;
+// For the log of the host: did Chrome stop the worker, or did only the connection end, and why.
+let fresh = true;
+let ended = null;
 
 export function connect() {
   if (port) return;
@@ -22,23 +29,25 @@ export function connect() {
   try { port = chrome.runtime.connectNative(HOST_NAME); }
   catch { port = null; reconnectLater(); return; }
   const own = port;
+  const since = Date.now();
   port.onMessage.addListener((message) => {
-    retryMs = 1000;
     if (message?.type === 'place') hostServes(message.serving); else answer(message, own);
   });
   port.onDisconnect.addListener(() => {
-    void chrome.runtime.lastError; // reading it keeps Chrome from logging an error
+    ended = chrome.runtime.lastError?.message || 'no reason given'; // reading it also keeps Chrome from logging an error
+    if (Date.now() - since > STEADY_MS) retryMs = FIRST_RETRY_MS;
     cancelAll(); // whoever asked is gone with the host
     port = null;
     reconnectLater();
   });
-  port.postMessage({ id: 'hello', ok: true, data: { version: chrome.runtime.getManifest().version, protocol: PROTOCOL_VERSION } });
+  port.postMessage({ id: 'hello', ok: true, data: { version: chrome.runtime.getManifest().version, protocol: PROTOCOL_VERSION, fresh, ended } });
+  fresh = false;
 }
 
 function reconnectLater() {
   if (retry) return;
   retry = setTimeout(() => { retry = null; connect(); }, retryMs);
-  retryMs = Math.min(retryMs * 2, 15000);
+  retryMs = Math.min(retryMs * 2, LONGEST_RETRY_MS);
 }
 
 export function keepAlive() {

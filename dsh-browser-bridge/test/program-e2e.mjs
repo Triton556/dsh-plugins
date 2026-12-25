@@ -145,7 +145,7 @@ async function loaded(address, browser = chrome) {
 async function userPage(address) {
   await chrome.cdp('Browser.grantPermissions', { origin: base, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
   const { targetId } = await chrome.cdp('Target.createTarget', { url: base + address });
-  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  const sessionId = await chrome.attach(targetId);
   await chrome.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
   await loaded(address);
   return async (expression) => { const { result, exceptionDetails } = await chrome.cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sessionId); if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text); return result.value; };
@@ -317,7 +317,7 @@ it('in a tab they lent, the user copies as always', () => (visible ? null : alon
   const users = await userPage('/list?theirs');
   const { targetId } = await chrome.cdp('Target.createTarget', { url: `${base}/share?lent` });
   await sleep(500);
-  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  const sessionId = await chrome.attach(targetId);
   const press = async (name) => { const [x, y] = await chrome.evaluate(sessionId, `(() => { const r = [...document.querySelectorAll('button')].find((b) => b.textContent === '${name}').getBoundingClientRect(); return [r.x + 5, r.y + 5]; })()`); for (const type of ['mousePressed', 'mouseReleased']) await chrome.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId); await sleep(300); };
   const agent = await open('/form');
   assert.match((await agent.run('const [theirs] = await browser.tabs("share?lent"); await theirs.claim(); inspect("got", (await theirs.click({name: "Copy 1"})).copied)')).text, /got link of 1/);
@@ -631,7 +631,7 @@ it('a phone view in one tab, and a page as a PDF', async () => {
 async function person(address, browser = chrome) {
   const { targetId } = await browser.cdp('Target.createTarget', { url: base + address });
   await loaded(address, browser);
-  const { sessionId } = await browser.cdp('Target.attachToTarget', { targetId, flatten: true });
+  const sessionId = await browser.attach(targetId);
   // The other cases open tabs in the same window; for the picker that means the user left.
   await browser.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
   let extension;

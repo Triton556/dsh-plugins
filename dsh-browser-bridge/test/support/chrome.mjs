@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const ATTACH_MS = 5000;
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Chrome leaves helper processes behind when its main process is killed, and they
@@ -42,12 +43,15 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
     fs.mkdirSync(folder, { recursive: true });
     fs.copyFileSync(nativeHost, path.join(folder, path.basename(nativeHost)));
   }
+  // What Chrome itself has to say, for a computer on which the tests fail: CHROME_LOG=file
+  const trouble = process.env.CHROME_LOG ? fs.openSync(process.env.CHROME_LOG, 'a') : 'ignore';
   const child = spawn(exe, [
+    ...(process.env.CHROME_LOG ? ['--enable-logging=stderr'] : []),
     ...(visible ? ['--window-size=1100,800'] : ['--headless=new', '--disable-gpu']),
     '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
     '--no-first-run', '--no-default-browser-check', '--disable-default-apps', '--disable-search-engine-choice-screen',
     `--user-data-dir=${userDataDir}`, ...args, 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: !visible, env: { ...process.env, ...(pipe ? { DSH_BRIDGE_TEST_PIPE: pipe } : {}) } });
+  ], { stdio: ['ignore', 'ignore', trouble, 'pipe', 'pipe'], windowsHide: !visible, env: { ...process.env, ...(pipe ? { DSH_BRIDGE_TEST_PIPE: pipe } : {}) } });
   let exited = false;
   child.once('close', () => { exited = true; });
 
@@ -101,9 +105,21 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
     throw new Error('no ' + what);
   }
 
+  // On a busy Mac Chrome answered "Not allowed" for a page that had only just come, so it is
+  // asked for some seconds. The message names the page, for a computer whose owner forbids it.
+  async function attach(targetId) {
+    for (const until = Date.now() + ATTACH_MS; ; await sleep(200)) {
+      try { return (await cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId; }
+      catch (error) {
+        if (!/Not allowed/.test(error.message)) throw error;
+        if (Date.now() > until) { const [info] = await targets((one) => one.targetId === targetId); throw new Error(`${error.message}, for ${ATTACH_MS / 1000} s: ${info ? `${info.type} ${info.url}` : 'the target is gone'}. Does chrome://policy limit the developer tools here?`); }
+      }
+    }
+  }
+
   const sessions = new Map();
   async function session(targetId) {
-    if (!sessions.has(targetId)) sessions.set(targetId, (await cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId);
+    if (!sessions.has(targetId)) sessions.set(targetId, await attach(targetId));
     return sessions.get(targetId);
   }
 
@@ -134,6 +150,18 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
     return evaluate(await session(target.targetId), expression, timeoutMs);
   }
 
+  // Stops the service worker of an extension, as Chrome does it whenever it likes.
+  let stopper = null; // the page that can tell Chrome to; making it takes longer than stopping
+  async function stopWorker(extensionId) {
+    stopper ??= (async () => {
+      const { targetId } = await cdp('Target.createTarget', { url: `chrome-extension://${extensionId}/options.html`, background: true });
+      const page = await session(targetId);
+      await cdp('ServiceWorker.enable', {}, page);
+      return page;
+    })();
+    await cdp('ServiceWorker.stopAllWorkers', {}, await stopper);
+  }
+
   async function close({ keepProfile = false } = {}) {
     if (!exited) {
       try { child.stdio[3].write(JSON.stringify({ id: ++nextId, method: 'Browser.close' }) + '\0'); } catch {}
@@ -147,7 +175,7 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
   }
 
   const version = (await cdp('Browser.getVersion')).product;
-  const chrome = { version, cdp, evaluate, targets, waitTarget, session, pageEval, workerEval, developerMode, loadExtension, close, profile: userDataDir, onEvent: (fn) => listeners.add(fn) };
+  const chrome = { version, cdp, evaluate, targets, waitTarget, attach, session, pageEval, workerEval, developerMode, stopWorker, loadExtension, close, profile: userDataDir, onEvent: (fn) => listeners.add(fn) };
   if (extensionDir) chrome.extensionId = await loadExtension(extensionDir);
   return chrome;
 }

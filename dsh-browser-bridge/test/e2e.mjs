@@ -1039,6 +1039,24 @@ await alone('the user\'s tab stayed active and the log holds no page content', a
   assert.doesNotMatch(log, /Анна|test-only|127\.0\.0\.1|Order/);
 });
 
+await alone('Chrome may stop the extension in the middle of any call: reading goes on, and no click is made twice', async () => {
+  const steady = agent('steady'); // the user has stopped "one" by now
+  const tabId = await steady.open('/clicks?stopped');
+  const from = new Date().toISOString();
+  const during = async (call, ms) => { const running = call(); running.catch(() => {}); await sleep(ms); await chrome.stopWorker(chrome.extensionId); return running; };
+  for (const ms of [0, 30, 90, 200]) assert.match(await during(() => steady.call('ax', { tabId }), ms), /"First"/, `stopped after ${ms} ms`);
+  let done = 0; let doubtful = 0;
+  for (const ms of [0, 40, 120, 250, 500]) {
+    const ref = await steady.ref(tabId, '"First"');
+    try { await during(() => steady.call('click', { tabId, ref }), ms); done += 1; }
+    catch (error) { assert.match(error.message, /^UNCERTAIN/); doubtful += 1; }
+  }
+  const hits = await page('/clicks?stopped', 'hits.first || 0');
+  assert.ok(hits >= done && hits <= done + doubtful, JSON.stringify({ hits, done, doubtful }));
+  const fresh = fs.readFileSync(logFile('dev'), 'utf8').split('\n').filter((line) => line.includes('"event":"extension"') && line.includes('"fresh":true') && JSON.parse(line).time > from);
+  assert.ok(fresh.length >= 6, `the log tells it: ${fresh.length}`);
+});
+
 await alone('the installer can reload the extension and sees that it happened', async () => {
   await chrome.developerMode();
   const before = (await broker.versions()).extension.loadedAt;

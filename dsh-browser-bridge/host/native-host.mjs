@@ -39,6 +39,8 @@ export function createLog(file, limit = LOG_LIMIT) {
   };
 }
 
+// The reasons Chrome gives are fixed sentences, but a log that people pass on takes only plain words.
+const safeWords = (value) => (typeof value === 'string' ? value.replace(/[^\w .,'-]/g, '').slice(0, 100) : undefined);
 const safeName = (value) => (typeof value === 'string' && /^[\w.-]{1,40}$/.test(value) ? value : 'invalid');
 
 // Chrome frames: four bytes of length, then JSON. Chunks are joined once per
@@ -119,6 +121,8 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
       for (const [ours, entry] of waiting) if (entry.client === client && entry.id === message.id) toExtension({ op: 'cancel', id: ours });
       return;
     }
+    // It has certainly not reached the extension, so whoever asked may ask once more.
+    if (over) { answer(client, { id: message.id, ok: false, error: { code: 'BROWSER_NOT_RUNNING', message: 'Chrome closed the extension', data: { unsent: true } } }); return; }
     // Every request gets an id of our own, so a late answer can never reach a
     // later request that reused the client's id.
     const ours = `${mark}-${++nextId}`;
@@ -131,8 +135,10 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
   function onAnswer(body) {
     let message;
     try { message = JSON.parse(body.toString('utf8')); } catch { log('invalid answer', { size: body.length }); return; }
+    // "fresh": Chrome had stopped the worker of the extension. Otherwise only the connection had ended.
+    if (message?.id === 'hello') { log('extension', { version: safeName(message.data?.version), fresh: message.data?.fresh === true, ended: safeWords(message.data?.ended) }); return; }
     const entry = message && waiting.get(message.id);
-    if (!entry) { if (message && message.id !== 'hello' && message.id !== 'keepalive') log('late answer', { id: safeName(message && message.id) }); return; }
+    if (!entry) { if (message && message.id !== 'keepalive') log('late answer', { id: safeName(message && message.id) }); return; }
     waiting.delete(message.id);
     const code = message.ok ? 'OK' : safeName((message.error && message.error.code) || message.code);
     log('answer', { id: message.id, op: entry.op, tabId: entry.tabId, size: body.length, code, ms: Date.now() - entry.started });
@@ -242,8 +248,8 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
 
   stdin.on('data', frameReader(onAnswer, (size) => { log('broken frame', { size }); stop('broken frame'); }));
   stdin.on('end', () => stop('extension closed'));
-  stdin.on('error', () => stop('extension closed'));
-  stdout.on('error', () => stop('extension closed'));
+  stdin.on('error', (error) => stop(`input failed: ${safeName(error.code)}`));
+  stdout.on('error', (error) => stop(`output failed: ${safeName(error.code)}`));
   log('start', { pid: process.pid, version: VERSION });
   listen();
   return { finished, stop, listening: () => Boolean(server) };

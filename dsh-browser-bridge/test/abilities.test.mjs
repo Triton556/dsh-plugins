@@ -14,7 +14,7 @@ const files = new Map();      // the list of downloads of Chrome
 let answers = {};             // method -> (params) => answer or error
 let front = true;             // whether the user looks at the tab
 let films = () => ({});       // what the hidden page answers
-const hidden = { open: false, closed: 0 };
+const hidden = { open: false };
 
 globalThis.chrome = {
   runtime: { id: 'x', getManifest: () => ({ name: 'Bridge', version: '0' }), onMessage: event(), onConnect: event(), sendMessage: async ({ film }) => films(film) },
@@ -23,7 +23,7 @@ globalThis.chrome = {
   scripting: { executeScript: async () => [] },
   tabs: { get: async (id) => ({ id, url: 'https://shop.example/', title: 'Shop', status: 'complete', active: front, windowId: 1 }), query: async () => [{ id: TAB }], onRemoved: event(), ungroup: async () => {} },
   windows: { get: async () => ({ focused: true }) },
-  offscreen: { hasDocument: async () => hidden.open, createDocument: async () => { hidden.open = true; }, closeDocument: async () => { hidden.open = false; hidden.closed += 1; } },
+  offscreen: { hasDocument: async () => hidden.open, createDocument: async () => { hidden.open = true; } },
   downloads: { onCreated: event(), search: async ({ id }) => [files.get(id)].filter(Boolean), download: async ({ url }) => { if (!/^https/.test(url)) throw new Error('Invalid URL'); return give('direct.csv', { page: false }); }, cancel: async () => {} },
   debugger: {
     onDetach: event(), onEvent: event(),
@@ -148,14 +148,14 @@ test('video: a film that fails, is forgotten or loses its agent leaves nothing b
   films = ({ op }) => { asked.push(op); return op === 'make' ? { error: 'no encoder' } : {}; };
   await filmed();
   const no = await refusal(ask('record', { on: false }));
-  assert.deepEqual([no.code, asked, hidden.open], ['VIDEO_FAILED', ['add', 'make', 'drop'], false]);
+  assert.deepEqual([no.code, asked, hidden.open], ['VIDEO_FAILED', ['add', 'make', 'drop'], true], 'the hidden page stays: it also wakes the worker');
   films = ({ op }) => (op === 'make' ? { duration: 1000, size: 9, width: 2, height: 2 } : op === 'part' ? { data: '', next: 5 } : {});
   await filmed();
   const { film } = await ask('record', { on: false });
   await ask('record.part', { film });
   assert.equal((await ask('record', { on: false })).film, film, 'a program that was stopped can ask again');
   await commands['agent.end']({ args: { agent: 'eva' } });
-  assert.deepEqual([hidden.open, (await refusal(ask('record.part', { film }))).code], [false, 'INVALID_ARGUMENT']);
+  assert.equal((await refusal(ask('record.part', { film }))).code, 'INVALID_ARGUMENT');
 });
 
 test('video: a recording that did not start is none', async () => {

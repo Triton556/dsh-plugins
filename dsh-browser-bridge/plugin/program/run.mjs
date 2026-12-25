@@ -81,7 +81,7 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
         if (op === 'status') return q({ data: { text: await statusText(owner, args) } });
         const files = op === 'upload' ? { files: await filesOf(args.files, exec) } : {};
         // A name that cannot be used is refused before anything is fetched.
-        const place = args.to !== undefined && ['download', 'pdf', 'record'].includes(op) ? await keepFile.check(args.to, exec) : null;
+        const place = args.to !== undefined && ['download', 'pdf', 'record'].includes(op) ? await keepFile.check(args.to, exec, op) : null;
         if (tabId !== undefined) last = { tabId };
         const data = await ask(op, { ...args, ...files, program, saw }, tabId);
         if (op === 'open') last = { tabId: data.tabId };
@@ -122,7 +122,7 @@ export async function createProgramRunner({ broker, policy, ownerOf, deadlineFor
       } catch (error) {
         settle(error.code === 'UNCERTAIN' ? 'doubtful' : error.data?.clicked ? 'sent' : 'refused');
         if (note) {
-          note.state = error.code === 'UNCERTAIN' ? 'sent, but UNCERTAIN whether it happened' : error.code === 'DOWNLOAD_RUNNING' ? 'done, the file is still coming' : error.data?.clicked ? 'done, but no file came' : `not done, ${error.code || 'INTERNAL'}`;
+          note.state = error.code === 'UNCERTAIN' ? 'sent, but UNCERTAIN whether it happened' : error.code === 'DOWNLOAD_RUNNING' ? 'done, the file is still coming' : error.code === 'FILE_UNREACHABLE' && error.data?.clicked ? 'done, the file lies in the download folder' : error.data?.clicked ? 'done, but no file came' : `not done, ${error.code || 'INTERNAL'}`;
           // The same refusal again and again, from a loop, needs one line.
           const at = steps.indexOf(note); const before = steps[at - 1];
           if (before && before.say === note.say && before.state === note.state) steps.splice(at, 1);

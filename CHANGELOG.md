@@ -3,6 +3,22 @@
 For people who use the plugins. Every plugin has a version of its own; DSH shows it on the page of
 the plugin. Why a line of code is as it is stands in the commits.
 
+## 25 December 2026, third release
+
+**DSH Browser Bridge 2.3.0**, after a day of work on a Mac
+
+- Chrome may stop the extension at any moment. It is back within about a second instead of up to a
+  minute, and agents go on reading without an error. An action that was under way is still reported
+  as uncertain and never sent twice.
+- The log says why a connection ended.
+- A file that macOS does not let DSH take from Downloads gives a clear message after five seconds,
+  instead of a program that hangs for three minutes.
+- A very long page is printed in parts, with the headings of the rest.
+- The command for the switch in the documents is the one DSH takes:
+  `include:browser-bridge-separate-tools`.
+
+Press **Reload** on the extension if the installer asks for it.
+
 ## 25 December 2026, second release
 
 **DSH Browser Bridge 2.2.0**

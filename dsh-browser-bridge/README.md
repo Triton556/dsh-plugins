@@ -48,7 +48,7 @@ the files from here.
 of the plugin in DSH (**Plugins → DSH Browser Bridge**) the switch **Separate browser tools** gives
 them a tool for every kind of step instead: more steps and tokens, but some models may find it
 easier. It works at once, for all chats, and the same switch leads back. An agent turns it with
-`plugin_manager {"action": "set_plugin", "target": "browser-bridge-separate-tools", "enabled": true}`.
+`plugin_manager {"action": "set_plugin", "target": "include:browser-bridge-separate-tools", "enabled": true}`.
 
 The separate tools open, read, click, fill, type, scroll, upload, answer dialogs and take pictures.
 Only `browser_run` can download, drag, make a PDF or a video, show a page as on a phone, and read the
@@ -82,7 +82,7 @@ anything that runs under your account can talk to the bridge, as it can to your 
 Agents act with your sign-ins, so close the sites you want to keep out with `blockedSites`.
 
 The log `dsh-bridge.log` in the temporary folder holds the time, the command, the
-tab number and the result code. Addresses, names, values and page text are not written.
+tab number and the result code, and when and why the connection to Chrome ended. Addresses, names, values and page text are not written.
 
 ## For developers
 

@@ -52,10 +52,11 @@ repository" is all they need to say later.
 
 | What you see | What to do |
 | --- | --- |
-| `BROWSER_NOT_RUNNING` | Chrome is closed, or the extension is off or not loaded |
+| `BROWSER_NOT_RUNNING` | Chrome is closed, or the extension is off or not loaded. If it comes and goes while Chrome is open: the lines `stop` and `extension` in `dsh-bridge.log` in the temporary folder say why |
 | `left out by the user: <plugin>` | It was declined or removed here before. If the user wants it now: `install --with=<plugin>` |
 | `Chrome already uses the bridge of another copy` | The user decides which clone to keep. To switch to this one: `install --take-over` |
 | `PROTOCOL_MISMATCH` | An old part is still running: Reload in `chrome://extensions`, then restart DSH |
-| The model writes poor programs for `browser_run` | The user may prefer the separate tools: `plugin_manager {"action": "set_plugin", "target": "browser-bridge-separate-tools", "enabled": true}`, or the switch on the page of the plugin |
+| The model writes poor programs for `browser_run` | The user may prefer the separate tools: `plugin_manager {"action": "set_plugin", "target": "include:browser-bridge-separate-tools", "enabled": true}`, or the switch on the page of the plugin |
+| `FILE_UNREACHABLE`, or macOS asks whether DeepSeek Harness may read the Downloads folder | A page's file lies in Downloads and DSH may not take it from there. The user allows it: System Settings, Privacy & Security, Files and Folders, DeepSeek Harness, Downloads Folder |
 | macOS asks whether Chrome may start "node" or "sh" | It starts the host of this bridge; the user allows it |
 | A plugin does not load, `Unexpected token` | A `package.json` was saved with a byte order mark; restore it with git |

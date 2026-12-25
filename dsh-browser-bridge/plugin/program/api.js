@@ -35,8 +35,22 @@
   /* line.mjs */
 
   // --- inspect ---
+  // A program gets a page whole and can search it; only printing it whole is cut. Two such
+  // pages were most of what an agent read in ten programs.
+  const PAGE_PRINTED = 12000; const HEADINGS_TOLD = 12; const LOOKS_KEPT = 5;
+  const looks = []; // what tab.look() gave lately: { all, from }
+  const page = (value) => {
+    const look = value.length > PAGE_PRINTED && looks.find((one) => one.all === value);
+    if (!look) return value;
+    const lines = value.split('\n'); let size = 0; let till = 0;
+    while (till < lines.length && size + lines[till].length < PAGE_PRINTED) { size += lines[till].length + 1; till += 1; }
+    till = Math.max(till, 1);
+    const at = (i) => look.from + i;
+    const headings = lines.flatMap((one, i) => (i >= till && one.startsWith('heading ') ? [`${at(i)} ${one.slice(8, 70)}`] : []));
+    return `${lines.slice(0, till).join('\n')}\n… lines ${at(till)} to ${at(lines.length - 1)} are not printed.${headings.length ? ` Headings there: ${headings.slice(0, HEADINGS_TOLD).join(', ')}${headings.length > HEADINGS_TOLD ? ', …' : ''}.` : ''} Print what you need: tab.look({row: "words"}), tab.look({role: "button"}), or tab.look({from: ${at(till)}}).`;
+  };
   const text = (value, depth, seenHere) => {
-    if (typeof value === 'string') return depth ? q(value) : value;
+    if (typeof value === 'string') return depth ? q(value) : page(value);
     if (value === null || typeof value !== 'object') return typeof value === 'function' ? `function ${value.name || ''}`.trim() : typeof value === 'bigint' ? `${value}n` : String(value);
     if (value instanceof Element) return line(value);
     if (value instanceof Tab) return `tab ${value.id} ${q(value.title || '')} ${value.url || ''}`.trim();
@@ -119,14 +133,19 @@
     _now(data) { if (data.url) this.url = data.url; if (data.title !== undefined) this.title = data.title; places.set(this.id, { url: this.url, title: this.title }); return data; }
     async _items() { const data = this._now(await send('look', {}, this)); seen.add(this.id); return data.items.map((item) => new Element(item, this)); }
     async look(what = {}) {
-      known(what, ['role', 'name', 'row'], 'tab.look'); const all = await this._items(); const list = [];
+      known(what, ['role', 'name', 'row', 'from'], 'tab.look'); const { from = 1 } = what; if (!Number.isInteger(from) || from < 1) fail('INVALID_ARGUMENT', 'tab.look: from is the number of a line, such as {from: 200}'); const all = await this._items(); const list = [];
       // A dialog is what stands in it.
       let within = Infinity; // depth of the dialog that is being listed
       for (const e of all) {
         if (e.depth <= within) within = matches(e, what) && /dialog$/.test(e.role) ? e.depth : Infinity;
         if (e.depth > within || matches(e, what)) list.push(e);
       }
-      return list.length ? list.map((e) => line(e, what.row !== undefined)).join('\n') : Object.keys(what).length ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
+      if (list.length >= from) {
+        const found = list.slice(from - 1).map((e) => line(e, what.row !== undefined)).join('\n');
+        looks.push({ all: found, from }); if (looks.length > LOOKS_KEPT) looks.shift();
+        return found;
+      }
+      return list.length ? `there are only ${list.length} lines` : Object.keys(what).length ? 'nothing on the page fits that' : 'the page shows nothing yet'; }
     async all(what = {}) { known(what, ['role', 'name', 'row'], 'tab.all'); return (await this._items()).filter((e) => matches(e, what)); }
     async text() { let all = ''; let offset = 0; do { const part = this._now(await send('text', { maxChars: 100000, offset }, this)); all += part.text; offset = part.nextOffset; } while (offset); seen.add(this.id); return all; }
     async picture(options = {}) { known(options, ['of', 'fullPage'], 'tab.picture'); const data = await send('shot', { ...(options.fullPage ? { fullPage: true } : {}), ...(options.of ? described(options.of, 'tab.picture: of') : {}) }, this); const image = {}; hidden(image, IMAGE, data.picture); return image; }

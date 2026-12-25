@@ -23,7 +23,7 @@ Esc или повторное нажатие выключает режим. За
 Можно попросить и агента, он сделает это так:
 
 ```
-plugin_manager {"action": "set_plugin", "target": "browser-bridge-separate-tools", "enabled": true}
+plugin_manager {"action": "set_plugin", "target": "include:browser-bridge-separate-tools", "enabled": true}
 ```
 
 ## Закрыть сайт от агентов

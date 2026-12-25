@@ -287,6 +287,23 @@ test('a hint never offers a press that the agent did not mean', () => {
   assert.doesNotMatch(near(false), /tab\.click/);
 });
 
+test('a long page is printed in parts, and a program has it whole', async () => {
+  const items = Array.from({ length: 900 }, (_, i) => (i % 100 === 99 ? { role: 'heading', name: `Part ${(i + 1) / 100}`, depth: 0 } : { role: 'text', name: `Row number ${i + 1} of the list`, depth: 0 }));
+  const broker = { request: async () => ({ items, url: 'https://example.com/' }) };
+  const programs = await createProgramRunner({ broker, policy: {}, ownerOf: () => ({ id: 'p', name: 'p' }), deadlineFor: () => 1000 });
+  try {
+    const run = async (code) => (await programs.run({ code }, {})).text;
+    const first = await run('const tab = browser.tab(7); inspect(await tab.look())');
+    assert.ok(first.length < 13500, String(first.length));
+    const [, next] = /… lines (\d+) to 900 are not printed\. Headings there: \d+ "Part \d", .*900 "Part 9"\. .*tab\.look\(\{from: \1\}\)/.exec(first);
+    const second = await run(`inspect(await tab.look({from: ${next}}))`);
+    assert.ok(second.includes(`"Row number ${next} of the list"`) && !second.includes(`"Row number ${next - 1} of the list"`));
+    assert.match(await run('inspect((await tab.look()).includes("Row number 899"), (await tab.look()).split("\\n").length)'), /\ntrue 900\n/);
+    assert.match(await run('inspect(await tab.look({name: "Part 9"}))'), /\nheading "Part 9"\n/);
+    assert.match(await run('inspect(await tab.look({from: 901}))'), /there are only 900 lines/);
+  } finally { programs.close(); }
+});
+
 test('the functions named in the help are there, and its example runs', async () => {
   const help = fs.readFileSync(path.join(root, 'plugin/program/help.txt'), 'utf8');
   const asked = []; let shots = 0; let opened = 0;

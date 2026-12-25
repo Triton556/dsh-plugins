@@ -1,6 +1,7 @@
 // DSH Browser Bridge: service worker entry. See ../DESIGN.md for the whole path.
 
 import { abilitySession } from './src/abilities/index.js';
+import { listenToBackstage, openBackstage } from './src/backstage/index.js';
 import { freeClipboard, holdClipboard, listenForCopies, watchFrames } from './src/clipboard.js';
 import { listenForComments } from './src/comments/index.js';
 import { configureDebugger, letGo, listenToChrome } from './src/debugger.js';
@@ -11,6 +12,7 @@ import * as owners from './src/owners.js';
 import { moveRequests } from './src/requests.js';
 import { forgetSnapshots } from './src/snapshot.js';
 import { forgetTargets } from './src/targets.js';
+import { quietly } from './src/util.js';
 
 const ALARM = 'dsh-bridge-keepalive';
 
@@ -26,6 +28,7 @@ listenToChrome();
 listenForNewTabs();
 listenForComments();
 listenForCopies();
+listenToBackstage(keepAlive);
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   forgetSnapshots(tabId);
@@ -44,10 +47,12 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.storage.local.set({ loadedAt: Date.now() });
   connect();
 });
-chrome.alarms.create(ALARM, { periodInMinutes: 1 });
+// Chrome's shortest time. It only matters when the hidden page (src/backstage) is gone as well.
+chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM) return;
   keepAlive();
+  quietly(openBackstage);
   await owners.ready();
   for (const tabId of await owners.releaseIdle()) await letGo(tabId);
 });

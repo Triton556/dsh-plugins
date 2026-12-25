@@ -26,11 +26,13 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `plugin/tools.mjs` | The separate tools: names, descriptions, parameters, and the text of every answer |
 | `plugin/tool-set.mjs`, `separate-tools.mjs` | Which of the two sets agents have, and the switch for it: an entry of the plugin that DSH shows, off by default. `tools: separate` in the profile sets where it begins |
 | `plugin/index.js` | Connects the tools, the skill and the status route to DSH; adds who is calling; checks upload paths |
-| `plugin/broker.mjs` | One connection per DSH process, many requests in flight, version check, deadlines |
+| `plugin/broker.mjs` | One connection per DSH process, many requests in flight, version check, deadlines, and patience while Chrome starts the extension again |
 | `plugin/pipe.mjs` | The address. The host imports it too, so both sides always agree |
+| `plugin/files.mjs` | Files between a page and the working folder: which may go out, where one may be put, a download folder the system keeps shut |
 | `plugin/comments.mjs` | Hands each comment of the user to one window of DSH |
 | `host/native-host.mjs` | Passes requests between DSH and the extension, and tells the extension whether DSH reaches it; no knowledge of pages |
 | `extension/src/host-link.js` | Messages in and out of the extension |
+| `extension/src/backstage/` | The hidden page that wakes the service worker and makes videos ([NOTES.md](extension/src/backstage/NOTES.md)) |
 | `extension/src/commands.js` | What each request does; order within a tab; honest outcomes |
 | `extension/src/owners.js` | Who controls which tab; groups and badges |
 | `extension/src/policy.js` | Sites the user closed or made read-only, for pages, frames and redirects |
@@ -129,6 +131,11 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 19. **What is drawn anew is no news.** Many pages build a whole list again after every step. For
     programs an element counts as changed only when no equal one went away; the separate tools
     still get it, since they need the new references.
+20. **An agent does not notice that Chrome stopped the extension.** Chrome may do so at any moment
+    and the hidden page brings it back. The broker waits up to ten seconds for that, asks a reading
+    again, and sends an action once more only when it certainly never left. An action that was under
+    way stays `UNCERTAIN`: nobody knows how far it came. When the user has closed Chrome, one call
+    waits these ten seconds and the next ones do not.
 
 ## Facts about Chrome behind the code
 
@@ -165,6 +172,8 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | Chrome still resolves an element that the page has thrown away | `isThere` in `resolveRef` |
 | Chrome turns an unpacked extension off when it reloads and developer mode is off | `developerMode` in the tests |
 | Lists that load while scrolling notice their end only when it comes into view in a drawn frame | `scrollToEnd` |
+| A service worker that Chrome has stopped starts only through an event. The port to a native host is no such event, and the host ends with the worker | `backstage/` |
+| macOS holds every call that opens a file in the download folder until the user has answered its question, and the call cannot be taken back | `plugin/files.mjs` |
 | `chrome.tabs.remove` waits for the answer to "Leave site?" | `close` |
 | Chrome gives an unloaded tab a new number | `tabMoved` |
 | `document.execCommand` of a page writes into the field with the focus, also in a closed shadow tree. `input` comes and is trusted, `beforeinput` does not come. The undo history of the field keeps these words. With `selectAll` and `getSelection()` a page can read the field | `comments/picker.js` |
@@ -179,6 +188,9 @@ Unit tests cover everything outside Chrome. `test/e2e.mjs` and `test/program-e2e
 whole way through the registered dev host, and read the pages through a separate channel, so
 the bridge never confirms itself. Run them hidden while working and with `--visible` before a
 release: background input behaves differently in a visible window.
+
+When the tests fail on one computer only, `CHROME_LOG=chrome.txt node test/e2e.mjs` keeps what Chrome
+itself says, and `dsh-bridge-dev.log` in the temporary folder why each connection ended.
 
 `test/agents/` runs real DSH agents on ordinary tasks. It shows whether the names,
 descriptions and answers lead them to the goal, which no other test can.
