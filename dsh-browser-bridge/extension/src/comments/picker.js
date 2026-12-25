@@ -90,7 +90,8 @@
     cover();
     if (!window[KEY]) return;
     takeBack();
-    if (!port) link();
+    // When the extension is reloaded, the news that the port is closed may never come here.
+    if (!port || !chrome.runtime?.id) link();
   }
 
   // A frame can take the focus by itself, and then the keys go there.
