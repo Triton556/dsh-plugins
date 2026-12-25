@@ -9,7 +9,7 @@ import { BridgeError } from './errors.js';
 import * as owners from './owners.js';
 import { current, emulateFocus, letGo, send, withSession } from './debugger.js';
 import { cardsBefore, changesSince, forgetSnapshots, itemOf, resolveRef, takeSnapshot } from './snapshot.js';
-import { settled } from './settle.js';
+import { caughtUp, settled } from './settle.js';
 import { findFields, findTarget, forgetTargets, hasActed, look } from './targets.js';
 import { assertFrameAllowed, callOnObject } from './frames.js';
 import { listClosed } from './in-page.js';
@@ -243,6 +243,7 @@ async function whatChanged(tab, owner, after, program) {
 // `since`: when the step began; without it nothing is waited for but the page itself.
 async function aftermath(tab, navigations, policy, since) {
   await sleep(SETTLE_MS);
+  if (!tab.loading && !tab.dialog && !tab.gone) await caughtUp(tab);
   const end = Date.now() + FOLLOW_NAVIGATION_MS;
   while (tab.loading && !tab.dialog && !tab.gone && Date.now() < end) await sleep(50);
   if (since !== undefined) await settled(tab, since, tab.navigations > navigations);

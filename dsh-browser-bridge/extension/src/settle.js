@@ -18,6 +18,11 @@ const DATA = new Set(['xhr', 'fetch']);
 
 const underWay = (tab, since) => [...tab.traffic.values()].some((one) => DATA.has(one.type) && one.begun >= since && one.ms === undefined && !one.left);
 
+// The page answers when it is through with what the step set off, so a request or a new page
+// that this brings is known by then. A pause alone was too short on a busy computer: of 240
+// clicks on a link 2 were answered with the old page, or without the file that came.
+export const caughtUp = (tab) => quietly(() => send(tab, 'Runtime.evaluate', { expression: '0' }, { timeoutMs: LIMIT_MS }));
+
 // One request often leads to the next: saved, then the list again. Returns whether there
 // was anything to wait for.
 // `fresh`: a page has just come; what fetches its content begins a moment later, often only
@@ -29,9 +34,7 @@ export async function settled(tab, since, fresh) {
   }
   const end = Date.now() + LIMIT_MS;
   let waited = false;
-  // The page answers when it is through with what the step set off, so a request that this makes
-  // is known by then. A pause alone was too short on a slow computer.
-  await quietly(() => send(tab, 'Runtime.evaluate', { expression: '0' }, { timeoutMs: LIMIT_MS }));
+  await caughtUp(tab);
   while (Date.now() < end && !tab.dialog && !tab.gone && underWay(tab, since)) {
     while (Date.now() < end && !tab.dialog && !tab.gone && underWay(tab, since)) await sleep(30);
     await sleep(DRAW_MS);
