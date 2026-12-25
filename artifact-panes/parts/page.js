@@ -6,13 +6,14 @@ const POLL_MS = 5000;
 const NOTICE_MS = 6000;
 const GONE_AFTER = 2;     // a file is missing for a moment while it is being written
 
-// "../a/b.html" beside "x/y/z.html" is "x/a/b.html". Null when it leads out of the folder.
+// "../a/b.html" beside "x/y/z.html" is "x/a/b.html". Null when it names no file there, like the
+// "/pricing" of a drawn website.
 export function beside(path, href) {
   let to = href.replace(/[?#].*$/, '');
   try { to = decodeURIComponent(to); } catch { /* a bare percent sign */ }
   if (/^file:\/\/\//i.test(to)) return to.replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '').replace(/^file:\/\//i, '');
   if (/^[A-Za-z]:[\\/]/.test(to)) return to;
-  if (!to || /^[a-z][a-z0-9+.-]*:/i.test(to)) return null;
+  if (!/\.\w+$/.test(to) || /^([a-z][a-z0-9+.-]*:|\/)/i.test(to)) return null;
   const parts = path.replace(/\\/g, '/').split('/').slice(0, -1);
   for (const part of to.replace(/\\/g, '/').split('/')) {
     if (part === '..') { if (!parts.length) return null; parts.pop(); } else if (part && part !== '.') parts.push(part);
@@ -20,13 +21,22 @@ export function beside(path, href) {
   return parts.join('/');
 }
 
+// Errors are words of the page: only their form is sure after this.
+export function cleanProblems(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 20).filter((one) => one && typeof one === 'object').map(({ kind, text, where, times }) => ({
+    kind: ['script', 'file', 'blocked', 'console'].includes(kind) ? kind : 'script',
+    text: String(text ?? '').slice(0, 300), where: String(where ?? '').slice(0, 200), times: Number(times) || 1,
+  }));
+}
+const nameOf = (problem) => `${problem.kind}|${problem.text}|${problem.where}`;
 export function problemLine(one, word) {
   const text = one.kind === 'blocked' ? word('problem.blocked', { what: one.text }) : one.kind === 'file' ? word('problem.file', { what: one.text }) : one.text;
   const line = one.kind === 'script' && /^line (\d+)$/.exec(one.where);
   return [text, line ? word('problem.line', { n: line[1] }) : '', one.times > 1 ? `×${one.times}` : ''].filter(Boolean).join(' · ');
 }
 
-export function createArtifactPage(React, { word, toBlob, fingerprint, answers, openAddress }) {
+export function createArtifactPage(React, { word, policy, toBlob, fingerprint, answers, openAddress }) {
   const h = React.createElement;
 
   // The file and its changes. `read` tells the file; another `read` is another file.
@@ -93,6 +103,9 @@ export function createArtifactPage(React, { word, toBlob, fingerprint, answers, 
     const told = React.useRef(null);  // frame -> its problems: a new page may tell them before it is shown
     if (!told.current) told.current = new WeakMap();
     const onTop = React.useRef(null); // the frame that is shown
+    const closed = React.useRef(new Set()); // problems the user has seen and closed, until the next version
+    const showProblems = (list) => setProblems((list || []).filter((one) => !closed.current.has(nameOf(one))));
+    const closeProblems = () => { for (const one of problems) closed.current.add(nameOf(one)); setProblems([]); };
     const now = React.useRef(null);
     now.current = { path, linkBase, title, sessionId, addressOf, onFrame };
 
@@ -104,9 +117,10 @@ export function createArtifactPage(React, { word, toBlob, fingerprint, answers, 
       return () => clearTimeout(timer);
     }, [notice]);
 
-    // Only what the user pressed opens something: a page may ask for it on its own as well.
+    const press = React.useRef(null);
+    if (!press.current) press.current = createPress();
     const follow = (href) => {
-      if (navigator.userActivation && !navigator.userActivation.isActive) return;
+      if (!press.current.may('open')) return;
       if (/^(https?:)?\/\//i.test(href)) {
         const address = href.startsWith('//') ? `https:${href}` : href;
         window.open(address, '_blank', 'noopener,noreferrer');
@@ -120,22 +134,22 @@ export function createArtifactPage(React, { word, toBlob, fingerprint, answers, 
 
     React.useEffect(() => {
       const own = seat.current = createSeat(box.current, {
+        policy,
         look: (frame) => {
           frame.title = now.current.title || '';
           frame.setAttribute('data-dsh-annotation-frame', 'artifact');
           frame.setAttribute('data-dsh-annotation-path', now.current.path || '');
         },
-        hear: (data, frame) => {
-          if (data.type === 'dsh-page-problems') {
-            if (!Array.isArray(data.problems)) return;
-            told.current.set(frame, data.problems.slice(0, 20));
-            if (frame === onTop.current) setProblems(told.current.get(frame));
-          } else if (data.type === 'dsh-page-open') follow(String(data.href || ''));
-          else answers({ data, frame, sessionId: now.current.sessionId, path: now.current.path, title: now.current.title, say: setNotice });
+        told: (data, frame) => {
+          if (data.type === 'dsh-page-press') press.current.told(data);
+          if (data.type === 'dsh-page-open') follow(String(data.href || ''));
+          if (data.type === 'dsh-page-problems') { told.current.set(frame, cleanProblems(data.problems)); if (frame === onTop.current) showProblems(told.current.get(frame)); }
         },
+        hear: (data, frame) => answers({ data, frame, byUser: press.current.soon, sessionId: now.current.sessionId, path: now.current.path, title: now.current.title, say: setNotice }),
         shown: (frame) => {
+          if (frame !== onTop.current) closed.current.clear();
           onTop.current = frame;
-          setProblems((frame && told.current.get(frame)) || []);
+          showProblems(frame && told.current.get(frame));
           now.current.onFrame?.(frame);
           // For the numbers of annotations, which are drawn into the page.
           frame?.dispatchEvent(new CustomEvent('dsh-artifact-shown', { bubbles: true }));
@@ -154,7 +168,7 @@ export function createArtifactPage(React, { word, toBlob, fingerprint, answers, 
 
     return h(React.Fragment, null,
       gone && doc ? h('div', { className: 'dap-line' }, word('page.gone')) : null,
-      problems.length ? h(Problems, { problems, onClose: () => setProblems([]), onTell: sessionId ? () => { onTell(problems); setProblems([]); } : null }) : null,
+      problems.length ? h(Problems, { problems, onClose: closeProblems, onTell: sessionId ? () => { onTell(problems); closeProblems(); } : null }) : null,
       error ? h('div', { className: 'dap-empty' }, h('div', null, word('page.unreadable')), h('div', { className: 'dap-empty-more' }, `${path || ''} · ${error}`)) : null,
       !error && !doc ? h('div', { className: 'dap-empty' }, word('page.loading')) : null,
       h('div', { ref: box, className: 'dap-frames', hidden: !doc }),

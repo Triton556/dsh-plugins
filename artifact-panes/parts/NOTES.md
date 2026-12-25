@@ -10,45 +10,75 @@ page.js ── reads the file, follows its changes ── seat.js ── a frame
 | --- | --- | --- |
 | `page.js` | `read(signal)`, the path, `addressOf(path)` | the page on the screen; `control.current` with `reload()` and `show(bytes)`; `onFrame(frame)` for the tools of the agent |
 | `seat.js` | an address and what to keep: `all`, `place`, `nothing` | the frame that is the page now |
-| `keeper.js` | a script tag before everything of the page | messages: here, problems, open a link; answers to save and restore |
+| `keeper.js` | a script tag before everything of the page | through a port of its own: loads, presses, problems, links; answers to save and restore |
+| `press.js` | the presses that keeper.js reports | may this open something, may this be an answer |
 | `outbox.js` | the draft of DSH, what waits, the press of the user | the block in the message; which items went out |
 
 These files are the source. `node tools/build.mjs` writes them into `client.js`.
 
 What must stay true:
 
-- **The policy and the keeper stand before everything of the page but the doctype.** "After
-  `<head>`" also found `<header>`; then the policy stood in the body, Chrome ignored it, and the
-  page had the network.
-- **The panel decides, the page only tells.** Every message can be made up by a script of the
-  page. So a link opens and an answer counts only after a press of the user: an agent that tries
-  its own page presses the same buttons, and that is no decision of the user.
+- **The policy and the keeper are the very first thing in the page**, before its own doctype and
+  comments. Every search for "the right place" was wrong once: `<header>` was taken for `<head>`,
+  and `<!-->` ends a comment for Chrome. A policy that lands in the body means nothing. The same
+  policy stands at the frame (`csp`), where it also keeps foreign sites out.
+- **The panel decides, the page only tells**, and what matters is told where no script of the page
+  can speak: keeper.js runs first and sends a port to the panel; the first greeting counts. It
+  takes `postMessage` and the reading of messages before the page could replace them. Messages of
+  the page itself (`hear`) are requests, never facts.
+- **Only the user opens and answers.** A press in this very page, seen by the browser as a real
+  one, stands for one opening and one answer within five seconds. The focus or a press elsewhere
+  in DSH is not enough: the page could wait until the user types in the chat. An agent that tries
+  its own page gets `test: true`.
 - **A page never leaves its frame.** The foreign site would stand there under the name of the
   artifact. The keeper catches links and `window.open`. What it cannot catch, such as
-  `location.href`, shows itself: a document that does not greet is a foreign one, and the
-  artifact comes back. Once, or the two would go on for ever.
+  `location.href`, shows itself: every load of the artifact is told through the port, and a load
+  that is not is a foreign one. The artifact comes back once, or the two would go on for ever.
 - **Forms are allowed, sending them is not**: `allow-forms` in the sandbox, because without it a
   page hears nothing of its own button, and `form-action 'none'` in the policy.
 - **A new version keeps what the user did, not what the page did**: only fields the user typed in,
   only sections they opened. Values set by scripts belong to the version that set them.
   Passwords and files are never kept.
-- **The place is held by the heading**, not by a number of pixels: the text above it may have grown.
-- **A new version waits while the user types**, at most twenty seconds.
+- **A value goes to the same field or nowhere.** A field is known by its id or name, else by the
+  words around it as they were before the user touched it. Equal ones are told apart by their
+  order only while there are as many of them as before: a tick must not move to another row.
+- **What has no place in this version waits for the next one** (`missing`). Agents write a page in
+  steps, and one in between may have no form.
+- **The page hears of a restored value as of a typed one**, and only when it differs: a press for
+  ticks, the setter of the browser for text. Frameworks overlook anything else.
+- **The place is held by the heading**, not by a number of pixels: the text above it may have
+  grown. Not by one that floats or is hidden.
+- **A new version waits while the user types**, at most twenty seconds, and takes over what they
+  did while it was loading.
 - **The focus comes after the swap.** Nothing in a hidden frame can take it.
 - **Reload starts the page anew**: it keeps the place, not the fields. It is the way out of a page
   that is stuck.
+- **Nothing is searched through for every frame or every field**: a table with twenty thousand cells
+  is swapped in under a second. `labels` of the browser walks the whole page each time.
 - **Nothing that waits gets lost, and no word of the user.** `outbox.js` goes by what DSH did
   with the draft: emptied means sent, still there means refused. It takes no press while another
   message is on its way, and none for a command: `/plan off` with a block after it switched the
   plan mode on.
 - **The draft goes back as the object it was read as**, with its quotes and references.
+- **Sent is what DSH was seen sending.** A draft that changed without that was changed by the user.
+  And only what went out leaves the list: an annotation that was edited meanwhile is another one.
+- **The block never stays in the draft.** DSH keeps drafts on the disk, so `tidy` takes one out that
+  comes back after a restart, and `strip` finds also what is left of a block.
 - **One outbox for a chat**, not for a message box: DSH draws the box anew when the user comes back
   to the chat, and a message may be on its way meanwhile.
+
+Known and left:
+
+- The policy keeps a page from the network by mistake and from every answer of it. It does not stop
+  a page that is out to tell something: a change of the address (seen by the user, the artifact
+  comes back), WebRTC, `prerender` and `preconnect` get through in Chrome 159.
+- In a chat that has not begun, DSH moves the words when the user picks another workspace. What
+  waits beside them stays in the old one.
 
 How to check:
 
 ```sh
-node --test artifact-panes/test/*.test.mjs   # outbox.test.mjs: every way to lose something
+node --test artifact-panes/test/*.test.mjs   # outbox: every way to lose something; press: whose press
 node artifact-panes/test/page-chrome.mjs     # pages in a private real Chrome, about 10 seconds
 ```
 

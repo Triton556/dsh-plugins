@@ -162,7 +162,8 @@ function response() {
   await routes.get('/artifact-panes/draft').handler(req, res);
   assert.equal(out.code, 200);
   assert.equal(JSON.parse(out.body).kind, 'draft');
-  const draftFile = path.join(root, '.dsh', 'artifact-panes', 'drafts', 'decision-demo.json');
+  const draftFile = JSON.parse(out.body).path;
+  assert.match(draftFile, /drafts[\\/]decision-demo-[0-9a-f]{8}\.json$/);
   const first = JSON.parse(await readFile(draftFile, 'utf8'));
   assert.deepEqual(first.answers, { q1: 'fast' });
 
@@ -191,9 +192,17 @@ function response() {
   assert.equal(draft.payload.kind, 'draft');
   assert.deepEqual(draft.payload.answers, { q1: 'fast', q2: ['hotel'] });
 
-  const final = await ask('?requestId=survey-v1');
+  assert.equal((await ask('?requestId=survey-v1')).payload.ok, false, 'another name, though its file would be called the same');
+  const final = await ask('?requestId=survey%2Fv1');
   assert.equal(final.payload.kind, 'final');
   assert.deepEqual(final.payload.answers, { q1: 'b', q2: ['x', 'y'] });
+
+  // Pages may ask questions of the same name, also in Russian letters.
+  const save = async (page, requestId, answers) => { const { out, res } = response(); await routes.get('/artifact-panes/draft').handler({ method: 'POST', [Symbol.asyncIterator]: async function* () { yield Buffer.from(JSON.stringify({ page, requestId, sessionId: 'sess-1', answers }), 'utf8'); } }, res); return JSON.parse(out.body).path; };
+  const names = [await save('artifacts/a.html', 'выбор', 'a'), await save('artifacts/b.html', 'выбор', 'b'), await save('artifacts/a.html', 'маршрут', 'c')];
+  assert.equal(new Set(names).size, 3);
+  const of = async (page, requestId) => (await ask('?requestId=' + encodeURIComponent(requestId) + '&page=' + encodeURIComponent(page))).payload.answers;
+  assert.deepEqual([await of('artifacts/a.html', 'выбор'), await of('artifacts/b.html', 'выбор'), await of('artifacts/a.html', 'маршрут'), await of('artifacts/c.html', 'выбор')], ['a', 'b', 'c', undefined]);
 
   const missing = await ask('?requestId=never-saved');
   assert.equal(missing.payload.ok, false);

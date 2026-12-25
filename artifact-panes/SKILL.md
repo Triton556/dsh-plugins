@@ -66,6 +66,6 @@ addEventListener('message', ({ data }) => {
 ```
 
 The answer comes with the user's next message, as an item with `kind: "answer"`; it also lies in
-`.dsh/artifact-panes/answers/<time>-<requestId>.json`. `drafts/<requestId>.json` is an unfinished
-choice, not a decision. When you press the button yourself to try the page, the acknowledgement
+`.dsh/artifact-panes/answers/<time>-<requestId>.json`. `drafts/` holds unfinished
+choices, not decisions. When you press the button yourself to try the page, the acknowledgement
 has `test: true` and nothing is stored. Show "sent" only after the acknowledgement.

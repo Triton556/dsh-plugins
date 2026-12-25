@@ -217,8 +217,8 @@ assert.equal(bodyEl.props.addressOf('artifacts/b c.html'), addr('artifacts/b%20c
 const headerOf = (rendered) => { const header = rendered.children[0].children[0]; return header.type(header.props); };
 const closedTree = renderBody(wsAddr('artifacts/closed.html'), () => Promise.resolve({ ok: true, value: { data: new Uint8Array(), version: 1 } }));
 const closedHeader = headerOf(closedTree);
-const mark = (node) => findNodes(node, (n) => Array.isArray(n.children) && n.children.includes('закрыт'));
-assert.ok(mark(closedHeader).length >= 1, 'a closed-workspace tab carries the "закрыт" mark');
+const mark = (node) => findNodes(node, (n) => Array.isArray(n.children) && n.children.includes('closed'));
+assert.ok(mark(closedHeader).length >= 1, 'a closed-workspace tab carries the "closed" mark');
 assert.equal(mark(headerOf(tree)).length, 0, 'a live session tab carries no mark');
 
 // Regression: picking another artifact in the dropdown used to throw on an

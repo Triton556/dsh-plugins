@@ -18,7 +18,7 @@ import { FrameRegistry } from '/tools/client.js';
 ${policy}
 const KEEPER = ${keeper.replace(/<\/script/g, '<\\/script')};
 const log = window.log = []; let count = 0; window.least = 9;
-window.seat = createSeat(box, { hear: (data) => log.push(data), shown: (frame) => { log.push({ type: 'shown', frame: !!frame }); if (frame && window.agent) lease = agent.attach({ sessionId: 's', tabId: 't', path: 'artifacts/a.html', iframe: frame }); }, left: (again) => log.push({ type: 'left', again }) });
+window.seat = createSeat(box, { policy: CSP, told: (data) => log.push(data), hear: (data) => log.push({ type: 'page says', data }), shown: (frame) => { log.push({ type: 'shown', frame: !!frame }); if (frame && window.agent) lease = agent.attach({ sessionId: 's', tabId: 't', path: 'artifacts/a.html', iframe: frame }); }, left: (again) => log.push({ type: 'left', again }) });
 // The tools of the agent, as the panel joins them to the page that is shown.
 window.agent = null; window.lease = null;
 window.tool = async (name, args = {}) => { const id = String(Math.random()); for (let i = 0; i < 40 && !agent.frames.get('t')?.ready; i += 1) await new Promise((done) => setTimeout(done, 25)); const { ok, data, error } = await agent.execute({ id, name, sessionId: 's', deadline: Date.now() + 3000, args: { target: { tabId: 't', documentId: lease.documentId }, ...args } }); return { ok, data, error }; };
@@ -30,7 +30,7 @@ window.watch = () => { least = 9; const look = () => { least = Math.min(least, [
 </script>`;
 const server = http.createServer((request, response) => {
   const tool = /^\/tools\/(client|contracts)\.js$/.exec(request.url);
-  const file = tool ? [read(`tools/${tool[1]}.js`), 'text/javascript'] : { '/': [PANEL, 'text/html'], '/seat.js': [read('parts/seat.js'), 'text/javascript'], '/away': ['<h1>A foreign site</h1>', 'text/html'] }[request.url];
+  const file = tool ? [read(`tools/${tool[1]}.js`), 'text/javascript'] : { '/': [PANEL, 'text/html'], '/seat.js': [read('parts/seat.js'), 'text/javascript'], '/away': ['<h1>A foreign site</h1><script>parent.postMessage({ type: "dsh-page-here" }, "*", [new MessageChannel().port1])</script>', 'text/html'] }[request.url];
   response.writeHead(file ? 200 : 404, { 'content-type': `${file ? file[1] : 'text/plain'}; charset=utf-8` }); response.end(file ? file[0] : '');
 });
 await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
@@ -171,6 +171,65 @@ it('an agent reads a page, hears of its errors once, and follows it to a new ver
   await user.show('<h1>Two</h1>');
   const next = await tool('dsh_artifact_query', { selector: 'h1', fields: ['text'] });
   assert.deepEqual([next.data.matches[0].text, next.data.problems], ['Two', undefined]);
+  await user.close();
+});
+
+it('ticks and numbers stay with their row, and a label may change', async () => {
+  const user = await panel();
+  const page = (rows, label, start) => `<ul>${rows.map((row) => `<li><input type=checkbox> ${row}</li>`).join('')}</ul><label>${label} <input id=budget></label><label>Speed <b>${start}</b> <input type=range oninput="this.previousElementSibling.textContent=this.value"></label><label><input type=radio name=size value=l onchange="said.textContent='l'"> Large</label><label><input type=radio name=size value=s onchange="said.textContent='s'"> Small</label><p id=said></p>`;
+  await user.show(page(['Pay rent', 'Call Eva'], 'Budget', 50));
+  await user.press('li input'); await user.press('#budget'); await user.type('1500'); await user.press('[value=l]'); await user.press('[value=s]'); await user.press('[type=range]');
+  const speed = await user.ask('document.querySelector("[type=range]").value');
+  await sleep(1600);
+  await user.show(page(['Send the contract', 'Pay rent', 'Call Eva'], 'Budget, USD', 50));
+  assert.deepEqual(await user.ask('[[...document.querySelectorAll("li input")].map((one) => one.checked), budget.value, document.querySelector("[type=range]").value, document.querySelector(":checked[type=radio]").value, said.textContent]'),
+    [[false, true, false], '1500', speed, 's', 's']);
+  await user.close();
+});
+
+it('nothing typed is lost: while the next version loads, and when one in between has no field', async () => {
+  const user = await panel();
+  const slow = '<script>for (const end = performance.now() + 500; performance.now() < end;);</script>';
+  await user.show('<textarea id=t></textarea><div id=note contenteditable>Notes</div>one');
+  await user.press('#note'); await user.type('my '); await user.press('#t'); await user.type('Hello'); await sleep(1600);
+  await user.run(`void show(${JSON.stringify(`${PROBE}<textarea id=t></textarea><div id=note contenteditable>Notes</div>two${slow}`)})`);
+  for (const letter of ' world') { await sleep(70); await user.type(letter); }
+  await user.until('log.filter((one) => one.type === "shown").length > 1', 'the second version');
+  assert.deepEqual(await user.ask('[document.body.innerText.includes("two"), t.value, note.textContent.replace(/my\\s/, "")]'), [true, 'Hello world', 'Notes']);
+  await sleep(1600);
+  await user.show('nothing yet');
+  await user.show('<textarea id=t></textarea><div id=note contenteditable>Notes</div>four');
+  assert.deepEqual(await user.ask('[t.value, /my\\s/.test(note.textContent)]'), ['Hello world', true]);
+  await user.close();
+});
+
+it('titles that float or are hidden do not hold the place, and a view of the page stays', async () => {
+  const user = await panel();
+  const page = (n) => `<header style="position:sticky;top:0"><h1>Report</h1></header><div style="height:3000px">${n}</div><dialog><h3>Closed</h3></dialog><p id=view></p><script>const route=()=>{view.textContent=location.hash};onhashchange=route;route()</script>`;
+  await user.show(page(1));
+  await user.ask('location.hash = "#/orders"; scrollTo(0, 2000)');
+  await user.show(page(2));
+  assert.deepEqual(await user.ask('[scrollY, view.textContent, document.querySelector("div").textContent]'), [2000, '#/orders', '2']);
+  await user.close();
+});
+
+it('a page makes up no press, and speaks in nobody else\'s name', async () => {
+  const user = await panel();
+  await user.show('<a id=a href="https://a.example/">a</a><button id=b>b</button><script>parent.postMessage({ type: "dsh-page-press" }, "*"); parent.postMessage({ type: "dsh-page-open", href: "https://b.example/" }, "*"); b.click(); b.dispatchEvent(new MouseEvent("click", { bubbles: true })); const { postMessage } = MessagePort.prototype; MessagePort.prototype.postMessage = function (...all) { window.stolen = this; return postMessage.apply(this, all); };</script>');
+  await sleep(300);
+  assert.deepEqual([(await user.heard('dsh-page-press')).length, (await user.heard('dsh-page-open')).length], [0, 0]);
+  await user.press('#b');
+  assert.equal((await user.heard('dsh-page-press')).length, 1);
+  assert.equal(await user.ask('typeof window.stolen'), 'undefined');
+  await user.close();
+});
+
+it('a page that writes itself anew is still the artifact', async () => {
+  const user = await panel();
+  await user.show('<button id=go onclick="document.open();document.write(\'<input id=q><a id=l href=other.html>Result</a>\' + probe);document.close()">Go</button><script>const probe = document.scripts[1].outerHTML</script>');
+  await user.press('#go'); await sleep(500);
+  await user.press('#l');
+  assert.deepEqual([(await user.heard('left')).length, (await user.heard('dsh-page-open')).map(({ href }) => href)], [0, ['other.html']]);
   await user.close();
 });
 

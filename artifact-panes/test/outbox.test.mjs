@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createOutbox } from '../parts/outbox.js';
 
 const find = (text) => { const hit = /\[\[(.*?)\]\]/.exec(text); return hit ? { start: hit.index, end: hit.index + hit[0].length, items: hit[1].split(',').map((id) => ({ id })) } : null; };
+const strip = (text) => (text.includes('[[') ? text.replace(/\s*\[\[.*?(\]{1,2}|$)\s*/g, '\n\n').trim() : text);
 const encode = (items) => `[[${items.map(({ id }) => id).join(',')}]]`;
 
 function chat({ ids = ['a'], text = '', extra = {}, accepts = true, takes = 300 } = {}) {
@@ -24,7 +25,7 @@ function chat({ ids = ['a'], text = '', extra = {}, accepts = true, takes = 300 
     const sent = own.draft; own.phase = 'sending';
     later(() => { own.phase = 'plain'; if (accepts) { own.messages.push(sent); own.draft = { text: '' }; } }, takes);
   };
-  own.outbox = createOutbox({ items: () => own.waiting, sent: (gone) => { own.waiting = own.waiting.filter(({ id }) => !gone.includes(id)); }, encode, find, lead: (items) => `${items.length} waiting`, later });
+  own.outbox = createOutbox({ items: () => own.waiting, sent: (gone) => { own.waiting = own.waiting.filter((item) => !gone.includes(item)); }, encode, find, strip, lead: (items) => `${items.length} waiting`, later });
   own.send = () => { if (!own.outbox.takes(own.box)) { own.press(); return false; } own.outbox.send(own.box, own.press, { begin: () => own.marks.push('begin'), end: () => own.marks.push('end') }); return true; };
   own.left = () => own.waiting.map(({ id }) => id).join();
   return own;
@@ -95,9 +96,48 @@ test('an earlier message brought back takes the new ones along', () => {
   assert.deepEqual([refused.draft.text, refused.left()], ['look here\n\n[[a]]', 'b']);
 });
 
-test('a box that cannot be written sends nothing and loses nothing', () => {
+test('a box that cannot be written sends the words alone, and loses nothing', () => {
   const one = chat({ text: 'x' });
   one.box.write = () => {};
   one.send(); one.run(1000);
-  assert.deepEqual([one.messages, one.left(), one.outbox.going], [[], 'a', false]);
+  assert.deepEqual([one.messages.map(({ text }) => text), one.left(), one.outbox.going], [['x'], 'a', false]);
+});
+
+test('a block that the user has cut in two does not stop the next message', () => {
+  const one = chat({ ids: ['b'], text: 'look\n\n[[a]' });
+  one.send(); one.run(1000);
+  assert.equal(one.messages.length, 1);
+  assert.match(one.messages[0].text, /\[\[b\]\]$/);
+  assert.equal(one.left(), '');
+});
+
+test('DSH refuses, and the user nibbles at the block they do not see', () => {
+  const one = chat({ text: 'x', accepts: 'never starts' });
+  one.send(); one.run(60);
+  one.draft = { text: one.draft.text.slice(0, -1) };
+  one.run(1000);
+  assert.deepEqual([one.draft.text, one.left(), one.outbox.going], ['x', 'a', false]);
+  const wiped = chat({ text: 'x', accepts: 'never starts' });
+  wiped.send(); wiped.run(60);
+  wiped.draft = { text: 'hello?' };
+  wiped.run(1000);
+  assert.deepEqual([wiped.draft.text, wiped.left()], ['hello?', 'a'], 'nothing went out, so nothing is taken for sent');
+});
+
+test('what the user changes while a message goes out waits for the next one', () => {
+  const one = chat({ text: 'x' });
+  one.send(); one.run(100);
+  one.waiting = [{ id: 'a', note: 'blue, not red' }];
+  one.run(1000);
+  assert.deepEqual([one.messages.length, one.waiting], [1, [{ id: 'a', note: 'blue, not red' }]]);
+});
+
+test('a block that comes back from the disk is taken out of the draft', () => {
+  const one = chat({ text: 'fix it\n\n[[a]]' });
+  one.outbox.tidy(one.box);
+  assert.deepEqual([one.draft.text, one.left()], ['fix it', 'a']);
+  one.send(); one.run(100);
+  one.outbox.tidy(one.box);
+  one.run(1000);
+  assert.deepEqual(one.messages.map(({ text }) => text), ['fix it\n\n[[a]]'], 'not while a message is on its way');
 });

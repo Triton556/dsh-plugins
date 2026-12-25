@@ -11,6 +11,7 @@ import { mkdir, writeFile, readFile, readdir, unlink, stat, realpath } from 'nod
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { appendFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { relative, resolve, join, isAbsolute } from 'node:path'
 import { artifactsScope, logicalArtifact, within } from './tools/artifacts-root.js'
@@ -619,6 +620,9 @@ export function apply(ctx) {
 
   // The agent looks for the answer in its own working folder. A page outside any
   // chat has no session; only then the newest workspace stands in.
+  // Several pages may ask a question of the same name, and a name may be in Russian. So the page and
+  // the full name stand in the file, and what comes back is compared with them.
+  const draftName = (page, requestId) => safeId(requestId, 'draft') + '-' + createHash('sha256').update(page + '\n' + requestId).digest('hex').slice(0, 8) + '.json'
   const answerRoot = (fs, sessionId) => (sessionId ? annotationShotRoot(String(sessionId), true) : resolveLibraryRoot(ctx, fs, ''))
 
   ctx.effect(() => webServer.register({
@@ -638,10 +642,11 @@ export function apply(ctx) {
       const file = dir + '/' + stamp + '-' + requestId + '.json'
       const body = JSON.stringify({
         requestId: payload.requestId === undefined ? null : payload.requestId,
+        page: String(payload.page || ''),
         sessionId: payload.sessionId === undefined ? null : payload.sessionId,
         receivedAt: new Date().toISOString(),
         answers: payload.answers === undefined ? null : payload.answers,
-      }, null, 2)
+      }) // no indentation: lists in lists would grow a thousandfold
       try {
         await mkdir(dir, { recursive: true })
         await writeFile(file, body, 'utf8')
@@ -665,15 +670,17 @@ export function apply(ctx) {
       const fs = ctx.get('fs')
       const root = await answerRoot(fs, payload.sessionId)
       if (!root) { sendJson(res, 404, { ok: false, error: 'the folder of this chat is not known' }); return }
-      const requestId = safeId(payload.requestId, 'draft')
+      const requestId = String(payload.requestId || 'draft')
+      const page = String(payload.page || '')
       const dir = abs(root, '.dsh/artifact-panes/drafts')
-      const file = dir + '/' + requestId + '.json'
+      const file = dir + '/' + draftName(page, requestId)
       const body = JSON.stringify({
         requestId,
+        page,
         sessionId: payload.sessionId === undefined ? null : payload.sessionId,
         savedAt: new Date().toISOString(),
         answers: payload.answers === undefined ? null : payload.answers,
-      }, null, 2)
+      }) // no indentation: lists in lists would grow a thousandfold
       try {
         await mkdir(dir, { recursive: true })
         await writeFile(file, body, 'utf8')
@@ -693,7 +700,8 @@ export function apply(ctx) {
       if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
       let url
       try { url = new URL(String(req.url || '/'), 'http://artifact-panes.local') } catch (e) { url = new URL('http://artifact-panes.local/') }
-      const requestId = safeId(url.searchParams.get('requestId'), '')
+      const requestId = url.searchParams.get('requestId') || ''
+      const page = url.searchParams.get('page') || ''
       if (!requestId) { sendJson(res, 400, { ok: false, error: 'requestId is required' }); return }
       const fs = ctx.get('fs')
       const root = await answerRoot(fs, url.searchParams.get('sessionId'))
@@ -703,15 +711,16 @@ export function apply(ctx) {
       try {
         const files = await readdir(dir + '/answers')
         for (const name of files) {
-          if (!name.endsWith('-' + requestId + '.json')) continue
+          if (!name.endsWith('-' + safeId(requestId, 'answer') + '.json')) continue
           try {
             const raw = JSON.parse(await readFile(dir + '/answers/' + name, 'utf8'))
+            if (raw.requestId !== requestId || (raw.page !== undefined && raw.page !== page)) continue // files of before have no page
             candidates.push({ kind: 'final', savedAt: String(raw.receivedAt || ''), answers: raw.answers })
           } catch (e) { /* skip an unreadable file */ }
         }
       } catch (e) { /* no final answers yet */ }
       try {
-        const raw = JSON.parse(await readFile(dir + '/drafts/' + requestId + '.json', 'utf8'))
+        const raw = JSON.parse(await readFile(dir + '/drafts/' + draftName(page, requestId), 'utf8'))
         candidates.push({ kind: 'draft', savedAt: String(raw.savedAt || ''), answers: raw.answers })
       } catch (e) { /* no draft yet */ }
       candidates.sort((a, b) => b.savedAt.localeCompare(a.savedAt))
@@ -845,9 +854,8 @@ export function apply(ctx) {
       const requested = query.get('path') || ''
       const basename = requested.startsWith(prefix) ? requested.slice(prefix.length) : ''
       const match = shotName.exec(basename)
-      const diagnostic = basename === 'selftest.json'
-      if (!match && !diagnostic) { sendJson(res, 400, { ok: false, error: 'invalid path' }); return }
-      const preview = diagnostic || !!match?.[1]
+      if (!match) { sendJson(res, 400, { ok: false, error: 'invalid path' }); return }
+      const preview = !!match[1]
       const sessionId = query.get('sessionId')
       if (!preview && !shotSessionId(sessionId)) { sendJson(res, 400, { ok: false, error: 'sessionId is required' }); return }
       const root = preview ? await resolveLibraryRoot(ctx, ctx.get('fs')) : await annotationShotRoot(sessionId, true)
@@ -863,7 +871,7 @@ export function apply(ctx) {
           return
         }
         const buffer = await readFile(file)
-        res.writeHead(200, { 'Content-Type': diagnostic ? 'application/json' : match[2] === 'jpg' ? 'image/jpeg' : 'image/png', 'Cache-Control': 'no-store', 'Content-Length': buffer.length })
+        res.writeHead(200, { 'Content-Type': match[2] === 'jpg' ? 'image/jpeg' : 'image/png', 'Cache-Control': 'no-store', 'Content-Length': buffer.length })
         res.end(buffer)
       } catch (error) {
         sendJson(res, 404, { ok: false, error: 'not found' })
@@ -872,17 +880,6 @@ export function apply(ctx) {
   }), 'artifact-panes: shot route')
 
   // Temporary divider profiling sink (removed after the performance pass).
-  // Counter route lets the orchestrator trigger the in-page drag self-test.
-  let dividerSelfTestRequest = 0
-  ctx.effect(() => webServer.register({
-    kind: 'exact',
-    path: '/artifact-panes/divider-selftest',
-    handler: async (req, res) => {
-      if (req.method === 'POST') dividerSelfTestRequest += 1
-      else if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
-      sendJson(res, 200, { ok: true, n: dividerSelfTestRequest })
-    },
-  }), 'artifact-panes: divider selftest trigger')
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/artifact-panes/divider-diag',

@@ -35,9 +35,14 @@ for (const [name, headMarkup, title] of cases) {
   console.log(name.padEnd(22), '->', out.length - raw.toString('utf8').length, 'chars added, title kept:', Boolean(title || true));
 }
 
-// "<header>" is no "<head>": the policy stood in the body there, and Chrome ignored it.
-const header = withCsp(Buffer.from('<!-- made by hand -->\n<!DOCTYPE html>\n<title>A</title><header>B</header>', 'utf8'), '<script>1</script>');
-assert.match(header, /^<!-- made by hand -->\n<!DOCTYPE html><meta http-equiv="Content-Security-Policy"[^>]*><script>1<\/script>\n<title>/);
+// "<header>" is no "<head>": the policy stood in the body there, and Chrome ignored it. And what
+// the page writes before its doctype may be more than a comment for Chrome.
+for (const page of ['<!-- made by hand -->\n<!DOCTYPE html>\n<title>A</title><header>B</header>', '<!--><script>1</script>--><!doctype html>', '<!-- a --!><script>1</script>--><!doctype html>']) {
+  const out = withCsp(Buffer.from(page, 'utf8'), '<script>1</script>');
+  assert.ok(out.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"'), page);
+  assert.ok(out.endsWith('</script>' + page), 'nothing of the page is lost');
+}
+assert.ok(withCsp(Buffer.from('<p>old</p>', 'utf8')).startsWith('<meta'), 'a page without a doctype stays without');
 
 // What comes last must not land in a script that only mentions </body>.
 assert.equal(atEnd('<body>a</body></html>', 'X'), '<body>aX</body></html>');

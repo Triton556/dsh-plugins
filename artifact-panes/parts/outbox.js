@@ -7,14 +7,14 @@
 
 const DRAWN_MS = 40;    // the editor and the send button take over the new draft
 const LOOK_MS = 60;
-const REFUSED_MS = 500; // DSH starts sending at once; if it has not by now, it will not
+const REFUSED_MS = 150; // DSH starts sending within the press; if it has not by now, it will not
 
 const textOf = (draft) => String((draft && typeof draft === 'object' ? draft.text : draft) || '');
 
-// items(): what waits now. sent(ids): these went out. encode(items): the block as text.
-// find(text): { start, end, items } of a block in a text, or null. lead(items): words for a
-// message without any.
-export function createOutbox({ items, sent, encode, find, lead, later = (fn, ms) => setTimeout(fn, ms) }) {
+// items(): what waits now. sent(items): these went out, as they were. encode(items): the block
+// as text. find(text): { start, end, items } of a block in a text, or null. strip(text): the text
+// without blocks and what is left of them. lead(items): words for a message without any.
+export function createOutbox({ items, sent, encode, find, strip, lead, later = (fn, ms) => setTimeout(fn, ms) }) {
   let going = false;
 
   // The words around a block, which stands in the draft as plain text when the user brought an
@@ -30,6 +30,14 @@ export function createOutbox({ items, sent, encode, find, lead, later = (fn, ms)
       if (going || !items().length || box.busy()) return false;
       const draft = box.read();
       return !(draft && draft.command) && !textOf(draft).trimStart().startsWith('/');
+    },
+
+    // DSH keeps every draft on the disk. Reloaded in the middle of a message it brings the block
+    // back as words; what waits is kept elsewhere.
+    tidy(box) {
+      if (going || box.busy()) return;
+      const text = textOf(box.read());
+      if (strip(text) !== text) box.write(strip(text));
     },
 
     // box: { read, write, busy }, the draft as DSH offers it. press(): the user's press again.
@@ -49,20 +57,24 @@ export function createOutbox({ items, sent, encode, find, lead, later = (fn, ms)
       box.write(next);
       const written = textOf(box.read());
       const finish = () => { going = false; end(); };
-      if (!find(written)) { finish(); return; } // the draft cannot be written now
+      // The box does not take it. Then the words go alone, and what waits goes on waiting.
+      if (!find(written)?.items.some((item) => known.has(item.id))) { box.write(before); finish(); press(); return; }
 
+      const refused = (draft) => {
+        // The user gets the draft back as it was; if they already typed on, only the block goes.
+        if (draft === written) box.write(before); else if (strip(draft) !== draft) box.write(strip(draft));
+        finish();
+      };
       let busy = false;
       let waited = 0;
       const look = () => {
-        if (box.busy()) { busy = true; later(look, LOOK_MS); return; }
+        const now = box.busy();
+        if (now) { busy = true; later(look, LOOK_MS); return; }
         const draft = textOf(box.read());
-        const block = find(draft);
-        if (!block) { sent(waiting.map((item) => item.id)); finish(); return; }
-        if (!busy && waited < REFUSED_MS) { waited += LOOK_MS; later(look, LOOK_MS); return; }
-        // Refused. The user gets the draft back as it was; if they already typed on, only the
-        // block goes.
-        box.write(draft === written ? before : wordsAround(draft, block));
-        finish();
+        // Gone out: DSH was at it, and the draft is empty or already the next one.
+        if ((busy || now === undefined) && strip(draft) === draft) { sent(waiting); finish(); return; }
+        if (!busy && draft === written && waited < REFUSED_MS) { waited += LOOK_MS; later(look, LOOK_MS); return; }
+        refused(draft);
       };
       later(() => { press(); look(); }, DRAWN_MS);
     },

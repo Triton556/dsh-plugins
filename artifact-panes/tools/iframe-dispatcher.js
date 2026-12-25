@@ -223,7 +223,8 @@ function createIframeExecutor(win, { documentId, now = Date.now, focusAllowed = 
       if (cmd.name !== 'problems') checkInput(cmd.name,cmd.args);
       guard(cmd,signal);
       const a = cmd.args;
-      if (cmd.name === 'problems') return result(context,'none',{},null,cmd.id); // the panel asks after opening
+      // The panel asks after opening. A missing picture is told a moment later than the rest.
+      if (cmd.name === 'problems') { await new Promise(resolve => setTimeout(resolve,300)); return result(context,'none',{},null,cmd.id); }
       if (cmd.name === 'dsh_artifact_query') {
         const fields = a.fields || ['text','rect'], nodes = Array.from(doc.querySelectorAll(a.selector)).slice(0, (a.limit || LIMITS.nodes) + 1), matches = [];
         let chars = 0, budgetTruncated = false;
