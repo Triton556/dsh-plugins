@@ -58,6 +58,8 @@ Object.assign(PAGES, {
   '/editor': `<section><p style="margin:0;width:200px">Order <b>#</b>1002</p><div id=mail contenteditable aria-label="Your mail" style="width:200px">Dear Anna, my salary is 5000</div><textarea aria-label=Note>hunter</textarea><button id=place role=combobox aria-label=Place>Omsk</button><select><option>Omsk</select><button id=send>Send</button><hr id=edge style="border:0;height:90px;pointer-events:none"></section>`,
   '/private': `<body style="margin:20px;background:#fff"><button id=red style="width:100px;height:40px;background:#f00;border:0"></button><input id=name value="hunter2" style="display:block;width:200px;height:30px;margin:10px 0;background:#0f0;border:0"><input id=empty placeholder="Your name" style="display:block;width:200px;height:30px;margin:10px 0;background:#00f;border:0"><iframe src=/pay style="width:200px;height:40px;border:0"></iframe>`,
   // Filled fields are red and nothing else is, so one red point in a picture is a leak.
+  // A field that never stands still, so that no picture fits, until `still` is set.
+  '/restless': `<body style="margin:20px;background:#fff"><button id=place style="width:120px;height:40px">Place</button><input id=field value="secret" style="display:block;width:200px;height:30px;margin:10px 0"><script>let n = 0; window.still = false; (function move() { if (!still) field.style.marginLeft = (n++ % 50) * 3 + 'px'; requestAnimationFrame(move); })();</script>`,
   '/leaks': `<style>body{margin:20px;background:#fff}input,textarea{display:block;width:200px;height:30px;border:0;margin:6px 0;background:#f00;color:#f00}button{display:block;width:120px;height:30px;margin:6px 0;border:0;background:#fff}#list{height:60px;width:220px;overflow:auto}dialog{border:0;padding:20px;background:#fff}</style><button id=place>Place</button><div id=closed></div><div id=framed></div><div id=list>${'<input value=x>'.repeat(9)}</div><button id=below>Below</button><p style="height:1500px"></p><script>const inner=(host,html)=>{host.attachShadow({mode:'closed'}).innerHTML='<style>input,iframe{display:block;width:200px;height:30px;border:0;background:#f00}</style>'+html};inner(closed,'<input value=4111>');inner(framed,'<iframe srcdoc="<body bgcolor=red>"></iframe>');function late(){const e=document.createElement('input');e.style.background='#fff';place.after(e);addEventListener('click',()=>setTimeout(()=>{e.value='late';e.style.background='#f00'},30),{once:true,capture:true});addEventListener('mousedown',()=>setTimeout(()=>{e.value='late';e.style.background='#f00'},30),{once:true,capture:true})}function over(){const t=document.createElement('textarea');t.value='x';t.style='position:absolute;left:20px;top:20px;width:400px;height:300px';document.body.append(t);const d=document.createElement('dialog');d.innerHTML='<button id=yes>Yes</button>';document.body.append(d);d.showModal()}</script>`,
   // Red is what stands in fields, green the place the user points at.
   ...Object.fromEntries(Object.entries({
@@ -128,11 +130,16 @@ async function open(url, runner = programs) {
   const first = await run(`const tab = await browser.open(${JSON.stringify(base + address)});`);
   return { id, run, first, page: (expression) => chrome.pageEval(address, expression) };
 }
-// A page no agent has to do with, as if the user sat before it.
-// On a busy computer a page needs longer than any fixed pause.
+// On a busy computer a page needs longer than any fixed pause. The empty page that a new tab begins
+// with is complete as well, so the address is asked for too.
 async function loaded(address, browser = chrome) {
-  for (let i = 0; i < 100 && !await browser.pageEval(address, "document.readyState === 'complete'").catch(() => false); i += 1) await sleep(50);
+  for (const end = Date.now() + 15000; Date.now() < end;) {
+    if (await browser.pageEval(address, `location.href.endsWith(${JSON.stringify(address)}) && document.readyState === 'complete'`).catch(() => false)) return;
+    await sleep(50);
+  }
+  throw new Error(`${address} did not load`);
 }
+// A page no agent has to do with, as if the user sat before it.
 async function userPage(address) {
   await chrome.cdp('Browser.grantPermissions', { origin: base, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
   const { targetId } = await chrome.cdp('Target.createTarget', { url: base + address });
@@ -631,6 +638,17 @@ async function person(address, browser = chrome) {
     press: async () => { await browser.workerEval(extension, `chrome.tabs.query({}).then((all) => { chrome.action.onClicked.dispatch(all.find((tab) => tab.url.endsWith('${address}'))); return true; })`); await sleep(400); },
     clickOn: async (selector) => { const [x, y] = await page(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`); await click(x, y); },
     pressIn: async (id) => { const { x, y } = await box(id); await click(x, y); },
+    // A place whose picture stands in the card; gives its width. Under load Chrome may be slower
+    // than the card waits, then the place is chosen once more.
+    async choose(selector) {
+      for (let i = 0; i < 10; i += 1) {
+        await this.clickOn(selector);
+        for (const end = Date.now() + 2000; Date.now() < end;) { const { wide } = (await box('picture')) || {}; if (wide) return wide; await sleep(80); }
+        await this.pressIn('cancel');
+        await sleep(300);
+      }
+      throw new Error(`the card never showed a picture of ${selector}`);
+    },
     write: async (text) => { for (const letter of text) await browser.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: letter, text: letter }, sessionId); await sleep(50); },
     // Enter in the card, which closes when the extension has the comment.
     save: async () => { await enter(); for (let i = 0; i < 100 && (await box('card'))?.seen; i += 1) await sleep(100); assert.equal((await box('card'))?.seen, false); },
@@ -641,7 +659,13 @@ async function person(address, browser = chrome) {
 }
 
 // A Chrome of its own, for a case that needs the tab in front or restarts the extension.
+let free = Math.max(1, Math.floor(os.availableParallelism() / 3)); // each is a whole browser
+const queue = [];
 async function ownChrome(name, run) {
+  if (free) free -= 1; else await new Promise((go) => { queue.push(go); });
+  try { await inOwnChrome(name, run); } finally { const next = queue.shift(); if (next) next(); else free += 1; }
+}
+async function inOwnChrome(name, run) {
   const own = `${PIPE}-${name}`;
   const browser = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible, pipe: own });
   const link = createBroker({ pipe: own });
@@ -682,21 +706,17 @@ it('a comment of the user waits until DSH has it, and the page takes no part', a
 it('a comment brings a picture of the place, without what stands in fields and frames', () => ownChrome('picture', async ({ browser, link, ready }) => {
   await ready();
   const user = await person('/private?strict', browser);
-  const pictured = async () => { for (let i = 0; i < 40 && !(await user.box('picture'))?.wide; i += 1) await sleep(100); return (await user.box('picture')).wide; };
   // The colours in the middle of these places, as the picture shows them.
   const colours = (picture, places) => browser.workerEval(user.extension, `(async () => { const image = await createImageBitmap(await (await fetch(${JSON.stringify(picture)})).blob()); const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d'); canvas.drawImage(image, 0, 0); return ${JSON.stringify(places)}.map(([x, y]) => [...canvas.getImageData(x, y, 1, 1).data].slice(0, 3).map((one) => Math.round(one / 51)).join('')); })()`);
   await user.press();
-  await user.clickOn('#red');
+  assert.equal(await user.choose('#red'), 520 * await user.page('devicePixelRatio'), 'it is shown, although the page allows no pictures');
   await user.write('Smaller');
-  assert.equal(await pictured(), 520 * await user.page('devicePixelRatio'), 'it is shown, although the page allows no pictures');
   await user.save();
-  await user.clickOn('#name');
+  await user.choose('#name');
   await user.write('Longer');
-  await pictured();
   await user.save();
-  await user.clickOn('#red');
+  await user.choose('#red');
   await user.write('No picture');
-  await pictured();
   await user.pressIn('drop');
   await user.save();
   const [first, second, third] = await user.comments(3, link);
@@ -710,24 +730,50 @@ it('a comment brings a picture of the place, without what stands in fields and f
   assert.deepEqual(comments.map((one) => 'picture' in one), [false, false, false], 'no picture of a site that is closed to agents');
 }));
 
+it('a comment gets its picture late if need be, and is never lost for it', () => ownChrome('late', async ({ browser, link, ready }) => {
+  await ready();
+  const user = await person('/restless', browser);
+  await user.press();
+  // The page moves in every try. The first letters come while the card cannot be seen yet.
+  const comment = async (note) => {
+    await user.clickOn('#place'); await user.write(note);
+    await sleep(1800);
+    assert.ok(!(await user.box('picture'))?.wide, 'no picture that does not fit');
+  };
+  // On a very busy computer Chrome may need more time than even a comment that is saved has.
+  const all = [];
+  while (all.length < 5 && !all.at(-1)?.picture) {
+    await comment('Late');
+    await user.page('still = true');
+    await user.save();
+    await user.page('still = false');
+    all.push((await user.comments(all.length + 1, link)).at(-1));
+  }
+  assert.deepEqual([all.at(-1).note, Boolean(all.at(-1).picture)], ['Late', true]);
+  // And here the user closes the page while the picture is being taken.
+  await comment('Gone');
+  await Promise.all([user.key('Enter', 13, '\r'), user.page('setTimeout(() => { location.href = "/list?next"; }, 40)')]);
+  const gone = (await user.comments(all.length + 1, link))[all.length];
+  assert.deepEqual([gone?.note, gone?.title], ['Gone', 'Page /restless']);
+}));
+
 it('a picture leaks nothing: closed trees, zoom, movement, late values, lists and dialogs', () => ownChrome('leaks', async ({ browser, link, ready }) => {
   await ready();
   const user = await person('/leaks', browser);
   const { cdp } = user;
-  const pictured = async () => { for (let i = 0; i < 30 && !(await user.box('picture'))?.wide; i += 1) await sleep(100); return Boolean((await user.box('picture'))?.wide); };
   const count = async (picture) => browser.workerEval(user.extension, `(async () => { const image = await createImageBitmap(await (await fetch(${JSON.stringify(picture)})).blob()); const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d'); canvas.drawImage(image, 0, 0); const { data } = canvas.getImageData(0, 0, image.width, image.height); let red = 0; let grey = 0; for (let i = 0; i < data.length; i += 4) { if (data[i] > 200 && data[i + 1] < 90 && data[i + 2] < 90) red += 1; if (Math.abs(data[i] - 201) < 6 && Math.abs(data[i + 1] - 206) < 6 && Math.abs(data[i + 2] - 217) < 6) grey += 1; } return { red, grey: grey / (data.length / 4) }; })()`);
   // Chrome takes two pictures a second, and a page that moves needs both.
-  const comment = async (selector) => { await sleep(700); await user.clickOn(selector); await user.write('x'); const has = await pictured(); await user.save(); return has; };
+  const comment = async (selector) => { await sleep(700); await user.choose(selector); await user.write('x'); await user.save(); };
   await user.press();
-  assert.equal(await comment('#place'), true, 'an ordinary place has a picture');
-  assert.equal(await comment('#below'), true, 'one beside a list has a picture');
-  await user.page('late()');
-  assert.equal(await comment('#place'), true, 'one where a field was filled meanwhile has a picture');
+  await comment('#place');
+  await comment('#below'); // beside a list
+  await user.page('late()'); // a field is filled meanwhile
+  await comment('#place');
   // While the page glides there is a picture without a leak, or none.
   await user.page('void setTimeout(() => scrollBy({ top: 60, behavior: "smooth" }), 720)');
-  await comment('#below');
+  await sleep(700); await user.clickOn('#below'); await user.write('x'); await sleep(1500); await user.save();
   await user.page('scrollTo(0, 0); over()');
-  assert.equal(await comment('#yes'), true, 'one in a dialog has a picture');
+  await comment('#yes'); // in a dialog
   // It lay over the place, and of a field the user points at the picture shows what stands in it.
   await user.page('document.querySelector("dialog").close(); document.querySelector("textarea").remove()');
   await cdp('Emulation.setPageScaleFactor', { pageScaleFactor: 1.8 });
@@ -746,8 +792,7 @@ it('a picture is painted where fields show, and nowhere else', () => ownChrome('
     const user = await person(`/paint-${name}`, browser);
     await user.page('place.scrollIntoView({ block: "center" })');
     await user.press();
-    await user.clickOn('#place'); await user.write('x');
-    for (let i = 0; i < 30 && !(await user.box('picture'))?.wide; i += 1) await sleep(100);
+    await user.choose('#place'); await user.write('x');
     await user.save();
     const [{ picture }] = await user.comments(1, link);
     seen[name] = await browser.workerEval(user.extension, `(async () => { const image = await createImageBitmap(await (await fetch(${JSON.stringify(picture)})).blob()); const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d'); canvas.drawImage(image, 0, 0); const { data } = canvas.getImageData(0, 0, image.width, image.height); let red = 0; let green = 0; for (let i = 0; i < data.length; i += 4) { if (data[i] - data[i + 1] > 90 && data[i] - data[i + 2] > 90) red += 1; if (data[i + 1] - data[i] > 90 && data[i + 1] - data[i + 2] > 90) green += 1; } return [red, green]; })()`);

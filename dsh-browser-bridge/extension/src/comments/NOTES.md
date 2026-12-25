@@ -36,7 +36,12 @@ What must stay true:
   in, a dialog, a menu, a header, if its background is solid and the browser finds it above the
   field at five points. Else the user would see nothing but grey.
 - **The box is made transparent for the picture, never hidden**: it keeps the focus, and the first
-  letters go into the note. A picture that fails or takes too long costs nothing but itself.
+  letters go into the note. Not for longer than a second or so: a user who sees no card clicks
+  again. Within that time one picture is waited for; asking anew each 600 ms never got one from a
+  Chrome that needed 700.
+- **A picture that Chrome does not give in that time is taken when the comment is saved**, for then
+  the card goes away in any case. The words do not depend on it: a page that is closed in this
+  moment sends them without a picture.
 - **The card draws the picture on a canvas.** As an image many sites would refuse it (`img-src`).
 - **Pictures lie beside the list** in `chrome.storage.local`: the list is read every few seconds.
   When the disk takes no picture, it still takes the words.

@@ -47,7 +47,7 @@
 
   // --- the state: choosing a place, writing about it, sending ---
 
-  let chosen = null;   // { element, place, before, picture, frames } while the user writes; before had the focus
+  let chosen = null;   // { element, place, before, picture, frames, dropped } while the user writes; before had the focus
   let words = '';      // what the user wrote
   let sending = false; // a comment is on its way once
   let count = 0;
@@ -204,7 +204,9 @@
   // The picture shows the page as the user saw it, with the outline and without our box. The
   // box is only made transparent, so the first letters already go into the note. What stands
   // in fields and frames is painted over, unless the user pointed at that very one.
-  const PICTURE_MS = 600; // for each of two tries; usually Chrome needs less than 100
+  // Usually Chrome needs less than 100 ms, but many times that when the computer is busy.
+  const PICTURE_MS = 1200; // a user who sees no card for longer clicks again
+  const LATE_MS = 2500;    // the comment is being saved, and the card goes away in any case
   const clearly = (seen) => { for (const id of ['bar', 'card', 'tag']) $(id).style.filter = seen ? '' : 'opacity(0)'; $('box').style.background = seen ? '' : 'none'; };
   // Login boxes and password managers like to live in closed trees.
   const anyRoot = (e) => (e !== host && e instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(e) : null);
@@ -304,29 +306,37 @@
     return { rect: inView(edges(element)), blank: hidden.map(inView), view: { width: innerWidth / scale, height: innerHeight / scale } };
   }
   let turn = 0;
-  async function photograph(mine) {
-    const own = turn += 1; const ours = () => chosen === mine && turn === own && mine.element.isConnected;
+  const inSight = ({ rect: r, view }) => r.x < view.width && r.y < view.height && r.x + r.width > 0 && r.y + r.height > 0;
+  // { picture, frames } of the place as it is now, or null.
+  async function shoot(mine, patience) {
+    const until = performance.now() + patience; const own = turn += 1; const ours = () => chosen === mine && turn === own && mine.element.isConnected;
+    const back = () => { if (turn === own && !sending) clearly(true); }; // a card that is being sent goes away
     let shot = null;
     clearly(false);
     try {
       await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 200); });
-      // The page may scroll or fill a field in this moment. Then the paint would miss it. And
-      // sometimes Chrome does not answer for a second.
+      // The page may scroll or fill a field in this moment. Then the paint would miss it, and
+      // there is one more try. A picture that is only slow is waited for: a new one is no faster.
       for (let i = 0; i < 2 && !shot && ours(); i += 1) {
         const before = scene(mine.element);
-        const taken = await Promise.race([chrome.runtime.sendMessage({ picture: 'take' }), new Promise((done) => { setTimeout(done, PICTURE_MS); })]);
+        if (!inSight(before)) break; // scrolled away since
+        const taken = await Promise.race([chrome.runtime.sendMessage({ picture: 'take' }), new Promise((done) => { setTimeout(() => done(false), until - performance.now()); })]);
         if (taken === false || !ours()) break;
         if (taken && JSON.stringify(scene(mine.element)) === JSON.stringify(before)) shot = before;
       }
-      if (turn === own) clearly(true);
+      back();
       if (shot) shot = await chrome.runtime.sendMessage({ picture: shot });
     } catch { shot = null; /* the words count */ }
-    if (turn === own) clearly(true);
-    if (!shot || !ours()) return;
+    back();
+    return ours() ? shot : null;
+  }
+  async function photograph(mine) {
+    const shot = await shoot(mine, PICTURE_MS);
+    if (!shot) return;
     // Drawn, not loaded: many sites allow no pictures but their own.
     const bytes = Uint8Array.from(atob(shot.picture.slice(shot.picture.indexOf(',') + 1)), (letter) => letter.charCodeAt(0));
     const image = await createImageBitmap(new Blob([bytes]));
-    if (!ours()) return;
+    if (chosen !== mine || sending) return;
     Object.assign(mine, shot);
     const canvas = $('picture');
     canvas.width = image.width; canvas.height = image.height;
@@ -334,7 +344,7 @@
     $('shot').style.display = 'block';
     beside(mine.element.getBoundingClientRect());
   }
-  function drop() { chosen.picture = null; $('shot').style.display = 'none'; write(); }
+  function drop() { chosen.picture = null; chosen.dropped = true; $('shot').style.display = 'none'; write(); }
   function dismiss() {
     const { before } = chosen;
     chosen = null; words = ''; tell(); clearly(true);
@@ -347,9 +357,16 @@
     if (sending) return;
     if (!words.trim()) { write(); return; }
     note.readOnly = sending = true;
+    // Once, and also when the user closes the page while the picture is being taken.
+    const mine = chosen; const text = words.trim(); let sent = null;
+    const send = () => (sent ||= chrome.runtime.sendMessage({ comment: { note: text, ...mine.place, title: document.title, picture: mine.picture, frames: mine.frames } }));
+    addEventListener('pagehide', send);
+    // Chrome was too slow for a picture before. The words wait for it only so long.
+    if (!mine.picture && !mine.dropped) Object.assign(mine, await Promise.race([shoot(mine, LATE_MS), new Promise((done) => { setTimeout(done, LATE_MS + 1000); })]));
     let saved = null;
-    try { saved = await chrome.runtime.sendMessage({ comment: { note: words.trim(), ...chosen.place, picture: chosen.picture, frames: chosen.frames } }); } catch { /* the extension was reloaded under the page */ }
-    note.readOnly = sending = false;
+    try { saved = await send(); } catch { /* the extension was reloaded under the page */ }
+    removeEventListener('pagehide', send);
+    note.readOnly = sending = false; clearly(true);
     if (!saved?.ok) { $('say').textContent = T.failed; return; }
     count += 1;
     $('say').textContent = (saved.elsewhere ? T.elsewhere : T.added)(count);

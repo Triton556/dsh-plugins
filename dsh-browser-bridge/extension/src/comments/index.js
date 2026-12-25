@@ -107,14 +107,16 @@ export function listenForComments() {
     if (sender.id !== chrome.runtime.id || !sender.tab || !message) return undefined;
     if (message.picture) { (message.picture === 'take' ? take(sender.tab.id) : cut(sender.tab.id, message.picture)).then(answer, () => answer(null)); return true; }
     if (!message.comment) return undefined;
-    keep(message.comment, sender.tab).then(() => answer({ ok: true, elsewhere }), () => answer({ ok: false }));
+    keep(message.comment, sender).then(() => answer({ ok: true, elsewhere }), () => answer({ ok: false }));
     return true; // the answer comes later
   });
 }
 
-async function keep({ note, target = {}, tag, idAttr, classes, selector, text, rect, picture, frames }, tab) {
+// The address is the one of the page that sends: when it is being closed, the tab may show the
+// next one already.
+async function keep({ note, title, target = {}, tag, idAttr, classes, selector, text, rect, picture, frames }, { tab, url }) {
   const comment = {
-    id: crypto.randomUUID(), at: Date.now(), tabId: tab.id, url: clip(tab.url, 500), title: clip(tab.title, 200),
+    id: crypto.randomUUID(), at: Date.now(), tabId: tab.id, url: clip(url || tab.url, 500), title: clip(title, 200),
     note: clip(note, 4000), target: { role: clip(target.role, 40), name: clip(target.name, 200), ...(target.row ? { row: clip(target.row, 200) } : {}) },
     tag: clip(tag, 40), idAttr: clip(idAttr, 80), classes: clip(classes, 160), selector: clip(selector, 400), text: clip(text, 300),
     rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null,
