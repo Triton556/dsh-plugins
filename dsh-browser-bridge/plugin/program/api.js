@@ -40,14 +40,16 @@
   const PAGE_PRINTED = 12000; const HEADINGS_TOLD = 12; const LOOKS_KEPT = 5;
   const looks = []; // what tab.look() gave lately: { all, from }
   const page = (value) => {
-    const look = value.length > PAGE_PRINTED && looks.find((one) => one.all === value);
+    const look = value.length > PAGE_PRINTED && looks.findLast((one) => one.all === value);
     if (!look) return value;
     const lines = value.split('\n'); let size = 0; let till = 0;
     while (till < lines.length && size + lines[till].length < PAGE_PRINTED) { size += lines[till].length + 1; till += 1; }
     till = Math.max(till, 1);
     const at = (i) => look.from + i;
+    // The numbers count what this look() found, so the way on names the same words.
+    const same = Object.entries(look.what).filter(([key]) => key !== 'from').map(([key, one]) => `${key}: ${Array.isArray(one) ? `[${one.map((word) => (word instanceof RegExp ? String(word) : q(word))).join(', ')}]` : one instanceof RegExp ? String(one) : q(one)}, `).join('');
     const headings = lines.flatMap((one, i) => (i >= till && one.startsWith('heading ') ? [`${at(i)} ${one.slice(8, 70)}`] : []));
-    return `${lines.slice(0, till).join('\n')}\n… lines ${at(till)} to ${at(lines.length - 1)} are not printed.${headings.length ? ` Headings there: ${headings.slice(0, HEADINGS_TOLD).join(', ')}${headings.length > HEADINGS_TOLD ? ', …' : ''}.` : ''} Print what you need: tab.look({row: "words"}), tab.look({role: "button"}), or tab.look({from: ${at(till)}}).`;
+    return `${lines.slice(0, till).join('\n')}\n… lines ${at(till)} to ${at(lines.length - 1)} are not printed.${headings.length ? ` Headings there: ${headings.slice(0, HEADINGS_TOLD).join(', ')}${headings.length > HEADINGS_TOLD ? ', …' : ''}.` : ''} To go on: tab.look({${same}from: ${at(till)}}).${same ? '' : ' Or only what you need: tab.look({row: "words"}), tab.look({role: "button"}).'}`;
   };
   const text = (value, depth, seenHere) => {
     if (typeof value === 'string') return depth ? q(value) : page(value);
@@ -142,7 +144,7 @@
       }
       if (list.length >= from) {
         const found = list.slice(from - 1).map((e) => line(e, what.row !== undefined)).join('\n');
-        looks.push({ all: found, from }); if (looks.length > LOOKS_KEPT) looks.shift();
+        looks.push({ all: found, from, what }); if (looks.length > LOOKS_KEPT) looks.shift();
         return found;
       }
       return list.length ? `there are only ${list.length} lines` : Object.keys(what).length ? 'nothing on the page fits that' : 'the page shows nothing yet'; }

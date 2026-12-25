@@ -2,7 +2,6 @@
 // picture only when the page changes, so a still page costs nothing. The pictures become a
 // file in a hidden page of the extension (video-maker.js), and the plugin fetches it in parts.
 
-import { openBackstage } from '../backstage/index.js';
 import { emulateFocus, send } from '../debugger.js';
 import { BridgeError } from '../errors.js';
 import { listAllFrames } from '../frames.js';
@@ -18,6 +17,7 @@ const LOOK_MS = 400; // how often a page with a closed site is asked whether it 
 const APART_MS = 60; // the clocks of two processes differ by up to 16 ms on Windows
 const LAST_LOOK_MS = 3000; // for the pictures that came last
 const FORGOTTEN_MS = 5 * 60000;
+const PAGE = 'src/abilities/video-maker.html';
 const PICTURES = { format: 'jpeg', quality: 75, maxWidth: 1280, maxHeight: 1280 };
 
 const films = new Map(); // id -> { owner, tabId, answer, timer }: films that somebody may still fetch
@@ -96,8 +96,16 @@ async function mayBeShown(tab, film) {
 const failed = (message) => new BridgeError('VIDEO_FAILED', message, { data: { settled: true } });
 const maker = (film) => chrome.runtime.sendMessage({ film }).then((answer) => { if (!answer || answer.error) throw failed(`the video could not be made${answer && answer.error ? `: ${answer.error}` : ''}`); return answer; });
 
+// One after the other: a hidden page that is just closing must not be taken for an open one.
+let door = Promise.resolve();
+const atDoor = (run) => { const next = door.then(run); door = next.catch(() => {}); return next; };
+const openMaker = () => atDoor(async () => { if (!await chrome.offscreen.hasDocument()) await chrome.offscreen.createDocument({ url: PAGE, reasons: ['BLOBS'], justification: 'Makes a video file of a recorded tab' }); });
+// A worker that has just started knows of no film, so what an earlier one left there is let go.
+atDoor(() => quietly(() => chrome.offscreen.closeDocument()));
+const closeMaker = () => atDoor(async () => { if (!films.size) await chrome.offscreen.closeDocument(); });
+
 // A film ends when it was fetched, when making it fails, when its agent ends, or some
-// minutes after anybody asked for it.
+// minutes after anybody asked for it; the hidden page goes with the last one.
 function keepFilm(id) {
   const film = films.get(id);
   clearTimeout(film.timer);
@@ -107,6 +115,7 @@ async function letFilmGo(id) {
   clearTimeout(films.get(id)?.timer);
   films.delete(id);
   await quietly(() => maker({ op: 'drop', id }));
+  await quietly(closeMaker);
 }
 export const agentEnded = (agentId) => Promise.all([...films].filter(([, film]) => film.owner === agentId).map(([id]) => letFilmGo(id)));
 
@@ -141,7 +150,7 @@ async function stop(tab, owner, sending) {
   const id = crypto.randomUUID();
   films.set(id, { owner: owner.id, tabId: tab.tabId });
   try {
-    await openBackstage();
+    await openMaker();
     for (let list = pictures; list.length;) { let n = 1; for (let size = list[0].data.length; n < list.length && size + list[n].data.length < BATCH; n += 1) size += list[n].data.length; await maker({ op: 'add', id, pictures: list.slice(0, n) }); list = list.slice(n); }
     const { duration, size, width, height } = await maker({ op: 'make', id, marks: film.marks, end });
     if (!films.has(id)) throw failed('the agent has ended');

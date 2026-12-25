@@ -295,11 +295,16 @@ test('a long page is printed in parts, and a program has it whole', async () => 
     const run = async (code) => (await programs.run({ code }, {})).text;
     const first = await run('const tab = browser.tab(7); inspect(await tab.look())');
     assert.ok(first.length < 13500, String(first.length));
-    const [, next] = /… lines (\d+) to 900 are not printed\. Headings there: \d+ "Part \d", .*900 "Part 9"\. .*tab\.look\(\{from: \1\}\)/.exec(first);
+    const [, next] = /… lines (\d+) to 900 are not printed\. Headings there: \d+ "Part \d", .*900 "Part 9"\. To go on: tab\.look\(\{from: \1\}\)/.exec(first);
     const second = await run(`inspect(await tab.look({from: ${next}}))`);
     assert.ok(second.includes(`"Row number ${next} of the list"`) && !second.includes(`"Row number ${next - 1} of the list"`));
     assert.match(await run('inspect((await tab.look()).includes("Row number 899"), (await tab.look()).split("\\n").length)'), /\ntrue 900\n/);
     assert.match(await run('inspect(await tab.look({name: "Part 9"}))'), /\nheading "Part 9"\n/);
+    const rows = await run('inspect(await tab.look({role: "text", name: /Row number/}))');
+    const [, more] = /To go on: (tab\.look\(\{role: "text", name: \/Row number\/, from: \d+\}\))/.exec(rows);
+    const lastShown = Number(/Row number (\d+) of the list"\n…/.exec(rows)[1]);
+    const next2 = await run(`inspect(await ${more})`);
+    assert.ok(Number(/Row number (\d+)/.exec(next2)[1]) - lastShown <= 2, 'the advice goes on where the print ended');
     assert.match(await run('inspect(await tab.look({from: 901}))'), /there are only 900 lines/);
   } finally { programs.close(); }
 });

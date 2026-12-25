@@ -166,11 +166,12 @@ test('broker: Chrome stops the extension and starts it again, and nobody hears o
   const first = hostWith(slow, name);
   await ready(first);
   const broker = createBroker({ pipe: name });
-  const reading = broker.request({ op: 'ax' });
+  const reading = broker.request({ op: 'ax' }, { acting: false });
   const action = assert.rejects(broker.request({ op: 'click' }, { acting: true }), { code: 'UNCERTAIN' });
+  const unnamed = assert.rejects(broker.request({ op: 'click' }), { code: 'BROWSER_NOT_RUNNING' }); // who does not say that it reads is not repeated
   await sleep(60);
   await first.end();
-  await action;
+  await Promise.all([action, unnamed]);
   const later = broker.request({ op: 'fill' }, { acting: true }); // was never sent, so it may wait as well
   await sleep(300);
   const second = hostWith((message, reply) => greet(message, reply) || reply({ ok: true, data: message.op }), name);
@@ -178,6 +179,43 @@ test('broker: Chrome stops the extension and starts it again, and nobody hears o
   assert.deepEqual([await reading, await later], ['ax', 'fill']);
   assert.deepEqual(second.seen.map(({ op }) => op).filter((op) => op !== 'hello').sort(), ['ax', 'fill'], 'the click is not sent again');
   broker.close();
+  await second.end();
+});
+
+test('broker: what reaches a host that is just ending was never sent, and goes to the next one', async () => {
+  const first = hostWith(greet);
+  await ready(first);
+  const broker = createBroker({ pipe: first.name });
+  await broker.versions();
+  first.stop('test');
+  const click = broker.request({ op: 'click' }, { acting: true });
+  await sleep(100);
+  const second = hostWith((message, reply) => greet(message, reply) || reply({ ok: true, data: 'pressed' }), first.name);
+  await ready(second);
+  assert.equal(await click, 'pressed');
+  assert.deepEqual([first, second].map((host) => host.seen.filter(({ op }) => op === 'click').length), [0, 1]);
+  broker.close();
+  await Promise.all([first.end(), second.end()]);
+});
+
+test('broker: once closed it neither waits nor sends anything more', async () => {
+  const first = hostWith(greet);
+  await ready(first);
+  const broker = createBroker({ pipe: first.name });
+  const reading = assert.rejects(broker.request({ op: 'ax' }, { acting: false }), { code: 'CANCELLED' });
+  await sleep(60);
+  broker.close();
+  await reading;
+  const other = createBroker({ pipe: first.name });
+  await other.versions();
+  await first.end();
+  const waiting = assert.rejects(other.request({ op: 'click' }, { acting: true }), { code: 'CANCELLED' });
+  other.close();
+  const second = hostWith(greet, first.name);
+  await ready(second);
+  await waiting;
+  await sleep(150);
+  assert.deepEqual(second.seen.filter(({ op }) => op !== 'hello'), [], 'at most a connection that was being made says hello');
   await second.end();
 });
 

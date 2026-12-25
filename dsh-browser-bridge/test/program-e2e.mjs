@@ -115,7 +115,7 @@ const chrome = await startChrome({ extensionDir: layout('dev').extension, native
 const fetched = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-fetched-'));
 await chrome.cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: fetched, eventsEnabled: false });
 const broker = createBroker({ pipe: PIPE });
-for (let i = 0; i < 200; i += 1) { try { await broker.versions(); break; } catch { broker.close(); await sleep(150); } }
+for (let i = 0; i < 200; i += 1) { try { await broker.versions(); break; } catch { broker.drop(); await sleep(150); } }
 const pictures = [];
 const services = { attachments: { saveImage: async ({ data }) => { pictures.push(data); return { attachmentId: `i${pictures.length}` }; } } };
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-program-'));
@@ -129,7 +129,7 @@ async function open(url, runner = programs) {
   const id = `case-${(count += 1)}`; const address = `${url}?case=${count}-`; // the end keeps 2 apart from 20
   const run = async (code) => { try { const { text, images } = await runner.run({ code }, { agent: { session: { id, header: { cwd: folder } } } }); return { text, images }; } catch (error) { return { text: `!! ${error.message}`, stopped: true }; } };
   const first = await run(`const tab = await browser.open(${JSON.stringify(base + address)});`);
-  return { id, run, first, page: (expression) => chrome.pageEval(address, expression) };
+  return { id, run, first, page: (expression, ms) => chrome.pageEval(address, expression, ms) };
 }
 // On a busy computer a page needs longer than any fixed pause. The empty page that a new tab begins
 // with is complete as well, so the address is asked for too. A question that comes while the tab
@@ -523,7 +523,7 @@ it('no picture, PDF or film shows a site that is closed to agents', async () => 
       red = Math.max(red, count);
     }
     return [looked, red];
-  })()`);
+  })()`, 120000); // looking at a film takes 38 s on a busy computer
   assert.ok(looked > 4, `${looked} pictures looked at`);
   assert.equal(red, 0, 'nothing of the closed site is in the film');
   assert.match(text, /leftOut: "moments with a site the user closed to agents"/);
@@ -691,7 +691,7 @@ async function inOwnChrome(name, run) {
   const own = `${PIPE}-${name}`;
   const browser = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible, pipe: own });
   const link = createBroker({ pipe: own });
-  const ready = async () => { for (let i = 0; i < 200; i += 1) { try { return await link.versions(); } catch { link.close(); await sleep(150); } } throw new Error('the extension does not answer'); };
+  const ready = async () => { for (let i = 0; i < 200; i += 1) { try { return await link.versions(); } catch { link.drop(); await sleep(150); } } throw new Error('the extension does not answer'); };
   try { await run({ browser, link, ready }); } finally { link.close(); await browser.close(); }
 }
 
@@ -976,7 +976,7 @@ it('a comment outlives a restart of the extension, also a half written one', () 
   await user.write('Second');
   assert.equal((await user.box('note')).text, 'Second');
   await link.request({ op: 'extension.reload' });
-  link.close();
+  link.drop();
   await sleep(1500);
   await ready();
   assert.deepEqual((await user.comments(1, link)).map(({ note }) => note), ['First']);

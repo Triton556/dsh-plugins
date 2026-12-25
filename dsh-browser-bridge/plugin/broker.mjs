@@ -38,11 +38,14 @@ const NOT_RUNNING = {
   next: 'Ask the user to open Chrome and check the extension in chrome://extensions. Do not start Chrome with a debugging port.',
 };
 
+const OVER = { code: 'CANCELLED', message: 'the plugin was switched off' };
+
 // The request had left, so nobody can say that nothing happened.
 const UNKNOWN_OUTCOME = (message) => ({ code: 'UNCERTAIN', message, next: 'Read the tab before you repeat anything: the action may have happened or may still happen.' });
 
 export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } = {}) {
   let link = null;   // promise of { socket, waiting, versions }
+  let closed = false;
   let lostAt = -Infinity; // when a connection that worked was lost
   let nextId = 0;
   // The Chrome profile each agent works in. A new agent starts in the one that was
@@ -59,10 +62,12 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
       let rest = '';
       const timer = setTimeout(() => { socket.destroy(); reject(new BridgeFailure(NOT_RUNNING)); }, CONNECT_MS);
       let worked = false;
+      // This host ends. Nothing new goes there; what it still has to answer, it answers.
+      const lose = () => { if (link === own) { link = null; if (worked) lostAt = Date.now(); } };
       const lost = () => {
         clearTimeout(timer);
-        if (link === own) { link = null; if (worked) lostAt = Date.now(); }
-        for (const entry of waiting.values()) entry.fail(entry.acting ? UNKNOWN_OUTCOME('the connection to Chrome was lost during the action') : { ...NOT_RUNNING, again: true });
+        lose();
+        for (const entry of waiting.values()) entry.fail(entry.acting ? UNKNOWN_OUTCOME('the connection to Chrome was lost during the action') : { ...NOT_RUNNING, again: entry.acting === false });
         waiting.clear();
         reject(versionOneListens(pipe) ? mismatch('the native host') : new BridgeFailure(NOT_RUNNING));
       };
@@ -80,6 +85,7 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
           rest = rest.slice(end + 1);
           let reply;
           try { reply = JSON.parse(line); } catch { continue; }
+          if (reply.type === 'over') { lose(); continue; }
           const entry = waiting.get(reply.id);
           if (!entry) continue;
           waiting.delete(reply.id);
@@ -89,7 +95,7 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
       const own = link;
       socket.on('connect', async () => {
         clearTimeout(timer);
-        const connection = { socket, waiting, lose: () => { lost(); socket.destroy(); } };
+        const connection = { socket, waiting, lose };
         try {
           const host = await ask(connection, { op: 'host.info' }, HELLO_MS).catch((error) => { throw error.code === 'UNKNOWN' ? mismatch('the native host') : error; });
           const extension = await ask(connection, { op: 'hello' }, HELLO_MS).catch((error) => { throw error.code === 'UNKNOWN' ? mismatch('the Chrome extension') : error; });
@@ -145,7 +151,12 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
   // A connection that was just lost is waited for: Chrome is starting the extension again.
   async function connected(signal) {
     for (const until = Date.now() + backMs; ;) {
-      try { return await connection(); }
+      if (closed) throw new BridgeFailure(OVER);
+      try {
+        const live = await connection();
+        if (closed) throw new BridgeFailure(OVER);
+        return live;
+      }
       catch (error) {
         if (error.code !== 'BROWSER_NOT_RUNNING' || Date.now() > Math.min(until, lostAt + backMs)) throw error;
         await sleep(BACK_LOOK_MS);
@@ -154,7 +165,8 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
     }
   }
 
-  function ask({ socket, waiting, lose }, message, timeoutMs, { signal, acting = false } = {}) {
+  // `acting`: true may change a page, false only reads. Whoever says neither is not asked again.
+  function ask({ socket, waiting, lose }, message, timeoutMs, { signal, acting } = {}) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(new BridgeFailure({ code: 'CANCELLED', message: 'the call was cancelled' })); return; }
       const id = `d${++nextId}`;
@@ -175,8 +187,8 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
           if (reply.ok) resolve(reply.data);
           else if (reply.error?.code === 'BROWSER_NOT_RUNNING') {
             // The host says whether the extension had the request. This host ends now.
-            const again = !acting || reply.error.data?.unsent === true;
-            reject(new BridgeFailure(again ? { ...NOT_RUNNING, again } : UNKNOWN_OUTCOME('Chrome or its extension closed during the action')));
+            const again = acting === false || reply.error.data?.unsent === true;
+            reject(new BridgeFailure(acting && !again ? UNKNOWN_OUTCOME('Chrome or its extension closed during the action') : { ...NOT_RUNNING, again }));
             lose();
           }
           else reject(new BridgeFailure(typeof reply.error === 'object' && reply.error ? reply.error : { code: 'UNKNOWN', message: String(reply.error || 'the browser refused the call') }));
@@ -196,7 +208,8 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
     let otherOne = null;
     for (let turn = 1; ; turn += 1) {
       const live = await connected(signal);
-      otherOne = checkProfile(message, live.versions.extension.profile) || otherOne;
+      // Only the consent outlives a repeat: a notice is about the profile that answered it.
+      otherOne = checkProfile(message, live.versions.extension.profile) || (otherOne?.accepted ? otherOne : null);
       const ms = turn > 1 ? Math.max(end - Date.now(), LEAST_MS) : deadlineMs;
       try {
         const data = await ask(live, { ...question, deadlineMs: ms }, ms + GRACE_MS, { signal, acting });
@@ -205,11 +218,15 @@ export function createBroker({ pipe, connect = net.connect, backMs = BACK_MS } =
     }
   }
 
+  const drop = () => { const last = link; link = null; last?.then(({ socket }) => socket.destroy(), () => {}); };
+
   return {
     request,
     async versions() { return (await connected()).versions; },
     async hostInfo() { return ask(await connected(), { op: 'host.info' }, HELLO_MS); },
-    close() { const last = link; link = null; last?.then(({ socket }) => socket.destroy(), () => {}); },
+    // Lets go of the connection; the next request makes a new one.
+    drop,
+    close() { closed = true; drop(); },
   };
 }
 

@@ -1057,6 +1057,21 @@ await alone('Chrome may stop the extension in the middle of any call: reading go
   assert.ok(fresh.length >= 6, `the log tells it: ${fresh.length}`);
 });
 
+await alone('a stopped extension leaves no debugger behind, and a crashed one comes back', async () => {
+  const steady = agent('steady');
+  const tabId = await steady.open('/clicks?crashed');
+  const attached = () => chrome.workerEval(chrome.extensionId, `chrome.debugger.getTargets().then((all) => all.some((one) => one.tabId === ${tabId} && one.attached))`);
+  assert.equal(await attached(), true);
+  await chrome.stopWorker(chrome.extensionId);
+  let left = true;
+  for (let i = 0; i < 40 && left; i += 1) { await sleep(200); left = await attached().catch(() => true); }
+  assert.equal(left, false, 'the bar over the page has gone');
+  assert.match(await steady.call('ax', { tabId }), /"First"/);
+  await chrome.crashExtension(chrome.extensionId);
+  await sleep(500);
+  assert.match(await steady.call('ax', { tabId }), /"First"/, 'back by itself');
+});
+
 await alone('the installer can reload the extension and sees that it happened', async () => {
   await chrome.developerMode();
   const before = (await broker.versions()).extension.loadedAt;
@@ -1064,7 +1079,7 @@ await alone('the installer can reload the extension and sees that it happened', 
   const asked = Date.now();
   assert.equal((await askAcrossVersions('extension.reload', PIPE)).ok, true);
   let loadedAt = 0;
-  for (let i = 0; i < 60 && !(loadedAt > asked); i += 1) { await sleep(300); broker.close(); loadedAt = await broker.versions().then(({ extension }) => extension.loadedAt, () => 0); }
+  for (let i = 0; i < 60 && !(loadedAt > asked); i += 1) { await sleep(300); broker.drop(); loadedAt = await broker.versions().then(({ extension }) => extension.loadedAt, () => 0); }
   assert.ok(before > 0 && loadedAt > asked, `loaded at ${before}, then at ${loadedAt}`);
 });
 

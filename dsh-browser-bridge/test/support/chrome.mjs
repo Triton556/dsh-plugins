@@ -79,7 +79,7 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
   function cdp(method, params = {}, sessionId, timeoutMs = 40000) {
     return new Promise((resolve, reject) => {
       const id = ++nextId;
-      const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout: ' + method)); }, timeoutMs);
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method} ${String(params.expression || '').replace(/\s+/g, ' ').slice(0, 160)}`)); }, timeoutMs);
       pending.set(id, { resolve, reject, timer, method });
       child.stdio[3].write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
     });
@@ -162,6 +162,14 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
     await cdp('ServiceWorker.stopAllWorkers', {}, await stopper);
   }
 
+  // Ends the process in which all parts of an extension run.
+  async function crashExtension(extensionId) {
+    const { targetId } = await cdp('Target.createTarget', { url: `chrome-extension://${extensionId}/options.html`, background: true });
+    await cdp('Page.crash', {}, await session(targetId), 1000).catch(() => {}); // nobody is left to answer
+    stopper = null;
+    await cdp('Target.closeTarget', { targetId }).catch(() => {});
+  }
+
   async function close({ keepProfile = false } = {}) {
     if (!exited) {
       try { child.stdio[3].write(JSON.stringify({ id: ++nextId, method: 'Browser.close' }) + '\0'); } catch {}
@@ -175,7 +183,7 @@ export async function startChrome({ extensionDir, nativeHost, visible = false, a
   }
 
   const version = (await cdp('Browser.getVersion')).product;
-  const chrome = { version, cdp, evaluate, targets, waitTarget, attach, session, pageEval, workerEval, developerMode, stopWorker, loadExtension, close, profile: userDataDir, onEvent: (fn) => listeners.add(fn) };
+  const chrome = { version, cdp, evaluate, targets, waitTarget, attach, session, pageEval, workerEval, developerMode, stopWorker, crashExtension, loadExtension, close, profile: userDataDir, onEvent: (fn) => listeners.add(fn) };
   if (extensionDir) chrome.extensionId = await loadExtension(extensionDir);
   return chrome;
 }

@@ -49,8 +49,6 @@ What must stay true:
   whatever reason, `letGo` clears it.
 - **A film is kept until it was fetched**, and no longer than some minutes after the last
   request or the end of its agent. A program that was stopped can ask for it again.
-- **The page that makes the file also wakes the worker** (`../backstage/`), so it stays when the last
-  film has gone.
 - **A film keeps the last picture of every short moment.** Taking every fourth picture lost the
   one before a pause, and with it what a click had done.
 - **The history is opened by the user alone**, in the options of the extension, where Chrome

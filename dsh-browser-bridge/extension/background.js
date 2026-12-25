@@ -1,7 +1,6 @@
 // DSH Browser Bridge: service worker entry. See ../DESIGN.md for the whole path.
 
 import { abilitySession } from './src/abilities/index.js';
-import { listenToBackstage, openBackstage } from './src/backstage/index.js';
 import { freeClipboard, holdClipboard, listenForCopies, watchFrames } from './src/clipboard.js';
 import { listenForComments } from './src/comments/index.js';
 import { configureDebugger, letGo, listenToChrome } from './src/debugger.js';
@@ -12,9 +11,13 @@ import * as owners from './src/owners.js';
 import { moveRequests } from './src/requests.js';
 import { forgetSnapshots } from './src/snapshot.js';
 import { forgetTargets } from './src/targets.js';
-import { quietly } from './src/util.js';
 
 const ALARM = 'dsh-bridge-keepalive';
+// Chrome may stop this worker at any time, and only an event starts it again. The alarm is the one
+// that comes for certain: with one a minute the bridge was silent for 58 s in a test. An extension
+// that was loaded as a folder may have it this often; Chrome would give a packed one 30 s.
+const WAKE_MS = 1000;
+const CARE_MS = 30000; // how often there is more to do than being awake
 
 configureDebugger({
   // A tab that was claimed again in the meantime is not the stopped agent's any more.
@@ -28,7 +31,6 @@ listenToChrome();
 listenForNewTabs();
 listenForComments();
 listenForCopies();
-listenToBackstage(keepAlive);
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   forgetSnapshots(tabId);
@@ -47,12 +49,12 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.storage.local.set({ loadedAt: Date.now() });
   connect();
 });
-// Chrome's shortest time. It only matters when the hidden page (src/backstage) is gone as well.
-chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+let caredAt = 0;
+chrome.alarms.create(ALARM, { periodInMinutes: WAKE_MS / 60000 });
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name !== ALARM) return;
+  if (alarm.name !== ALARM || Date.now() - caredAt < CARE_MS) return;
+  caredAt = Date.now();
   keepAlive();
-  quietly(openBackstage);
   await owners.ready();
   for (const tabId of await owners.releaseIdle()) await letGo(tabId);
 });

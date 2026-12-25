@@ -51,7 +51,7 @@ export function siteList(value, name) {
 const policyOf = (config) => ({ blockedSites: siteList(config.blockedSites, 'blockedSites'), readOnlySites: siteList(config.readOnlySites, 'readOnlySites') });
 
 async function statusText(broker, owner, policy, accept) {
-  const [status, versions, host] = [await broker.request({ op: 'status', owner, policy, accept }), await broker.versions(), await broker.hostInfo()];
+  const [status, versions, host] = [await broker.request({ op: 'status', owner, policy, accept }, { acting: false }), await broker.versions(), await broker.hostInfo()];
   return renderStatus(status, { plugin: VERSION, extension: versions.extension }, host);
 }
 
@@ -125,7 +125,7 @@ export function apply(ctx, config = {}) {
   ctx.on('agent/disposed', ({ agent } = {}) => {
     const id = agent && agent.session && agent.session.id;
     // Without a running browser there is nothing to release.
-    if (id) broker.request({ op: 'agent.end', args: { agent: id } }).catch(() => {});
+    if (id) broker.request({ op: 'agent.end', args: { agent: id } }, { acting: false }).catch(() => {});
     if (id) programs?.drop(id);
   });
 

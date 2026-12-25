@@ -32,7 +32,7 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | `plugin/comments.mjs` | Hands each comment of the user to one window of DSH |
 | `host/native-host.mjs` | Passes requests between DSH and the extension, and tells the extension whether DSH reaches it; no knowledge of pages |
 | `extension/src/host-link.js` | Messages in and out of the extension |
-| `extension/src/backstage/` | The hidden page that wakes the service worker and makes videos ([NOTES.md](extension/src/backstage/NOTES.md)) |
+| `extension/background.js` | What wakes the service worker, and who listens to Chrome |
 | `extension/src/commands.js` | What each request does; order within a tab; honest outcomes |
 | `extension/src/owners.js` | Who controls which tab; groups and badges |
 | `extension/src/policy.js` | Sites the user closed or made read-only, for pages, frames and redirects |
@@ -131,11 +131,17 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 19. **What is drawn anew is no news.** Many pages build a whole list again after every step. For
     programs an element counts as changed only when no equal one went away; the separate tools
     still get it, since they need the new references.
-20. **An agent does not notice that Chrome stopped the extension.** Chrome may do so at any moment
-    and the hidden page brings it back. The broker waits up to ten seconds for that, asks a reading
-    again, and sends an action once more only when it certainly never left. An action that was under
-    way stays `UNCERTAIN`: nobody knows how far it came. When the user has closed Chrome, one call
-    waits these ten seconds and the next ones do not.
+20. **An agent does not notice that Chrome stopped the extension.** Chrome may do so at any moment,
+    and an alarm every second brings it back. The host tells its clients when it ends. The broker
+    waits up to ten seconds for the next one, asks a reading again (only what its caller marks with
+    `acting: false`), and sends an action once more only when it certainly never left. An action
+    that was under way stays `UNCERTAIN`: nobody knows how far it came. When the user has closed
+    Chrome, one call waits these ten seconds and the next ones do not. A new worker first ends the
+    debugger sessions and the film page that the stopped one left.
+    Why Chrome stops it is told by the log of the host: `"event":"extension","fresh":true` means
+    that the worker was stopped, `false` that only the connection had ended, for the reason in
+    `ended`. A port to a native host keeps a worker alive, on Windows for hours. On one Mac with the
+    same Chrome 159 it ended about every 35 s, also in the middle of calls; the cause is not known.
 
 ## Facts about Chrome behind the code
 
@@ -172,7 +178,8 @@ Measured in Chrome 159, hidden and visible windows, December 2026.
 | Chrome still resolves an element that the page has thrown away | `isThere` in `resolveRef` |
 | Chrome turns an unpacked extension off when it reloads and developer mode is off | `developerMode` in the tests |
 | Lists that load while scrolling notice their end only when it comes into view in a drawn frame | `scrollToEnd` |
-| A service worker that Chrome has stopped starts only through an event. The port to a native host is no such event, and the host ends with the worker | `backstage/` |
+| A service worker that Chrome has stopped starts only through an event, and the native host ends with it. An alarm comes every second if the extension was loaded as a folder, and every 30 s at most if it was packed | `background.js` |
+| A hidden page (`chrome.offscreen`) that is open when the process of the extension crashes takes the whole extension down until somebody reloads it. Without one an alarm starts it again: 3 s in a test | So the page is there only while a film is made, and nothing else may rest on it |
 | macOS holds every call that opens a file in the download folder until the user has answered its question, and the call cannot be taken back | `plugin/files.mjs` |
 | `chrome.tabs.remove` waits for the answer to "Leave site?" | `close` |
 | Chrome gives an unloaded tab a new number | `tabMoved` |

@@ -7,11 +7,12 @@ the plugin. Why a line of code is as it is stands in the commits.
 
 **DSH Browser Bridge 2.3.0**, after a day of work on a Mac
 
-- Chrome may stop the extension at any moment. It is back within about a second instead of up to a
+- Chrome may stop the extension at any moment. It is back within a second or two instead of up to a
   minute, and agents go on reading without an error. An action that was under way is still reported
   as uncertain and never sent twice.
 - On a busy computer a click on a link could be answered with the old page, or without the file that
   came. It now waits for the page itself.
+- After such a stop Chrome's bar about the debugger no longer stays over a page nobody works in.
 - The log says why a connection ended.
 - A file that macOS does not let DSH take from Downloads gives a clear message after five seconds,
   instead of a program that hangs for three minutes.

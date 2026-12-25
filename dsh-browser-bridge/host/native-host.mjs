@@ -241,7 +241,9 @@ export function startHost({ address, log = () => {}, stdin, stdout, firstLineMs 
     log('stop', { reason });
     for (const entry of waiting.values()) refuse(entry.client, entry.id, 'BROWSER_NOT_RUNNING', 'Chrome closed the extension while it was working', 'Read the tab before you repeat an action.');
     waiting.clear();
-    for (const client of clients) client.socket.end();
+    // The clients hear of it and send nothing more here. What was on its way already is answered as
+    // never sent on, so they stay connected for a moment.
+    for (const client of clients) answer(client, { type: 'over' });
     if (server) server.close(); // removes our own socket file as well
     setTimeout(() => { for (const client of clients) client.socket.destroy(); finish(reason); }, 200);
   }

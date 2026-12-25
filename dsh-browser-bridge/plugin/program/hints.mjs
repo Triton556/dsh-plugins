@@ -90,7 +90,7 @@ export const HINTS = {
   DOWNLOAD_FAILED: () => 'Say so to the user, or try the link once more.',
   USER_COMMENTING: () => `${NOTHING} Work in another tab, or wait: await pause(10000), then try again. Do not reload the page: the comment would be lost.`,
   // --- the connection ---
-  BROWSER_NOT_RUNNING: () => 'It did not come back within ten seconds. Ask the user to open Chrome, or to switch the extension on in chrome://extensions.',
+  BROWSER_NOT_RUNNING: () => 'Ask the user to open Chrome, or to switch the extension on in chrome://extensions.',
   BROWSER_CHANGED: () => 'inspect(await browser.status()) tells what has changed. Ask the user which Chrome profile to use.',
   BRIDGE_DENIED: () => 'Show the user the output of: node dsh-browser-bridge/setup.mjs check',
   PROTOCOL_MISMATCH: () => 'The user has to press Reload on DSH Browser Bridge in chrome://extensions and restart DSH.',

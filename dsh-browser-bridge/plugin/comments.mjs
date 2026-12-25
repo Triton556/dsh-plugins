@@ -7,7 +7,7 @@ const LENT_MS = 15000;
 export function createCommentDesk(broker, { policy, lentMs = LENT_MS, now = Date.now } = {}) {
   const lent = new Map();     // id -> until when it belongs to the window that asked first
   const arrived = new Set();  // in a message box; the extension may still have it
-  const ask = (done) => broker.request({ op: 'comments', policy, args: { done } }, { deadlineMs: 5000 });
+  const ask = (done) => broker.request({ op: 'comments', policy, args: { done } }, { acting: false, deadlineMs: 5000 });
   return {
     // A window that closes before it has shown a comment never says so, hence the time limit.
     async take() {

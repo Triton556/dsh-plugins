@@ -7,6 +7,7 @@
 
 import { BridgeError } from './errors.js';
 import { forgetRequests, noteRequest } from './requests.js';
+import { quietly } from './util.js';
 
 const PROTOCOL = '1.3';
 export const IDLE_DETACH_MS = 60000;
@@ -160,7 +161,15 @@ async function open(tabId) {
   return tab;
 }
 
+// Chrome keeps the sessions of a worker that it has stopped, and nobody else would ever end them: the
+// bar would stay over the page, and the user's own file buttons would stay held back.
+const leftovers = (async () => {
+  const targets = await quietly(() => chrome.debugger.getTargets()) || [];
+  await Promise.all(targets.filter((one) => one.attached && one.tabId).map(({ tabId }) => quietly(() => chrome.debugger.detach({ tabId }))));
+})();
+
 async function start(tab) {
+  await leftovers;
   try { await chrome.debugger.attach({ tabId: tab.tabId }, PROTOCOL); }
   catch (error) {
     // "Already attached": the service worker restarted while Chrome kept the session.
