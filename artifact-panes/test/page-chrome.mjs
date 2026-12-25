@@ -91,6 +91,8 @@ it('a new version keeps what the user filled in, and nothing that the page did',
   await user.press('#tick'); await user.press('summary'); await user.press('#name');
   await sleep(1600); // not in the middle of a word
   await user.show(form(2));
+  // The cursor comes a few frames after the page: nothing hidden can take the focus.
+  for (let i = 0; i < 40 && await user.ask('document.activeElement.id') !== 'name'; i += 1) await sleep(50);
   assert.deepEqual(await user.ask('[document.querySelector("p").textContent, document.getElementById("name").value, tick.checked, document.querySelector("details").open, page.value, seen.textContent, document.activeElement.id]'),
     ['Version 2', 'Anna', true, true, 'by the page 2', 'Hello Anna', 'name']);
   await user.type('!');
