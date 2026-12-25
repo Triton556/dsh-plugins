@@ -29,8 +29,12 @@ What must stay true:
 - **The paint fits the picture.** Everything is measured before and after it is taken (`scene`). If
   the page moved or a field was filled meanwhile, it is taken once more, then not at all. On a
   page zoomed with two fingers the places are those of the visible part.
-- **Only what lies on top is left unpainted**: the dialog the user pointed into, where it really
-  covers the fields and nothing shines through (`covers`).
+- **In doubt it is painted.** `shown` cuts a place down only by what really clips it: not by html
+  and body, whose overflow belongs to the window, and not in a direction that is open. Text that
+  runs out of an editor, code editors and boxes that look like a select count as fields.
+- **Only what lies on top is left unpainted** (`covering`, `hides`): whatever the chosen place stands
+  in, a dialog, a menu, a header, if its background is solid and the browser finds it above the
+  field at five points. Else the user would see nothing but grey.
 - **The box is made transparent for the picture, never hidden**: it keeps the focus, and the first
   letters go into the note. A picture that fails or takes too long costs nothing but itself.
 - **The card draws the picture on a canvas.** As an image many sites would refuse it (`img-src`).

@@ -206,24 +206,44 @@
   // in fields and frames is painted over, unless the user pointed at that very one.
   const PICTURE_MS = 600; // for each of two tries; usually Chrome needs less than 100
   const clearly = (seen) => { for (const id of ['bar', 'card', 'tag']) $(id).style.filter = seen ? '' : 'opacity(0)'; $('box').style.background = seen ? '' : 'none'; };
-  // A date or number that is not finished has no value yet, but it is on the screen.
-  const holds = (e) => e.matches(FRAMES.join()) || (e.matches('input')
-    ? !/^(button|submit|reset|checkbox|radio|range|color|image|hidden)$/.test(e.type) && (e.value || e.validity.badInput)
-    : isField(e) && ((e.value || e.innerText || '').trim() || e.querySelector('img,canvas,video')));
   // Login boxes and password managers like to live in closed trees.
   const anyRoot = (e) => (e !== host && e instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(e) : null);
-  const above = (e) => e.parentElement || e.getRootNode().host;
+  const above = (e) => e.assignedSlot || e.parentElement || e.getRootNode().host || null; // as it is drawn
+  const lineage = (e) => { const all = []; for (let up = e; up; up = above(up)) all.push(up); return all; };
+  // Code editors keep a tiny hidden field, and the text stands beside it. The same in boxes that
+  // look like a select: the chosen value stands beside an empty field.
+  const CODE = '.monaco-editor,.CodeMirror,.cm-editor,.ace_editor';
+  const isChooser = (e) => e.matches('input') && e.matches('[role=combobox],[aria-autocomplete]');
+  const chooser = (e) => lineage(e).slice(1, 5).filter((up) => up.getBoundingClientRect().height <= 64).pop() || e;
+  // A date or number that is not finished has no value yet, but it is on the screen.
+  const holds = (e) => e.matches(FRAMES.join()) || e.matches(CODE) || (e.matches('input')
+    ? !/^(button|submit|reset|checkbox|radio|range|color|image|hidden)$/.test(e.type) && (e.value || e.validity.badInput || (isChooser(e) && chooser(e).innerText.trim()))
+    : isField(e) && ((e.value || e.innerText || '').trim() || e.querySelector('img,canvas,video')));
+
   const edges = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
   const common = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
   const real = (r) => r.right - r.left >= 1 && r.bottom - r.top >= 1;
-  // The part of a field that its scrolling and clipping ancestors let through. An ancestor clips
-  // only what is placed in it: a fixed thing nobody, an absolute one its positioned ancestors.
+  function spread(e) {
+    const r = edges(isChooser(e) ? chooser(e) : e);
+    if (!e.isContentEditable) return r;
+    return { ...r, right: Math.max(r.right, r.left + e.scrollWidth), bottom: Math.max(r.bottom, r.top + e.scrollHeight) }; // its text may run out of it
+  }
+  const ON_TOP = ':modal,:popover-open,:fullscreen'; // nobody clips these
+  // The part of a thing that its scrolling and clipping ancestors let through. In doubt more, for
+  // what is left out here stays visible in the picture.
   function shown(e) {
-    let r = edges(e); let place = getComputedStyle(e).position;
-    for (let up = above(e); up && place !== 'fixed'; up = above(up)) {
+    let r = spread(e); let place = getComputedStyle(e).position;
+    // What html says about overflow belongs to the window; if it says nothing, what body says.
+    const page = getComputedStyle(document.documentElement);
+    const ofTheWindow = [document.documentElement, ...(page.overflowX === 'visible' && page.overflowY === 'visible' ? [document.body] : [])];
+    for (let up = e; !up.matches(ON_TOP) && place !== 'fixed';) {
+      up = above(up);
+      if (!up || ofTheWindow.includes(up)) break;
       const look = getComputedStyle(up);
-      if (place === 'absolute' && look.position === 'static') continue;
-      if (look.overflowX !== 'visible' || look.overflowY !== 'visible') r = common(r, edges(up));
+      if (/^(contents|inline)$/.test(look.display) || (place === 'absolute' && look.position === 'static')) continue;
+      const box = edges(up);
+      if (look.overflowX !== 'visible') r = { ...r, left: Math.max(r.left, box.left), right: Math.min(r.right, box.right) };
+      if (look.overflowY !== 'visible') r = { ...r, top: Math.max(r.top, box.top), bottom: Math.min(r.bottom, box.bottom) };
       place = look.position;
     }
     return r;
@@ -233,22 +253,52 @@
     if (!real(h)) return [r];
     return [{ ...r, bottom: h.top }, { ...r, top: h.bottom }, { ...r, top: h.top, bottom: h.bottom, right: h.left }, { ...r, top: h.top, bottom: h.bottom, left: h.right }].filter(real);
   };
-  // What covers fields is not painted over with them: the dialog the user pointed into, and the
-  // chosen thing itself. Only where it really is on top, and nothing shines through.
-  const solid = (e) => /^rgb\(|, 1\)$/.test(getComputedStyle(e).backgroundColor) && getComputedStyle(e).opacity === '1';
-  function covers(top, r) {
-    const c = common(r, edges(top)); if (!real(c) || !solid(top)) return false;
-    return [[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]].every(([x, y]) => {
-      const hit = at(c.left + (c.right - c.left) * x, c.top + (c.bottom - c.top) * y);
-      return !hit || top.contains(hit);
+
+  // What covers fields is not painted over with them: a dialog, a menu, a header, a button over a
+  // map. Everything the chosen place stands in may be one, if nothing shines through it.
+  const pixel = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+  function opaque(colour) { // in whatever way it is written
+    pixel.clearRect(0, 0, 1, 1); pixel.fillStyle = '#0000'; pixel.fillStyle = colour; pixel.fillRect(0, 0, 1, 1);
+    return pixel.getImageData(0, 0, 1, 1).data[3] === 255;
+  }
+  function covering(element) {
+    const all = lineage(element).filter((e) => e !== document.body && e !== document.documentElement);
+    const clear = all.findLastIndex((e) => { const look = getComputedStyle(e); return look.opacity !== '1' || look.filter !== 'none' || look.maskImage !== 'none' || look.mixBlendMode !== 'normal' || look.clipPath !== 'none'; });
+    return all.slice(clear + 1).filter((e) => opaque(getComputedStyle(e).backgroundColor)).map((e) => {
+      const look = getComputedStyle(e); const r = shown(e);
+      const round = Math.max(...['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].map((corner) => { const size = parseFloat(look[`border${corner}Radius`]) || 0; return look[`border${corner}Radius`].includes('%') ? (size / 100) * Math.max(r.right - r.left, r.bottom - r.top) : size; }));
+      const inset = Math.min(round * 0.3, (r.right - r.left) / 2, (r.bottom - r.top) / 2); // beside a round corner one sees through
+      return { e, onTop: all.some((one) => one.matches(ON_TOP)), r: { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset } };
     });
   }
+  function under(x, y) {
+    let found = null;
+    for (let tree = document; tree;) {
+      const next = tree.elementsFromPoint(x, y).find((e) => e !== host);
+      if (!next || next === found) break;
+      found = next; tree = anyRoot(next);
+    }
+    return found;
+  }
+  // Is the cover above the field, there where both are? Things that take no pointer are not found.
+  function hides(cover, field, r) {
+    const c = common(common(r, cover.r), { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    if (!real(c)) return false;
+    const line = lineage(field);
+    if (line.includes(cover.e)) return false;
+    if (!(cover.onTop && !line.some((e) => e.matches(ON_TOP))) && (getComputedStyle(field).pointerEvents === 'none' || line.some((e) => e.inert))) return false;
+    return [[0.5, 0.5], [0.08, 0.08], [0.92, 0.08], [0.08, 0.92], [0.92, 0.92]].every(([x, y]) => {
+      const hit = under(c.left + (c.right - c.left) * x, c.top + (c.bottom - c.top) * y);
+      return hit && lineage(hit).includes(cover.e);
+    });
+  }
+
   // Everything as it lies on the screen now. A page zoomed with two fingers shows a part of itself.
   function scene(element) {
-    const tops = [element.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true],[popover]'), element].filter(Boolean);
-    const hidden = treesIn(document, anyRoot).flatMap((tree) => [...tree.querySelectorAll(`${FIELD},${FRAMES.join()}`)])
-      .filter((e) => e !== element && holds(e) && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
-      .flatMap((e) => tops.filter((top) => !top.contains(e)).reduce((parts, top) => parts.flatMap((r) => (covers(top, r) ? without(r, edges(top)) : [r])), [shown(e)].filter(real)));
+    const fields = treesIn(document, anyRoot).flatMap((tree) => [...tree.querySelectorAll(`${FIELD},${FRAMES.join()},${CODE}`)])
+      .filter((e) => e !== element && holds(e) && (isChooser(e) ? chooser(e) : e).checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+    const covers = fields.length ? covering(element) : [];
+    const hidden = fields.flatMap((e) => covers.reduce((parts, cover) => parts.flatMap((r) => (hides(cover, e, r) ? without(r, cover.r) : [r])), [shown(e)].filter(real)));
     const { scale, offsetLeft, offsetTop } = visualViewport;
     const inView = (r) => ({ x: Math.round(r.left - offsetLeft), y: Math.round(r.top - offsetTop), width: Math.round(r.right - r.left), height: Math.round(r.bottom - r.top) });
     return { rect: inView(edges(element)), blank: hidden.map(inView), view: { width: innerWidth / scale, height: innerHeight / scale } };

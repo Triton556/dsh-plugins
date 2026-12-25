@@ -59,6 +59,13 @@ Object.assign(PAGES, {
   '/private': `<body style="margin:20px;background:#fff"><button id=red style="width:100px;height:40px;background:#f00;border:0"></button><input id=name value="hunter2" style="display:block;width:200px;height:30px;margin:10px 0;background:#0f0;border:0"><input id=empty placeholder="Your name" style="display:block;width:200px;height:30px;margin:10px 0;background:#00f;border:0"><iframe src=/pay style="width:200px;height:40px;border:0"></iframe>`,
   // Filled fields are red and nothing else is, so one red point in a picture is a leak.
   '/leaks': `<style>body{margin:20px;background:#fff}input,textarea{display:block;width:200px;height:30px;border:0;margin:6px 0;background:#f00;color:#f00}button{display:block;width:120px;height:30px;margin:6px 0;border:0;background:#fff}#list{height:60px;width:220px;overflow:auto}dialog{border:0;padding:20px;background:#fff}</style><button id=place>Place</button><div id=closed></div><div id=framed></div><div id=list>${'<input value=x>'.repeat(9)}</div><button id=below>Below</button><p style="height:1500px"></p><script>const inner=(host,html)=>{host.attachShadow({mode:'closed'}).innerHTML='<style>input,iframe{display:block;width:200px;height:30px;border:0;background:#f00}</style>'+html};inner(closed,'<input value=4111>');inner(framed,'<iframe srcdoc="<body bgcolor=red>"></iframe>');function late(){const e=document.createElement('input');e.style.background='#fff';place.after(e);addEventListener('click',()=>setTimeout(()=>{e.value='late';e.style.background='#f00'},30),{once:true,capture:true});addEventListener('mousedown',()=>setTimeout(()=>{e.value='late';e.style.background='#f00'},30),{once:true,capture:true})}function over(){const t=document.createElement('textarea');t.value='x';t.style='position:absolute;left:20px;top:20px;width:400px;height:300px';document.body.append(t);const d=document.createElement('dialog');d.innerHTML='<button id=yes>Yes</button>';document.body.append(d);d.showModal()}</script>`,
+  // Red is what stands in fields, green the place the user points at.
+  ...Object.fromEntries(Object.entries({
+    window: '<style>html{height:100%;overflow-y:scroll}body{height:100%}</style><p style="height:900px"></p><p id=place>Place</p><input value=x>',
+    beside: '<p id=place>Place</p><div style="height:12px;overflow-x:clip"><input value=x></div><div contenteditable style="width:200px;height:20px"><img style="width:200px;height:60px;background:#f00;display:block"></div><p style="height:44px"></p><div class=CodeMirror style="width:200px;height:30px"><textarea style="width:1px;height:1px"></textarea><pre style="background:#f00;margin:0;height:30px">code</pre></div><div style="width:200px;height:30px"><b style="display:block;background:#f00;height:28px">Red</b><input role=combobox style="width:2px;height:1px"></div>',
+    cover: '<textarea style="width:500px;height:300px">x</textarea><div role=dialog style="position:fixed;inset:0"><div style="margin:40px;width:300px;height:160px;background:oklch(1 0 0);border-radius:12px"><p id=place>Place</p></div></div>',
+    shine: '<textarea style="width:500px;height:300px">x</textarea><div style="position:fixed;inset:0;opacity:.5"><div style="margin:40px;width:300px;height:160px;background:#fff"><p id=place>Place</p></div></div>',
+  }).map(([name, html]) => [`/paint-${name}`, `<style>body{margin:20px;background:#fff}input,textarea{display:block;width:200px;height:30px;border:0;padding:0;background:#f00;color:#f00}#place{background:#0b0;width:120px;margin:10px 0}</style>${html}`])),
   '/modal': `<h1>Modal</h1><input id=field><button id=also onclick="hit++">Also</button><dialog id=second>Second</dialog><dialog id=own><button id=inside>Inside</button></dialog><script>hit=0;own.showModal()</script>`,
 });
 // Pages of the clipboard. A frame of another site stands for an advertisement.
@@ -726,6 +733,23 @@ it('a picture leaks nothing: closed trees, zoom, movement, late values, lists an
   const seen = await Promise.all(pictures.map((picture) => (picture ? count(picture) : null)));
   for (const [i, one] of seen.entries()) assert.ok(!one || one.red < 20, `picture ${i + 1}: ${JSON.stringify(seen)}`);
   assert.ok(seen[4].grey < 0.75, `the dialog is not painted over: ${JSON.stringify(seen[4])}`);
+}));
+
+it('a picture is painted where fields show, and nowhere else', () => ownChrome('paint', async ({ browser, link, ready }) => {
+  await ready();
+  const seen = {};
+  for (const name of ['window', 'beside', 'cover', 'shine']) {
+    const user = await person(`/paint-${name}`, browser);
+    await user.page('place.scrollIntoView({ block: "center" })');
+    await user.press();
+    await user.clickOn('#place'); await user.write('x');
+    for (let i = 0; i < 30 && !(await user.box('picture'))?.wide; i += 1) await sleep(100);
+    await user.save();
+    const [{ picture }] = await user.comments(1, link);
+    seen[name] = await browser.workerEval(user.extension, `(async () => { const image = await createImageBitmap(await (await fetch(${JSON.stringify(picture)})).blob()); const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d'); canvas.drawImage(image, 0, 0); const { data } = canvas.getImageData(0, 0, image.width, image.height); let red = 0; let green = 0; for (let i = 0; i < data.length; i += 4) { if (data[i] - data[i + 1] > 90 && data[i] - data[i + 2] > 90) red += 1; if (data[i + 1] - data[i] > 90 && data[i + 1] - data[i + 2] > 90) green += 1; } return [red, green]; })()`);
+    await user.leave();
+  }
+  for (const [name, [red, green]] of Object.entries(seen)) { assert.ok(red < 20, `${name}: ${JSON.stringify(seen)}`); assert.ok(name === 'shine' || green > 500, `${name}: ${JSON.stringify(seen)}`); }
 }));
 
 it('a comment is written in a dialog that holds the focus, and the page hears nothing of it', async () => {
