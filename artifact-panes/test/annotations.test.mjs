@@ -56,7 +56,13 @@ const settle = async (rounds = 6) => { for (let i = 0; i < rounds; i += 1) { flu
 
 // ---- the artifact frame and the right panel it lives in -------------------
 const posted = [];
-const frameWin = { postMessage: (msg) => { posted.push(msg); } };
+// The page says where a place is now; `drift` lets it move from one question to the next.
+let drift = 0;
+let asked = 0;
+const frameWin = { postMessage: (msg) => {
+  if (msg.type === 'dsh-where') { asked += 1; for (const fn of [...listeners.message]) fn({ data: { type: 'dsh-where', id: msg.id, rect: { x: 10, y: 20 + drift * asked, w: 160, h: 36 } }, source: frameWin }); return; }
+  posted.push(msg);
+} };
 const fakeFrame = {
   contentWindow: frameWin,
   getBoundingClientRect: () => ({ left: 1000, top: 120, width: 400, height: 800, right: 1400, bottom: 920 }),
@@ -413,6 +419,20 @@ byText(tree, 'Save')[0].props.onClick();
 await settle();
 assert.deepEqual(captures, [['sess-1', 'sess-1']], 'the normal same-chat capture still runs');
 assert.equal(latest()['sess-1'].at(-1).screenshot, 'synthetic-sess-1.png');
+{
+  // The user scrolls on while the picture is taken: then it shows another place.
+  const calls = [];
+  const { fetch } = globalThis;
+  globalThis.fetch = async (url, options) => { calls.push(options?.method + ' ' + url.split('?')[0]); return url === '/artifact-panes/screenshot' ? { json: async () => ({ ok: true, path: 'of-another-place.png' }) } : {}; };
+  drift = 30;
+  tree = openFixtureNote('A note, then a scroll');
+  byText(tree, 'Save')[0].props.onClick();
+  await settle();
+  assert.deepEqual([latest()['sess-1'].at(-1).note, latest()['sess-1'].at(-1).screenshot], ['A note, then a scroll', '']);
+  assert.deepEqual(calls, ['POST /artifact-panes/screenshot', 'DELETE /artifact-panes/shot', 'POST /artifact-panes/screenshot', 'DELETE /artifact-panes/shot']);
+  drift = 0;
+  globalThis.fetch = fetch;
+}
 console.log('PASS: visible strip, origin session, delayed capture guard and same-chat capture');
 
  
@@ -482,6 +502,24 @@ for (const glyph of ['svg rect', '_continueIcon']) {
   let stopped = false;
   for (const fn of documentListeners.click) fn({ target: button, preventDefault() {}, stopPropagation() { stopped = true; } });
   assert.equal(stopped, false, glyph);
+}
+{
+  // The box is empty, so the button is grey. Writing the block switches it on before Chrome sends
+  // the click of the same press: that one must not send as well.
+  const button = new globalThis.Element(seats.main);
+  Object.assign(button, { disabled: true, querySelector: () => null });
+  const say = (type, more) => { let stopped = false; for (const fn of documentListeners[type]) fn({ target: button, button: 0, preventDefault() {}, stopPropagation() { stopped = true; }, ...more }); return stopped; };
+  let presses = 0;
+  button.click = () => { presses += 1; };
+  const { main } = drafts; drafts.main = '';
+  const waitingNow = latest().main;
+  say('pointerdown'); say('pointerup');
+  button.disabled = false;
+  assert.equal(say('click'), true, 'the second half of the press is taken');
+  flushTimers();
+  assert.equal(presses, 1);
+  assert.deepEqual(latest().main, waitingNow, 'this DSH did nothing, so it waits on');
+  drafts.main = main;
 }
 enter({ ctrlKey: true });
 const written = drafts.main;

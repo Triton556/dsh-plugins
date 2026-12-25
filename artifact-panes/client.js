@@ -489,19 +489,21 @@ const textOf = (draft) => String((draft && typeof draft === 'object' ? draft.tex
 // as text. find(text): { start, end, items } of a block in a text, or null. strip(text): the text
 // without blocks and what is left of them. lead(items): words for a message without any.
 function createOutbox({ items, sent, encode, find, strip, lead, later = (fn, ms) => setTimeout(fn, ms) }) {
-  let going = false;
+  let stage = ''; // 'waiting' for something that belongs to the message, then 'sending'
 
   // The words around a block, which stands in the draft as plain text when the user brought an
   // earlier message back with the arrow key.
   const wordsAround = (text, block) => [text.slice(0, block.start), text.slice(block.end)].map((part) => part.trim()).filter(Boolean).join('\n\n');
 
   return {
-    get going() { return going; },
+    // While this is not empty the box belongs to the message on its way: a second press would come
+    // when DSH has already made "Stop" of the same button.
+    get stage() { return stage; },
 
     // False: this press is no message that could take them along, so DSH gets it untouched. A
     // command would read the block as its argument: "/plan off" switched the plan mode on.
     takes(box) {
-      if (going || !items().length || box.busy()) return false;
+      if (stage || !items().length || box.busy()) return false;
       const draft = box.read();
       return !(draft && draft.command) && !textOf(draft).trimStart().startsWith('/');
     },
@@ -509,13 +511,21 @@ function createOutbox({ items, sent, encode, find, strip, lead, later = (fn, ms)
     // DSH keeps every draft on the disk. Reloaded in the middle of a message it brings the block
     // back as words; what waits is kept elsewhere.
     tidy(box) {
-      if (going || box.busy()) return;
+      if (stage || box.busy()) return;
       const text = textOf(box.read());
       if (strip(text) !== text) box.write(strip(text));
     },
 
     // box: { read, write, busy }, the draft as DSH offers it. press(): the user's press again.
-    send(box, press, { begin = () => {}, end = () => {} } = {}) {
+    // ready: a promise to wait for first. changed(): the stage is another one.
+    send(box, press, { ready, changed = () => {} } = {}) {
+      const enter = (next) => { stage = next; changed(); };
+      if (!ready) { this.go(box, press, enter); return; }
+      enter('waiting');
+      ready.then(() => this.go(box, press, enter));
+    },
+
+    go(box, press, enter) {
       const before = box.read();
       const text = textOf(before);
       const old = find(text);
@@ -526,11 +536,10 @@ function createOutbox({ items, sent, encode, find, strip, lead, later = (fn, ms)
       const whole = `${words}\n\n${encode(all)}`;
       // Quotes and references of the draft stay what they are: the block only follows them.
       const next = old || !before || typeof before !== 'object' ? whole : { ...before, text: whole };
-      going = true;
-      begin();
+      enter('sending');
       box.write(next);
       const written = textOf(box.read());
-      const finish = () => { going = false; end(); };
+      const finish = () => enter('');
       // The box does not take it. Then the words go alone, and what waits goes on waiting.
       if (!find(written)?.items.some((item) => known.has(item.id))) { box.write(before); finish(); press(); return; }
 
@@ -1211,6 +1220,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
       '.dsh-ann-inline{display:flex;align-items:center;align-self:stretch;min-width:0}',
       // For a blink the block for the agent stands in the draft. The user need not see it.
       '[data-dsh-annotations="sending"] [data-input-scroll] [contenteditable]{height:var(--dsh-ann-draft);min-height:0;overflow:hidden;color:transparent!important;caret-color:transparent!important}',
+      '[data-dsh-annotations="waiting"] [data-input-scroll] [contenteditable]{opacity:.5;caret-color:transparent!important}',
       // Inside the scrolling box it stays on top while the text moves under it.
       '[data-input-scroll]>.dsh-ann-inline{position:sticky;top:0;z-index:2;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-1,#fff))}',
       '.dsh-ann-chip{position:relative;overflow:hidden;isolation:isolate;display:inline-flex;align-items:center;gap:6px;max-width:100%;height:26px;box-sizing:border-box;padding:0 10px;',
@@ -1753,6 +1763,13 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         }
         if (data.type === 'dsh-annotation-highlight') {
           highlightAnnotation(data.id);
+          return;
+        }
+        if (data.type === 'dsh-where') {
+          var place = targetOf({ selector: String(data.selector || ''), tag: String(data.tag || ''), text: String(data.text || '') });
+          var r = place && place.getBoundingClientRect();
+          var there = r && r.width > 0 && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
+          parent.postMessage({ type: 'dsh-where', id: data.id, rect: there ? { x: r.left, y: r.top, w: r.width, h: r.height } : null }, '*');
           return;
         }
         if (data.type !== 'dsh-pick') return;
@@ -2981,6 +2998,46 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
       return '/artifact-panes/shot?path=' + encodeURIComponent(path) + '&sessionId=' + encodeURIComponent(sessionId);
     }
 
+    // Where the place of a card is now; null when it is gone. The user scrolls on, and pages change.
+    function whereIs({ snapshot = {}, source, path }) {
+      const panel = findOpenRightPanel();
+      if (snapshot.localRect && annotationFrames(panel).length && (!source || !source.isConnected || source.getAttribute('data-dsh-annotation-frame') === 'artifact')) {
+        const frame = annotationFrames(panel).find((one) => one === source || one.getAttribute('data-dsh-annotation-path') === path);
+        if (!frame) return Promise.resolve(null);
+        return new Promise((done) => {
+          const id = Math.random();
+          const end = (rect) => {
+            window.removeEventListener('message', hear); clearTimeout(timer);
+            const at = frame.getBoundingClientRect();
+            done(rect ? { x: Math.round(at.left + Number(rect.x)), y: Math.round(at.top + Number(rect.y)), w: Math.round(Number(rect.w)), h: Math.round(Number(rect.h)) } : null);
+          };
+          const hear = (event) => { if (event.source === frame.contentWindow && event.data && event.data.type === 'dsh-where' && event.data.id === id) end(event.data.rect); };
+          const timer = setTimeout(() => end(null), 500);
+          window.addEventListener('message', hear);
+          frame.contentWindow.postMessage({ type: 'dsh-where', id, selector: snapshot.selector, tag: snapshot.tag, text: String(snapshot.text || '').slice(0, 80) }, '*');
+        });
+      }
+      let element = source && source.isConnected ? source : null;
+      try { const found = element ? [] : panel.querySelectorAll(snapshot.selector); if (found.length === 1) element = found[0]; } catch (e) { /* no such place */ }
+      const r = element && element.getBoundingClientRect();
+      return Promise.resolve(r && r.width ? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } : null);
+    }
+
+    // Taking it needs a second or two. If the place has moved meanwhile, the picture shows another
+    // one: once more, then none.
+    async function photograph(current, sessionId) {
+      for (let i = 0; i < 2; i += 1) {
+        const at = await whereIs(current);
+        if (!at || !canCaptureAnnotation(current)) return '';
+        const path = await captureAnnotationScreenshot(at, { sessionId });
+        if (!path) return '';
+        const now = canCaptureAnnotation(current) && await whereIs(current);
+        if (now && ['x', 'y', 'w', 'h'].every((side) => Math.abs(now[side] - at[side]) <= 2)) return path;
+        deletePicture(sessionId, path);
+      }
+      return '';
+    }
+
     async function captureAnnotationScreenshot(rect, options) {
       const preview = !!(options && options.preview);
       try {
@@ -3170,7 +3227,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
 
       const openPopover = React.useCallback(() => {
         const el = chipRef.current;
-        if (!el || typeof window === 'undefined') return;
+        if (!el || typeof window === 'undefined' || outboxOf(sessionId).stage) return;
         const button = el.querySelector('button');
         const rect = (button || el).getBoundingClientRect();
         const width = 340;
@@ -3178,7 +3235,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         const bottom = Math.max(8, window.innerHeight - rect.top + 8);
         setPopoverPos({ left, bottom });
         setOpen(true);
-      }, []);
+      }, [sessionId]);
 
       const scheduleChipOpen = React.useCallback(() => {
         // First the chip fills, then the list opens. A press on it while it fills changes nothing.
@@ -3243,7 +3300,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
             : Array.from(box.children).find((one) => one !== host && !one.matches('[data-composer-overlay]'));
           if (host.nextElementSibling !== first) box.insertBefore(host, first);
           // Also for a box that DSH has drawn anew while a message is on its way.
-          seat.setAttribute('data-dsh-annotations', outboxOf(sessionId).going ? 'sending' : '');
+          seat.setAttribute('data-dsh-annotations', outboxOf(sessionId).stage);
           align(scroll, card);
           chipRef.current = host;
           setInlineHost((prev) => (prev === host ? prev : host));
@@ -3305,23 +3362,25 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
       }), [getDraft, setDraft, busy]);
       const outbox = outboxOf(sessionId);
       const sendWithAnnotations = React.useCallback((press) => {
+        if (outbox.stage) return;
         // What stands in an open card of a waiting annotation goes along.
         window.dispatchEvent(new CustomEvent('dsh-annotation-flush'));
-        if (savingPictures.size) { picturesSaved().then(() => { savingPictures.clear(); sendWithAnnotations(press); }); return; }
         setOpen(false);
-        const mark = (sending) => {
-          const seat = ownSeat();
-          const text = seat && seat.querySelector('[contenteditable="true"]');
-          if (sending && text) seat.style.setProperty('--dsh-ann-draft', text.getBoundingClientRect().height + 'px');
-          if (seat && (sending || seat.hasAttribute('data-dsh-annotations'))) seat.setAttribute('data-dsh-annotations', sending ? 'sending' : '');
-        };
         const pass = () => {
           passingRef.current = true;
           try { press(); } catch (e) { /* DSH says it itself */ }
           passingRef.current = false;
         };
         if (!outbox.takes(box)) { pass(); return; }
-        outbox.send(box, pass, { begin: () => mark(true), end: () => mark(false) });
+        outbox.send(box, pass, {
+          ready: savingPictures.size ? picturesSaved().then(() => savingPictures.clear()) : null,
+          changed: () => {
+            const seat = ownSeat();
+            const text = seat && seat.querySelector('[contenteditable="true"]');
+            if (outbox.stage === 'sending' && text) seat.style.setProperty('--dsh-ann-draft', text.getBoundingClientRect().height + 'px');
+            if (seat && (outbox.stage || seat.hasAttribute('data-dsh-annotations'))) seat.setAttribute('data-dsh-annotations', outbox.stage);
+          },
+        });
       }, [box, outbox]);
       // "Send" in the list is the button of DSH, only nearer. DSH switches it off while a file is on
       // its way, and then this one does nothing either.
@@ -3335,6 +3394,8 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
 
       React.useEffect(() => {
         if (typeof document === 'undefined') return undefined;
+        // The user may have gone to another chat before the picture was there.
+        const again = (element, press) => () => (element.isConnected === false ? submit() : press());
         const onKey = (event) => {
           if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return;
           if (passingRef.current || !itemsRef.current.length) return;
@@ -3343,6 +3404,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
           const composer = ownSeat();
           if (!composer || !composer.contains(target)) return;
           if (!target.closest('[contenteditable="true"]')) return;
+          if (outbox.stage) { event.preventDefault(); event.stopPropagation(); return; }
           // In an open @ or / menu this Enter takes the marked row.
           if (composer.querySelector('[data-trigger-menu] [aria-selected="true"]')) return;
           if (!outbox.takes(box)) return;
@@ -3352,7 +3414,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
           event.preventDefault();
           event.stopPropagation();
           if (event.repeat) return;
-          sendWithAnnotations(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, ctrlKey, metaKey, bubbles: true, cancelable: true })));
+          sendWithAnnotations(again(target, () => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, ctrlKey, metaKey, bubbles: true, cancelable: true }))));
         };
         const onClick = (event) => {
           if (passingRef.current || !itemsRef.current.length) return;
@@ -3363,10 +3425,16 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
           // Continue after a turn that failed.
           if (!button || button.querySelector('svg rect, [class*="_continueIcon"]')) return;
           const composer = ownSeat();
-          if (!composer || !composer.contains(button) || !outbox.takes(box)) return;
+          if (!composer || !composer.contains(button) || (!outbox.stage && !outbox.takes(box))) return;
           event.preventDefault();
           event.stopPropagation();
-          sendWithAnnotations(() => button.click());
+          // The press that began on the greyed button comes a second time, as a click: writing the
+          // block has switched the button on meanwhile.
+          if (!outbox.stage) sendWithAnnotations(again(button, () => button.click()));
+        };
+        // What the user types now would go out half written, or stand behind the block.
+        const onInput = (event) => {
+          if (outbox.stage && ownSeat()?.contains(event.target)) { event.preventDefault(); event.stopPropagation(); }
         };
         // While the draft is empty the button is disabled, and not every Chrome sends a click there.
         // Pointer events come. Like a click they count only when the press began on the button.
@@ -3381,6 +3449,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
           if (button && button === pressed) onClick(event);
           pressed = null;
         };
+        document.addEventListener('beforeinput', onInput, true);
         document.addEventListener('pointerdown', onPointerDown, true);
         document.addEventListener('keydown', onKey, true);
         document.addEventListener('click', onClick, true);
@@ -3390,8 +3459,9 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
           document.removeEventListener('click', onClick, true);
           document.removeEventListener('pointerup', onPointer, true);
           document.removeEventListener('pointerdown', onPointerDown, true);
+          document.removeEventListener('beforeinput', onInput, true);
         };
-      }, [sendWithAnnotations, outbox, box]);
+      }, [sendWithAnnotations, outbox, box, submit]);
 
       React.useEffect(() => {
         const onFocus = (event) => {
@@ -3717,13 +3787,18 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
 
       const openBubble = React.useCallback((snapshot, anchor, source) => {
         // The picture of the last one is being taken, and this card would stand in it.
-        if (shootingRef.current) { shootingRef.current.then(() => openBubble(snapshot, anchor, source)); return; }
+        if (shootingRef.current) {
+          const chat = annotationSessionId(findOpenRightPanel());
+          shootingRef.current.then(() => { if (modeRef.current && annotationSessionId(findOpenRightPanel()) === chat) openBubble(snapshot, anchor, source); });
+          return;
+        }
         const panel = findOpenRightPanel();
         const content = source?.closest?.('[data-dockkit-content], [data-dockkit-pane], [data-dockkit-float]') || panel;
         setBubble({
           key: Date.now().toString(36) + Math.random().toString(36).slice(2),
           editingId: '',
           snapshot,
+          source,
           anchor,
           note: '',
           screenshot: '',
@@ -3744,8 +3819,10 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         if (!note || !sessionId) return '';
         const waiting = current.editingId && annotationsOf(sessionId).find((one) => one.id === current.editingId);
         if (waiting) {
-          if (waiting.screenshot !== current.screenshot) dropPicture(sessionId, waiting);
-          updatePendingAnnotation(sessionId, waiting.id, note, current.screenshot);
+          // Not "other than in the list": the first picture may have come while the card was open.
+          const another = current.screenshot !== (current.item.screenshot || '');
+          if (another) dropPicture(sessionId, waiting);
+          updatePendingAnnotation(sessionId, waiting.id, note, another ? current.screenshot : undefined);
           return word('annotation.updated');
         }
         const id = 'ann-' + current.key;
@@ -3768,7 +3845,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         // The card and the outline have to be gone from the screen.
         setShooting(true);
         const taken = new Promise((done) => { setTimeout(done, 80); })
-          .then(() => (canCaptureAnnotation(current) ? captureAnnotationScreenshot(snapshot.rect, { sessionId }) : ''));
+          .then(() => photograph(current, sessionId));
         shootingRef.current = attachPicture(sessionId, id, taken).then((has) => {
           shootingRef.current = null; setShooting(false);
           showToast(has ? added() : word('annotation.addedBare'));
@@ -3779,7 +3856,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
       // Words in the card are not lost when a message goes out or another annotation needs it.
       const keepWords = React.useCallback((fresh) => {
         const current = bubbleRef.current;
-        if (!current || (current.editingId ? current.note === current.before && current.screenshot === current.item.screenshot : !fresh)) return;
+        if (!current || (current.editingId ? current.note === current.before && current.screenshot === (current.item.screenshot || '') : !fresh)) return;
         if (commit(current)) setBubble(null);
       }, [commit]);
       React.useEffect(() => {
@@ -4018,10 +4095,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         }
         setBubble(Object.assign({}, current, { capturing: true, error: '' }));
         setTimeout(() => {
-          const capture = canCaptureAnnotation(current)
-            ? captureAnnotationScreenshot(current.snapshot && current.snapshot.rect, { sessionId: current.sessionId }) : Promise.resolve('');
-          capture.then((path) => {
-            const screenshot = canCaptureAnnotation(current) ? path : '';
+          photograph(current, current.sessionId).then((screenshot) => {
             const latest = bubbleRef.current;
             if (!latest || latest.key !== current.key) { deletePicture(current.sessionId, screenshot); return; }
             if (screenshot) dropCardPicture(latest); // the one before
@@ -4088,7 +4162,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         !ReactDOM && chromeRect ? h('div', {
           style: { position: 'fixed', left: chromeRect.x - 32, top: chromeRect.y, zIndex: 2147483000 },
         }, trigger) : null,
-        mode && !annotationFrames(panel).length ? h('div', {
+        mode && !shooting && !(bubble && bubble.capturing) && !annotationFrames(panel).length ? h('div', {
           className: 'dsh-ann-hint',
           'data-dsh-annotation': '',
           style: { left: hintLeft, top: hintTop },

@@ -62,6 +62,10 @@ What must stay true:
 - **The draft goes back as the object it was read as**, with its quotes and references.
 - **Sent is what DSH was seen sending.** A draft that changed without that was changed by the user.
   And only what went out leaves the list: an annotation that was edited meanwhile is another one.
+- **One press, one message.** From the press until DSH has taken the message (`stage`) the box
+  belongs to it: the button was grey, writing the block switches it on, and Chrome sends the click
+  of the same press after that. Let through, it sent, and our own press then hit "Stop". What the
+  user types in this time would go out half written, so it is held back as well.
 - **The block never stays in the draft.** DSH keeps drafts on the disk, so `tidy` takes one out that
   comes back after a restart, and `strip` finds also what is left of a block.
 - **One outbox for a chat**, not for a message box: DSH draws the box anew when the user comes back
