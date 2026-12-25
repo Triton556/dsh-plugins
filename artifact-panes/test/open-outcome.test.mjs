@@ -7,11 +7,11 @@ import { CommandBroker } from '../tools/bridge.js';
 import { createPanelAdapter } from '../tools/client.js';
 import { errorResult, result } from '../tools/contracts.js';
 
-function panel({ focusSafe, appearsAfter = 0, readyAfter = 0 }) {
+function panel({ focusSafe, appearsAfter = 0, readyAfter = 0, problems = async () => ({ data: {} }) }) {
   const session = 's1';
   const tabs = [];
   const focused = [];
-  const frames = { frames: new Map() };
+  const frames = { frames: new Map(), execute: problems };
   const sidebar = {
     active: () => tabs[0],
     focus: (id) => focused.push(id),
@@ -48,6 +48,14 @@ test('a page that still loads is open, not unknown', async () => {
   assert.equal(value.context.tabId, 't1');
   const more = await panel({ focusSafe: false, readyAfter: null }).open({ hash: '#four', reload: false }, 1600);
   assert.deepEqual(more.data.notDone, ['hash'], 'what was left out is named');
+});
+
+test('errors of the page come with the answer, and a page that hangs does not hold it', async () => {
+  const asked = [];
+  const value = await panel({ focusSafe: false, problems: async (cmd) => { asked.push([cmd.name, cmd.args.target.documentId]); return { data: { problems: ['script: x is not defined: line 4'] } }; } }).open();
+  assert.deepEqual([value.data.problems, asked], [['script: x is not defined: line 4'], [['problems', 'd1']]]);
+  const silent = await panel({ focusSafe: false, problems: async () => { throw new Error('Iframe receipt deadline exceeded'); } }).open();
+  assert.deepEqual([silent.ok, silent.data.ready, silent.data.problems], [true, true, undefined]);
 });
 
 test('the outcome of a request that waited for a hidden chat is kept ten minutes', async () => {

@@ -23,13 +23,13 @@
     },
     {
       "name": "iframe.js",
-      "bytes": 13249,
-      "sha256": "8da8ab58494b0a32443b1e92892523e63718cdec89a2be0fed7ffe35bdeade7d"
+      "bytes": 14144,
+      "sha256": "cdd690e5ab0bec544b27d1e5be3f3a8dab874b9d0b13ba68d63f7ca73258de9f"
     },
     {
       "name": "client.js",
-      "bytes": 20609,
-      "sha256": "60305f8c17666c8407da37a69865b0a059c9d1b52fe774c65c58a95b975dfbdd"
+      "bytes": 21005,
+      "sha256": "2a9f3302d55af6da55248a7c0d66dabcdfc825b8b04d1695bdd5b7ba6caba332"
     },
     {
       "name": "capture.js",
@@ -43,18 +43,18 @@
     },
     {
       "name": "iframe-dispatcher.js",
-      "bytes": 25883,
-      "sha256": "83e564f336c93a7801fcac3dd4032d4e56738d5385042ea270537a4bceb99ab5"
+      "bytes": 26778,
+      "sha256": "0494023386367b85014554b657a26532090270a464f32f55e786f6dee0470a1d"
     },
     {
       "name": "client-bundle.js",
-      "bytes": 37895,
-      "sha256": "8f89270f5f87731bcf2cfd8d5920a4706ca9c7dbbf209edbcb6dd7142fc19680"
+      "bytes": 38291,
+      "sha256": "cebab300915805bfb5a2427ae8ddd408f19937fd9100d300a167c4b96a973e66"
     },
     {
       "name": "integration-fragments.txt",
-      "bytes": 64176,
-      "sha256": "b5123581d2550a359dd55a836da355c559994298d88547c441511348fb3c9684"
+      "bytes": 65478,
+      "sha256": "063e58889aabbb855700bed76f5c7c1967cc352fa5c07f0920de275bcb1493e3"
     },
     {
       "name": "tool-schemas.json",

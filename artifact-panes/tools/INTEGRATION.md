@@ -239,6 +239,6 @@ Memory queue: 32 pending per session; one delivered/started command per session;
 
 Before production enablement, the orchestrator must verify actual tool visibility, HTTP/desktop route headers, caller binding across two sessions, mounted-session refusal, tab close/reload/stale targets, CSP/annotation compatibility, native focus behavior while another app owns the screen, receipt-loss recovery and bounded waits. No CUA or desktop capture is needed for tool tests once the bridge works. Do not test in user chats/drafts; use a dedicated artifact fixture and leave existing annotations untouched.
 
-Remove the legacy open-request polling effect (production lines 2832–2889) only when the new channel is proven. Do not run both command issuers in production or keep the latest-chat fallback as authority. Do not delete the old user-owned request file.
+The older channels through files (`open-request.json`, `ui-command.json`) are gone: anything that could write a file in a workspace could press any button of DSH through them.
 
 Rollback: dispose host registration and coordinator; remove the integration effect, frame load/cleanup callbacks, static fragments and `withPackagedDispatcher` wrapper; restore prior injection/package declarations. Leave transport files inert rather than deleting user data; broker disposal invalidates their capabilities. Restore the old effect only if that is the chosen rollback. Existing artifact bodies, picker, chip fill, annotation timers and screenshot/draft routes remain otherwise intact. No commit or push is included.

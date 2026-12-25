@@ -6,8 +6,9 @@ description: "Show the user an HTML page beside the chat: a report, a dashboard,
 # Artifacts beside the chat
 
 An artifact is one HTML file under `artifacts/` in the working folder. The right panel shows it
-next to the chat. The page runs its own scripts but is cut off from DSH and from the network
-rights of the app, so put everything it needs into the file.
+next to the chat. The page runs its own scripts, but it has no network, sees no files beside it
+and has no `localStorage`. So put styles, scripts, data and pictures (as `data:`) into the file.
+Up to 5 MB.
 
 ## The usual route
 
@@ -16,7 +17,10 @@ rights of the app, so put everything it needs into the file.
 3. Look at it: `dsh_artifact_query` reads texts, sizes and styles; on Windows
    `computer_shot {"window": "DeepSeek Harness", "method": "print"}` shows the picture. Fix what
    looks wrong.
-4. Change the file; the panel notices and reloads by itself.
+4. Read `problems` in the answers: errors of the page's scripts with their line, files and
+   addresses that did not load. Each is told once. The user sees them above the page.
+5. Change the file; the panel shows the new version within seconds. The user keeps their place
+   and what they typed, as long as headings and fields keep their names.
 
 Reuse one file for one topic: the user keeps the tab, and the link in the chat stays right.
 
@@ -41,6 +45,8 @@ that waited.
 - Take `target` from the latest answer: after a reload the document is a new one.
 - `dsh_artifact_list` finds artifacts of this folder, `dsh_artifact_close` closes a tab.
 - `dsh_ui_panel_tabs` lists the other tabs of the panel.
+- A link to a site opens in the user's browser, a link to a file (`other.html`) in a new tab of the
+  panel, `#section` scrolls. Forms work with `onsubmit`; nothing is sent anywhere.
 
 ## When the user has to choose
 
@@ -59,6 +65,7 @@ addEventListener('message', ({ data }) => {
 });
 ```
 
-The final answer is a new file `.dsh/artifact-panes/answers/<time>-<requestId>.json` in the working
-folder. `drafts/<requestId>.json` beside it is an unfinished choice, not a decision. Show "sent" only
-after the acknowledgement.
+The answer comes with the user's next message, as an item with `kind: "answer"`; it also lies in
+`.dsh/artifact-panes/answers/<time>-<requestId>.json`. `drafts/<requestId>.json` is an unfinished
+choice, not a decision. When you press the button yourself to try the page, the acknowledgement
+has `test: true` and nothing is stored. Show "sent" only after the acknowledgement.

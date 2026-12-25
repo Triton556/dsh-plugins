@@ -294,8 +294,8 @@ GET /artifact-panes/file?root=C:\Windows&path=artifacts/x.html                  
 GET /artifact-panes/file?root=<same>&path=artifacts/oversized-sample.html                                            → 413
 GET /artifact-panes/library?root=<same>                                                                      → 200, artifacts of sample-workspace
 ```
-Client, through the existing DOM channel (`.dsh/artifact-panes/ui-command.json` →
-answer route), extended with two read-only commands: `select` (set a native
+Client, through the DOM channel of that time (`.dsh/artifact-panes/ui-command.json` →
+answer route; removed on 2026-12-25), extended with two read-only commands: `select` (set a native
 `<select>` value and dispatch `change`) and `http` (GET an `/artifact-panes/*` URL
 from the page and return status + the first bytes), so no screenshot is needed:
 

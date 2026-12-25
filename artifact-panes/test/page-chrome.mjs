@@ -1,0 +1,186 @@
+// Pages in a real Chrome: node test/page-chrome.mjs
+//
+// The parts that touch a page, seat.js in the panel and keeper.js inside, with the same policy
+// and sandbox as in DSH. Presses and letters are real input of the browser.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import { startChrome, sleep } from '../../dsh-browser-bridge/test/support/chrome.mjs';
+
+const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+const client = read('client.js');
+const policy = client.slice(client.indexOf('/* csp:begin */'), client.indexOf('/* csp:end */'));
+const keeper = /^const ARTIFACT_KEEPER_TAG = (.*);$/m.exec(client)[1];
+const dispatcher = JSON.parse(/^const ARTIFACT_TOOLS_DISPATCHER_SOURCE = (.*);$/m.exec(client)[1]);
+const PANEL = `<!doctype html><meta charset=utf-8><style>body{margin:0}#box{position:relative;width:600px;height:400px;overflow:hidden}.dap-frame{position:absolute;inset:0;width:100%;height:100%;border:0}</style><div id=box></div><script type=module>
+import { createSeat } from '/seat.js';
+import { FrameRegistry } from '/tools/client.js';
+${policy}
+const KEEPER = ${keeper.replace(/<\/script/g, '<\\/script')};
+const log = window.log = []; let count = 0; window.least = 9;
+window.seat = createSeat(box, { hear: (data) => log.push(data), shown: (frame) => { log.push({ type: 'shown', frame: !!frame }); if (frame && window.agent) lease = agent.attach({ sessionId: 's', tabId: 't', path: 'artifacts/a.html', iframe: frame }); }, left: (again) => log.push({ type: 'left', again }) });
+// The tools of the agent, as the panel joins them to the page that is shown.
+window.agent = null; window.lease = null;
+window.tool = async (name, args = {}) => { const id = String(Math.random()); for (let i = 0; i < 40 && !agent.frames.get('t')?.ready; i += 1) await new Promise((done) => setTimeout(done, 25)); const { ok, data, error } = await agent.execute({ id, name, sessionId: 's', deadline: Date.now() + 3000, args: { target: { tabId: 't', documentId: lease.documentId }, ...args } }); return { ok, data, error }; };
+window.withAgent = () => { agent = new FrameRegistry(window); };
+const TOOLS = '<script>' + ${JSON.stringify(dispatcher).replace(/<\/script/g, '<\\/script')} + '<' + '/script>';
+window.show = (html, keep = 'all') => seat.show(URL.createObjectURL(new Blob([atEnd(withCsp(new TextEncoder().encode(html), KEEPER), agent ? TOOLS : '')], { type: 'text/html; charset=utf-8' })), keep);
+// The smallest number of pages that could be seen at any moment.
+window.watch = () => { least = 9; const look = () => { least = Math.min(least, [...box.children].filter((one) => one.style.visibility !== 'hidden').length); requestAnimationFrame(look); }; look(); };
+</script>`;
+const server = http.createServer((request, response) => {
+  const tool = /^\/tools\/(client|contracts)\.js$/.exec(request.url);
+  const file = tool ? [read(`tools/${tool[1]}.js`), 'text/javascript'] : { '/': [PANEL, 'text/html'], '/seat.js': [read('parts/seat.js'), 'text/javascript'], '/away': ['<h1>A foreign site</h1>', 'text/html'] }[request.url];
+  response.writeHead(file ? 200 : 404, { 'content-type': `${file ? file[1] : 'text/plain'}; charset=utf-8` }); response.end(file ? file[0] : '');
+});
+await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
+const base = `http://127.0.0.1:${server.address().port}`;
+const chrome = await startChrome();
+
+const cases = [];
+const it = (name, run) => cases.push({ name, run });
+async function panel() {
+  const { targetId } = await chrome.cdp('Target.createTarget', { url: `${base}/`, newWindow: true, width: 700, height: 600 });
+  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  const cdp = (method, params) => chrome.cdp(method, params, sessionId);
+  await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
+  const run = async (expression, contextId) => { const { result, exceptionDetails } = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, ...(contextId ? { contextId } : {}) }); if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text); return result.value; };
+  const until = async (expression, what) => { for (let i = 0; i < 80; i += 1) { if (await run(`Boolean(${expression})`).catch(() => false)) return; await sleep(50); } throw new Error(`waited in vain for ${what || expression}`); };
+  await until('window.seat');
+  // The page runs in a process of its own. Its answer comes by the way that an artifact has.
+  const ask = async (code) => run(`new Promise((done) => { const id = Math.random(); addEventListener('message', function hear(e) { if (e.data?.probe === id) { removeEventListener('message', hear); done(e.data.value); } }); [...box.children].find((one) => one.style.visibility !== 'hidden').contentWindow.postMessage({ probe: id, code: ${JSON.stringify(code)} }, '*'); setTimeout(() => done('no answer'), 2000); })`);
+  const mouse = async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); await sleep(120); };
+  return {
+    run, until, ask, mouse, cdp,
+    show: async (html, keep) => { const n = await run('log.filter((one) => one.type === "shown").length'); await run(`void show(${JSON.stringify(PROBE + html)}, ${JSON.stringify(keep || 'all')})`); await until(`log.filter((one) => one.type === "shown").length > ${n}`, 'the page'); },
+    press: async (selector) => { const [x, y] = await ask(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`); await mouse(x, y); },
+    type: (text) => cdp('Input.insertText', { text }),
+    heard: (type) => run(`log.filter((one) => one.type === ${JSON.stringify(type)})`),
+    close: () => chrome.cdp('Target.closeTarget', { targetId }),
+  };
+}
+// Only for the test: runs what the panel asks. One line, so the numbers of lines stay right.
+const PROBE = '<!doctype html><script>addEventListener("message",(e)=>{if(e.data.probe)parent.postMessage({probe:e.data.probe,value:eval(e.data.code)},"*")})</script>';
+const long = (n, intro = '') => `<title>Long</title>${intro}${Array.from({ length: n }, (_, i) => `<h2>Part ${i + 1}</h2><p style="height:300px">Text ${i + 1}</p>`).join('')}`;
+
+it('a new version keeps the place, though the text above has grown, and nothing flashes', async () => {
+  const user = await panel();
+  await user.show(long(20));
+  await user.ask('document.querySelectorAll("h2")[11].scrollIntoView(); scrollBy(0, 7)');
+  const seen = () => user.ask('Math.round(document.querySelectorAll("h2")[11].getBoundingClientRect().top)');
+  const before = await seen();
+  await user.run('watch()');
+  await user.show(long(20, '<p style="height:900px">A new beginning</p>'));
+  assert.equal(await seen(), before);
+  assert.equal(await user.ask('document.body.innerText.includes("A new beginning")'), true);
+  assert.equal(await user.run('least'), 1, 'there was a page to see at every moment');
+  assert.equal(await user.run('box.children.length'), 1);
+  await user.show(long(3), 'nothing');
+  assert.equal(await user.ask('scrollY'), 0, 'another page starts at its top');
+  await user.close();
+});
+
+it('a new version keeps what the user filled in, and nothing that the page did', async () => {
+  const user = await panel();
+  const form = (n) => `<p>Version ${n}</p><label>Name <input id=name></label><label><input type=checkbox id=tick> Yes</label><select id=pick><option>a<option>b</select><input id=page><details><summary>More</summary><p>Inside</p></details><p id=seen></p><script>page.value='by the page ${n}';name.oninput=()=>{seen.textContent='Hello '+name.value}</script>`.replaceAll('name.', 'document.getElementById("name").');
+  await user.show(form(1));
+  await user.press('#name'); await user.type('Anna');
+  await user.press('#tick'); await user.press('summary'); await user.press('#name');
+  await sleep(1600); // not in the middle of a word
+  await user.show(form(2));
+  assert.deepEqual(await user.ask('[document.querySelector("p").textContent, document.getElementById("name").value, tick.checked, document.querySelector("details").open, page.value, seen.textContent, document.activeElement.id]'),
+    ['Version 2', 'Anna', true, true, 'by the page 2', 'Hello Anna', 'name']);
+  await user.type('!');
+  assert.equal(await user.ask('document.getElementById("name").value'), 'Anna!', 'one can type on');
+  await sleep(1600);
+  await user.show(form(3), 'place');
+  assert.equal(await user.ask('document.getElementById("name").value'), '', 'Reload starts the page anew');
+  await user.close();
+});
+
+it('a new version waits until the user has stopped typing', async () => {
+  const user = await panel();
+  await user.show('<input id=a>one');
+  await user.press('#a'); await user.type('x');
+  await user.run(`void show(${JSON.stringify(`${PROBE}<input id=a>two`)})`);
+  await sleep(700);
+  assert.match(await user.ask('document.body.innerText'), /one/);
+  await user.type('y');
+  await user.until('log.filter((one) => one.type === "shown").length > 1', 'the new version');
+  assert.deepEqual(await user.ask('[document.body.innerText.trim(), a.value]'), ['two', 'xy']);
+  await user.close();
+});
+
+it('what goes wrong in a page is told, with the right line', async () => {
+  const user = await panel();
+  await user.show(`\n<img src=beside.png><script src="https://cdn.example/chart.js"></script>\n<script>\nsetTimeout(() => { nowhere.x() });\nPromise.reject(new Error('late'));\nconsole.error('careful', { a: 1 });\nfor (let i = 0; i < 3; i += 1) setTimeout(() => { throw new Error('again') });\n</script>`);
+  await user.until('log.filter((one) => one.type === "dsh-page-problems").at(-1)?.problems.length >= 6', 'six problems');
+  const { problems } = (await user.heard('dsh-page-problems')).at(-1);
+  const has = (kind, text) => problems.find((one) => one.kind === kind && one.text.includes(text));
+  assert.equal(has('script', 'nowhere')?.where, 'line 4');
+  assert.equal(has('script', 'again')?.times, 3);
+  assert.ok(has('script', 'late') && has('console', 'careful {"a":1}') && has('file', 'beside.png') && has('blocked', 'https://cdn.example/chart.js'), JSON.stringify(problems));
+  await user.close();
+});
+
+it('a link is handed to the panel, and the page stays', async () => {
+  const user = await panel();
+  await user.show(`<a id=out href="${base}/away">out</a> <a id=blank target=_blank href="//site.example/x">blank</a> <a id=near href="../b/other.html#top">near</a> <a id=own href="${base}/away">own</a> <a id=down href="#end">down</a> <button id=win onclick="window.open('https://a.example/')">open</button> <form id=f onsubmit="said.textContent='sent '+q.value;return false"><input id=q value=1><button id=go>Go</button></form><form><button id=bare>Bare</button></form><p id=said></p><p style="height:2000px"></p><p id=end>End</p><script>own.onclick=(e)=>{e.preventDefault();said.textContent='own'}</script>`);
+  for (const id of ['out', 'blank', 'near', 'win']) await user.press(`#${id}`);
+  assert.deepEqual((await user.heard('dsh-page-open')).map(({ href }) => href), [`${base}/away`, '//site.example/x', '../b/other.html#top', 'https://a.example/']);
+  await user.press('#own');
+  assert.equal(await user.ask('said.textContent'), 'own', 'a page may handle its links itself');
+  await user.press('#go');
+  assert.equal(await user.ask('said.textContent'), 'sent 1', 'an ordinary form works');
+  await user.press('#bare');
+  await user.press('#down');
+  assert.ok(await user.ask('scrollY') > 500, 'a link inside the page works');
+  await sleep(1200);
+  assert.deepEqual([(await user.heard('left')).length, await user.ask('said.textContent')], [0, 'sent 1'], 'the page is still there');
+  await user.close();
+});
+
+it('a page that goes away by itself comes back once', async () => {
+  const user = await panel();
+  await user.show(`<p>Artifact</p><script>if(!window.name)setTimeout(()=>{location.href='${base}/away'},100)</script>`);
+  await user.until('log.some((one) => one.type === "left")', 'the first time');
+  await user.until('log.filter((one) => one.type === "left").length === 2', 'the second time');
+  assert.deepEqual((await user.heard('left')).map(({ again }) => again), [false, true]);
+  assert.equal(await user.run('box.children.length'), 0, 'then it is not shown any more');
+  await user.close();
+});
+
+it('a page cannot reach the network, wherever its header stands', async () => {
+  const user = await panel();
+  await user.show(`<header>No head</header><img src="${base}/away"><script>fetch('${base}/away').then(()=>{document.title='reached'},()=>{document.title='refused'})</script>`);
+  await user.until('log.filter((one) => one.type === "dsh-page-problems").at(-1)?.problems.length >= 2', 'both refusals');
+  assert.equal(await user.ask('document.title'), 'refused');
+  await user.close();
+});
+
+it('an agent reads a page, hears of its errors once, and follows it to a new version', async () => {
+  const user = await panel();
+  await user.run('withAgent()');
+  const tool = (name, args) => user.run(`tool(${JSON.stringify(name)}, ${JSON.stringify(args || {})})`);
+  await user.show('<h1>One</h1><button onclick="broken()">Go</button><script>nowhere()</script>');
+  assert.match((await tool('problems')).data.problems.join(), /^script: .*nowhere is not defined.*: line 1$/);
+  const read = await tool('dsh_artifact_query', { selector: 'h1', fields: ['text'] });
+  assert.deepEqual(read, { ok: true, data: { matches: [{ tag: 'h1', text: 'One' }], truncated: false }, error: null });
+  const pressed = await tool('dsh_artifact_act', { action: { kind: 'click', selector: 'button' } });
+  assert.match(pressed.data.problems?.join() || '', /broken is not defined/, 'the press that broke something says so itself');
+  await user.show('<h1>Two</h1>');
+  const next = await tool('dsh_artifact_query', { selector: 'h1', fields: ['text'] });
+  assert.deepEqual([next.data.matches[0].text, next.data.problems], ['Two', undefined]);
+  await user.close();
+});
+
+let failed = 0;
+await Promise.all(cases.map(async ({ name, run }) => {
+  const at = Date.now();
+  try { await run(); console.log(`ok   ${name} (${Date.now() - at} ms)`); }
+  catch (error) { failed += 1; console.log(`FAIL ${name}\n     ${String(error.message).split('\n').slice(0, 14).join('\n     ')}`); }
+}));
+server.closeAllConnections(); server.close();
+await chrome.close();
+console.log(`\n${cases.length - failed} of ${cases.length} passed in ${chrome.version}`);
+process.exit(failed ? 1 : 0);

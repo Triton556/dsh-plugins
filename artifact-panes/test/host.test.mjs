@@ -435,6 +435,14 @@ function response() {
   const { out, res } = response();
   await routes.get('/artifact-panes/shot').handler({ method: 'GET', url: '/artifact-panes/shot?sessionId=sess-1&path=' + encodeURIComponent(one.path) }, res);
   assert.deepEqual([out.code, out.headers['Content-Type']], [200, 'image/jpeg']);
+  // One the user takes away leaves the disk, and none gets into a commit.
+  const drop = async (file) => { const { out, res } = response(); await routes.get('/artifact-panes/shot').handler({ method: 'DELETE', url: '/artifact-panes/shot?sessionId=sess-1&path=' + encodeURIComponent(file) }, res); return out.code; };
+  assert.equal(await drop(two.path), 200);
+  await assert.rejects(readFile(path.join(root, two.path)), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(path.join(root, one.path)), jpeg, 'the other one stays');
+  assert.notEqual(await drop('.dsh/artifact-panes/shots/../../../package.json'), 200);
+  assert.notEqual(await drop('.dsh/artifact-panes/shots/.gitignore'), 200);
+  assert.equal(await readFile(path.join(root, '.dsh/artifact-panes/shots/.gitignore'), 'utf8'), '*\n');
   assert.equal((await send('', jpeg)).code, 400, 'whose picture?');
   assert.equal((await send('?sessionId=nobody', jpeg)).code, 404);
   assert.equal((await send('?sessionId=sess-1', Buffer.from('<svg onload=1>'))).code, 400);

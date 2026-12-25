@@ -297,43 +297,6 @@ export function apply(ctx) {
     },
   }), 'artifact-panes: session root route')
 
-  // Agent-facing UI channel: the client polls `.dsh/artifact-panes/ui-command.json`
-  // and posts the outcome here. This lets an agent inspect and click the panel
-  // through the real DOM instead of guessing from screenshots.
-  ctx.effect(() => webServer.register({
-    kind: 'exact',
-    path: '/artifact-panes/ui-result',
-    handler: async (req, res) => {
-      const send = (code, payload) => {
-        res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
-        res.end(JSON.stringify(payload))
-      }
-      if (req.method !== 'POST') { send(405, { ok: false, error: 'POST only' }); return }
-      const chunks = []
-      for await (const chunk of req) {
-        chunks.push(chunk)
-        if (Buffer.concat(chunks).length > 1_000_000) { send(413, { ok: false, error: 'payload too large' }); return }
-      }
-      let body
-      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch (e) { send(400, { ok: false, error: 'invalid json' }); return }
-      const id = body && typeof body.id === 'string' ? body.id : ''
-      if (!/^[a-z0-9-]{4,60}$/i.test(id)) { send(400, { ok: false, error: 'invalid id' }); return }
-      const fs = ctx.get('fs')
-      const root = await resolveLibraryRoot(ctx, fs, typeof body.sessionId === 'string' ? body.sessionId : '')
-      if (!root) { send(500, { ok: false, error: 'workspace not resolved' }); return }
-      // Plain node:fs on purpose: the sandboxed fs service refuses writes to
-      // dot-directories, exactly like the survey answers route avoids it.
-      const dir = abs(root, '.dsh/artifact-panes')
-      try {
-        await mkdir(dir, { recursive: true })
-        await writeFile(dir + '/ui-result.json', JSON.stringify(body), 'utf8')
-        send(200, { ok: true })
-      } catch (e) {
-        send(500, { ok: false, error: e && e.message ? String(e.message) : 'write failed' })
-      }
-    },
-  }), 'artifact-panes: ui result route')
-
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/artifact-panes/library',
@@ -793,6 +756,8 @@ export function apply(ctx) {
       dir = await realpath(next)
       if (!within(base, dir) || !(await stat(dir)).isDirectory()) throw new Error('invalid screenshot folder')
     }
+    // The pictures show private pages; they have no business in a commit.
+    if (create) await writeFile(join(dir, '.gitignore'), '*\n', { flag: 'wx' }).catch(() => {})
     return dir
   }
 
@@ -875,7 +840,7 @@ export function apply(ctx) {
     handler: async (req, res) => {
       const query = new URL(req.url || '/', 'http://127.0.0.1').searchParams
       if (req.method === 'POST') { await keepPicture(req, res, query.get('sessionId')); return }
-      if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+      if (req.method !== 'GET' && req.method !== 'DELETE') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
       const prefix = shotFolder + '/'
       const requested = query.get('path') || ''
       const basename = requested.startsWith(prefix) ? requested.slice(prefix.length) : ''
@@ -891,6 +856,12 @@ export function apply(ctx) {
         const dir = await scopedShotFolder(root, false)
         const file = await realpath(join(dir, basename))
         if (!within(dir, file) || !(await stat(file)).isFile()) throw new Error('invalid screenshot file')
+        if (req.method === 'DELETE') {
+          if (preview) throw new Error('not a picture of an annotation')
+          await unlink(file)
+          sendJson(res, 200, { ok: true })
+          return
+        }
         const buffer = await readFile(file)
         res.writeHead(200, { 'Content-Type': diagnostic ? 'application/json' : match[2] === 'jpg' ? 'image/jpeg' : 'image/png', 'Cache-Control': 'no-store', 'Content-Length': buffer.length })
         res.end(buffer)

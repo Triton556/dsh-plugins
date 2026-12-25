@@ -25,6 +25,7 @@
     "skill.mjs",
     "SKILL.md",
     "client.js",
+    "parts",
     "tools",
     "shot.ps1",
     "cordis.patch.yml",

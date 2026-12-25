@@ -12,7 +12,7 @@ const begin = client.indexOf('/* csp:begin */');
 const end = client.indexOf('/* csp:end */');
 assert.ok(begin > 0 && end > begin, 'csp markers must exist');
 const block = client.slice(begin, end);
-const { withCsp } = new Function(block + '\nreturn { withCsp };')();
+const { withCsp, atEnd } = new Function(block + '\nreturn { withCsp, atEnd };')();
 
 // Keep fixtures in this suite: the old root test-fixtures directory is ignored
 // by Git, so a clean clone failed before exercising the policy.
@@ -27,15 +27,22 @@ for (const [name, headMarkup, title] of cases) {
   const out = withCsp(raw);
   assert.ok(out.includes('<meta http-equiv="Content-Security-Policy"'), name + ': meta present');
   assert.equal((out.match(/Content-Security-Policy/g) || []).length, 1, name + ': exactly one meta');
-  const head = /<head[^>]*>/i.exec(out);
-  assert.ok(head && out.indexOf('Content-Security-Policy') > head.index, name + ': meta inside head');
-  assert.ok(out.startsWith('<!doctype html>'), name + ': doctype preserved');
+  assert.ok(out.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"'), name + ': the policy comes before everything but the doctype');
   if (title) assert.ok(out.includes(title), name + ': title text preserved');
   assert.equal((out.match(/\uFFFD/g) || []).length, 0, name + ': no replacement chars');
   assert.ok(out.includes('default-src \'none\''), name + ': network denied by default');
   assert.ok(out.includes('script-src \'unsafe-inline\''), name + ': inline scripts allowed');
   console.log(name.padEnd(22), '->', out.length - raw.toString('utf8').length, 'chars added, title kept:', Boolean(title || true));
 }
+
+// "<header>" is no "<head>": the policy stood in the body there, and Chrome ignored it.
+const header = withCsp(Buffer.from('<!-- made by hand -->\n<!DOCTYPE html>\n<title>A</title><header>B</header>', 'utf8'), '<script>1</script>');
+assert.match(header, /^<!-- made by hand -->\n<!DOCTYPE html><meta http-equiv="Content-Security-Policy"[^>]*><script>1<\/script>\n<title>/);
+
+// What comes last must not land in a script that only mentions </body>.
+assert.equal(atEnd('<body>a</body></html>', 'X'), '<body>aX</body></html>');
+assert.equal(atEnd('<body><script>s = "</body>"</script>a</body>', 'X'), '<body><script>s = "</body>"</script>aX</body>');
+assert.equal(atEnd('<body><script>s = "</body>"</script>a', 'X'), '<body><script>s = "</body>"</script>aX');
 
 // A fragment without <head> still gets the policy in front.
 const fragment = withCsp(Buffer.from('<p>hi</p>', 'utf8'));

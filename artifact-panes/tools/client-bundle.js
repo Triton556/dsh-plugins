@@ -177,6 +177,8 @@ class FrameRegistry {
 const TAB_APPEARS_MS = 3000;
 // The answer has to reach the host before the command deadline.
 const ANSWER_MARGIN_MS = 1000;
+// A page that hangs does not tell its errors; the opening itself is still worth an answer.
+const PROBLEMS_MS = 500;
 function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, providers = {}, focusSafe = () => false }) {
   const assertSession = id => { if (mountedSession() !== id) fail('SESSION_NOT_VISIBLE','Caller session is not mounted; no chat switch was made'); };
   const artifactTabs = async sessionId => {
@@ -265,7 +267,9 @@ function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, provide
           const value = await frames.execute({...cmd,name:'dsh_artifact_navigate',args:{target:{tabId:entry.tabId,documentId:entry.documentId},...(a.selector?{selector:a.selector}:{}),...(a.hash?{hash:a.hash}:{}),...(a.scroll?{scroll:a.scroll}:{})}});
           if (!value.ok) return {...value,effect:'applied'};
         }
-        return result(context(sessionId,entry),'applied',{opened:true,ready:true,...(a.focus?{focused}:{}),reloaded:!!a.reload},null,cmd.id);
+        const asked = await frames.execute({...cmd,name:'problems',deadline:Math.min(cmd.deadline,Date.now()+PROBLEMS_MS),args:{target:{tabId:entry.tabId,documentId:entry.documentId}}}).catch(()=>null);
+        const problems = asked?.data?.problems;
+        return result(context(sessionId,entry),'applied',{opened:true,ready:true,...(a.focus?{focused}:{}),reloaded:!!a.reload,...(problems?{problems}:{})},null,cmd.id);
       }
       if (cmd.name === 'dsh_ui_panel_open') {
         if (!providers[a.kind]) fail('UNSUPPORTED_PANEL','Panel provider is not configured: '+a.kind);

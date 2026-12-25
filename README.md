@@ -96,6 +96,7 @@ Run the portable regression suites from the repository root:
 
 ```sh
 node --test artifact-panes/test/*.test.mjs dsh-browser-bridge/test/*.test.mjs bootstrap/test/*.test.mjs
+node artifact-panes/test/page-chrome.mjs   # artifacts in a private real Chrome
 node dsh-computer-use/tools/contract.mjs
 node dsh-computer-use/tools/text-encoding.mjs
 pwsh -NoProfile -File dsh-computer-use/tools/input-contract.ps1

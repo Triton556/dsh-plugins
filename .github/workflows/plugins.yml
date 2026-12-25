@@ -31,6 +31,10 @@ jobs:
       - name: Artifact panel
         shell: bash
         run: node --test artifact-panes/test/*.test.mjs
+      - name: Artifacts in a real Chrome
+        if: matrix.os != 'macos-15-intel'
+        shell: bash
+        run: node artifact-panes/test/page-chrome.mjs
       - name: Browser bridge in a real Chrome
         if: matrix.os != 'macos-15-intel'
         shell: bash # stops at the first command that fails; PowerShell reports only the last one

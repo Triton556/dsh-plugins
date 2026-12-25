@@ -207,12 +207,14 @@ assert.equal(tree.type, 'div');
 // dock is a separate slot registration (conversation.input.dock), not a child.
 const kids = tree.children.filter(Boolean);
 assert.ok(kids.length >= 2, 'header + body');
-assert.equal(typeof kids[0].type, 'function', 'header is the first child');
+assert.equal(typeof kids[0].children[0].type, 'function', 'header is the first child');
 const bodyEl = kids[kids.length - 1];
-assert.ok(bodyEl && (bodyEl.type === 'iframe' || bodyEl.type === 'div'), 'body is the last child');
+assert.equal(typeof bodyEl.type, 'function', 'the page is the last child');
+assert.equal(bodyEl.props.sessionId, 'sess-1');
+assert.equal(bodyEl.props.addressOf('artifacts/b c.html'), addr('artifacts/b%20c.html'), 'links of the page stay in its chat');
 
 // A tab read by workspace root says so in its header; a session tab does not.
-const headerOf = (rendered) => rendered.children[0].type(rendered.children[0].props);
+const headerOf = (rendered) => { const header = rendered.children[0].children[0]; return header.type(header.props); };
 const closedTree = renderBody(wsAddr('artifacts/closed.html'), () => Promise.resolve({ ok: true, value: { data: new Uint8Array(), version: 1 } }));
 const closedHeader = headerOf(closedTree);
 const mark = (node) => findNodes(node, (n) => Array.isArray(n.children) && n.children.includes('закрыт'));
@@ -240,17 +242,17 @@ const renderBrowser = (state, sessionId = 'sess-1') => {
   hookIndex = 0;
   return browserSlot.component({ read: noRead, sessionId });
 };
-const openMenu = renderBrowser({ 0: ITEMS, 1: ITEMS[0], 3: true });
+const openMenu = renderBrowser({ 0: ITEMS, 1: ITEMS[0], 2: true });
 const menuItems = findNodes(openMenu, (node) => node.props && node.props.role === 'menuitemradio');
 assert.equal(menuItems.length, ITEMS.length, 'dropdown must list every artifact');
 assert.doesNotThrow(() => menuItems[1].props.onClick(), 'clicking a menu item must not throw');
 assert.equal(setters[1] && setters[1].path, ITEMS[1].path, 'clicking a menu item must select it');
-assert.equal(setters[3], false, 'clicking a menu item must close the menu');
+assert.equal(setters[2], false, 'clicking a menu item must close the menu');
 
 // Hover feedback is CSS-driven (one injected stylesheet), so hovering a row or
 // the trigger costs no React render; the current artifact is marked by
 // aria-checked and a class the stylesheet tints.
-const hoveredMenu = renderBrowser({ 0: ITEMS, 1: ITEMS[0], 3: true });
+const hoveredMenu = renderBrowser({ 0: ITEMS, 1: ITEMS[0], 2: true });
 const rows = findNodes(hoveredMenu, (node) => node.props && node.props.role === 'menuitemradio');
 assert.equal(rows[0].props['aria-checked'], true, 'current row is flagged');
 assert.equal(rows[1].props['aria-checked'], false, 'other rows are not');
@@ -310,7 +312,7 @@ assert.ok(emptyText.length >= 1, 'empty landing explains the state instead of a 
     await Promise.resolve();
     await Promise.resolve();
     dispose();
-    return { item: setters[1], menuOpen: setters[3] };
+    return { item: setters[1], menuOpen: setters[2] };
   }
   try {
     choose('return-a', 0);
@@ -342,14 +344,13 @@ React.useMemo = (fn, deps) => {
   return value;
 };
 const renderMemo = (state) => { memo.index = 0; return renderBrowser(state); };
-const first = renderMemo({ 0: ITEMS, 1: ITEMS[0], 2: { status: 'ok', url: 'blob:x' }, 3: true });
+const first = renderMemo({ 0: ITEMS, 1: ITEMS[0], 2: true });
 const hitsAfterFirst = memo.hits;
-const second = renderMemo({ 0: ITEMS, 1: ITEMS[0], 2: { status: 'ok', url: 'blob:x' }, 3: true });
+const second = renderMemo({ 0: ITEMS, 1: ITEMS[0], 2: true });
 assert.ok(memo.hits > hitsAfterFirst, 'repeat render hits the memo cache');
 assert.equal(findNodes(second, (n) => n.props && n.props.role === 'menu').length, 1);
-const frames = findNodes(second, (n) => n.type === 'iframe');
-assert.equal(frames.length, 1, 'canvas renders the artifact once');
-assert.equal(frames[0], findNodes(first, (n) => n.type === 'iframe')[0], 'the cached iframe element is reused verbatim');
+const shown = findNodes(second, (n) => typeof n.type === 'function' && n.props.path === ITEMS[0].path);
+assert.equal(shown.length, 1, 'the chosen page is shown once');
 React.useMemo = realUseMemo;
 
 function findNodes(node, predicate) {
@@ -362,20 +363,6 @@ function findNodes(node, predicate) {
   };
   walk(node);
   return out;
-}
-
-// The frame lease is released only by the element that owns it. Releasing a
-// fresh lease from a passive cleanup left a visible artifact that no artifact
-// tool could address (the tab kept TAB_CLOSED for its whole life).
-{
-  let disposed = 0;
-  const live = { iframe: { isConnected: true }, dispose: () => { disposed += 1; } };
-  assert.equal(module.releaseLeaseIfStale(live), live, 'a lease whose iframe is on screen is kept');
-  assert.equal(disposed, 0);
-  const gone = { iframe: { isConnected: false }, dispose: () => { disposed += 1; } };
-  assert.equal(module.releaseLeaseIfStale(gone), null, 'a lease whose iframe left is released');
-  assert.equal(disposed, 1);
-  assert.equal(module.releaseLeaseIfStale(null), null, 'no lease is not an error');
 }
 
 console.log('artifact-panes client module: OK');

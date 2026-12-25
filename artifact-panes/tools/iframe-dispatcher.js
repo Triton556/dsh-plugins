@@ -208,12 +208,22 @@ function createIframeExecutor(win, { documentId, now = Date.now, focusAllowed = 
     }
     fail('UNSUPPORTED_ACTION', 'Unsupported artifact action');
   };
-  return async function execute(cmd, signal) {
+  // What went wrong in the page since the last answer, collected by ../parts/keeper.js. It goes
+  // along with every answer, so the agent hears of it without asking.
+  const told = new Map();
+  const withProblems = value => {
+    const fresh = (win.__dshProblems?.() || []).filter(p => { const key = p.kind+p.text+p.where, known = told.has(key); told.set(key,true); return !known; });
+    if (value.ok && fresh.length) value.data.problems = fresh.slice(0,8).map(p => [p.kind === 'blocked' ? 'blocked by the page policy (no network)' : p.kind === 'file' ? 'not loaded (pages see no files beside them)' : p.kind, p.text, p.where].filter(Boolean).join(': '));
+    return value;
+  };
+  async function execute(cmd, signal) {
     const context = { sessionId: cmd.sessionId, ...cmd.args.target, path: cmd.path || null };
     let started = false;
     try {
-      checkInput(cmd.name,cmd.args); guard(cmd,signal);
+      if (cmd.name !== 'problems') checkInput(cmd.name,cmd.args);
+      guard(cmd,signal);
       const a = cmd.args;
+      if (cmd.name === 'problems') return result(context,'none',{},null,cmd.id); // the panel asks after opening
       if (cmd.name === 'dsh_artifact_query') {
         const fields = a.fields || ['text','rect'], nodes = Array.from(doc.querySelectorAll(a.selector)).slice(0, (a.limit || LIMITS.nodes) + 1), matches = [];
         let chars = 0, budgetTruncated = false;
@@ -268,7 +278,8 @@ function createIframeExecutor(win, { documentId, now = Date.now, focusAllowed = 
       if (started && typeof e?.code !== 'string') return errorResult({code:'UNKNOWN_EFFECT',message:'Artifact action failed after dispatch',effect:'unknown'},context,cmd.id);
       return errorResult(e,context,cmd.id);
     }
-  };
+  }
+  return async (cmd, signal) => withProblems(await execute(cmd,signal));
 }
 
 function installIframeDispatcher(win = window) {
