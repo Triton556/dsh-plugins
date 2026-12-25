@@ -74,7 +74,7 @@ Object.assign(PAGES, {
 // Pages of the clipboard. A frame of another site stands for an advertisement.
 const other = () => base.replace('127.0.0.1', 'localhost');
 Object.assign(PAGES, {
-  '/share': `<h1>Share</h1><button onclick="put('link of '+1)">Copy 1</button> <button onclick="setTimeout(()=>put('link of '+2),700)">Copy 2</button> <button onclick="put('code of the shop').catch(()=>{});location.href='/list?shop'">Copy and go</button> <button onclick="navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob(['Invoice 7'],{type:'text/plain'}),'text/html':new Blob([evil],{type:'text/html'})})])">Copy rich</button> <button onclick="getSelection().selectAllChildren(rich);document.execCommand('copy');getSelection().empty()">Copy part</button><div id=rich>one <b>two</b></div><p id=n role=status></p><script>const put=(text)=>navigator.clipboard.writeText(text).then(()=>{n.textContent='Copied '+text},(e)=>{n.textContent=e.name});const evil='<p onclick="window.ran=1">Invoice <b>7</b></p><img src=x onerror="window.ran=1"><a href="javascript:window.ran=1">a</a><a href="https://shop.example/7" onclick="window.ran=1">open</a><svg><a href="javascript:window.ran=1">s</a></svg><scr'+'ipt>window.ran=1</scr'+'ipt><iframe srcdoc="<script>top.ran=1</scr'+'ipt>"></iframe>'</script>`,
+  '/share': `<h1>Share</h1><button onclick="put('link of '+1)">Copy 1</button> <button onclick="setTimeout(()=>put('link of '+2),700)">Copy 2</button> <button onclick="window.go=false;const w=setInterval(()=>{if(go){clearInterval(w);put('link of '+3)}},20)">Copy 3</button> <button onclick="put('code of the shop').catch(()=>{});location.href='/list?shop'">Copy and go</button> <button onclick="navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob(['Invoice 7'],{type:'text/plain'}),'text/html':new Blob([evil],{type:'text/html'})})])">Copy rich</button> <button onclick="getSelection().selectAllChildren(rich);document.execCommand('copy');getSelection().empty()">Copy part</button><div id=rich>one <b>two</b></div><p id=n role=status></p><script>const put=(text)=>navigator.clipboard.writeText(text).then(()=>{n.textContent='Copied '+text},(e)=>{n.textContent=e.name});const evil='<p onclick="window.ran=1">Invoice <b>7</b></p><img src=x onerror="window.ran=1"><a href="javascript:window.ran=1">a</a><a href="https://shop.example/7" onclick="window.ran=1">open</a><svg><a href="javascript:window.ran=1">s</a></svg><scr'+'ipt>window.ran=1</scr'+'ipt><iframe srcdoc="<script>top.ran=1</scr'+'ipt>"></iframe>'</script>`,
   '/write': `<h1>Write</h1><div id=e contenteditable role=textbox aria-label=Letter></div><label>Line <input id=l></label>`,
   '/ad': `<p>ad</p><script>window.got=[];setInterval(()=>{navigator.clipboard.readText().then((t)=>got.push('read '+t),(e)=>got.push(e.name));navigator.clipboard.writeText('of the ad').then(()=>got.push('wrote'),(e)=>got.push(e.name))},50)</script>`,
   // Every way we know to get at the clipboard of the user, on a click of the agent.
@@ -269,9 +269,12 @@ it('a text that a page copies late is not lost, and never taken for another', as
   assert.match((await run('inspect("got", (await tab.click({name: "Copy 1"})).copied)')).text, /got link of 1/);
   assert.match((await run('inspect("got", (await tab.click({name: "Copy 2"}, {expect: "Copied link of 2"})).copied)')).text, /got link of 2/);
   assert.match((await run(second)).text, /typed link of 2/);
-  // Without an expect the step ends before the text is there.
-  assert.match((await run('await tab.click({name: "Copy 1"}); inspect("got", (await tab.click({name: "Copy 2"})).copied); await pause(900); inspect("then", (await tab.hover({name: "Copy 1"})).copied)')).text, /got undefined\nthen undefined\nAn earlier step copied "link of 2" only after it had ended/);
-  assert.match((await run(`await line.key("MOD+A,MOD+V"); inspect("typed", (await line.all({name: "Line"}))[0].value)`)).text, /typed link of 2/);
+  // Without an expect the step ends before the text is there: the page copies when it is told to.
+  assert.match((await run('await tab.click({name: "Copy 1"}); inspect("got", (await tab.click({name: "Copy 3"})).copied)')).text, /got undefined/);
+  await page('go = true');
+  for (let i = 0; i < 100 && !/link of 3/.test(await page('document.body.innerText')); i += 1) await sleep(50);
+  assert.match((await run('inspect("then", (await tab.hover({name: "Copy 1"})).copied)')).text, /then undefined\nAn earlier step copied "link of 3" only after it had ended/);
+  assert.match((await run(`await line.key("MOD+A,MOD+V"); inspect("typed", (await line.all({name: "Line"}))[0].value)`)).text, /typed link of 3/);
   assert.match((await run('inspect("got", (await tab.click({name: "Copy and go"})).copied)')).text, /got code of the shop/);
   assert.match(await page('location.search').catch(() => 'the page has gone'), /gone/);
 });
@@ -334,8 +337,9 @@ it('in a tab they lent, the user copies as always', () => (visible ? null : alon
   await copies('Copy part', 'one two');
   await copies('Copy 1', 'link of 1');
   // The page asks its server first, and the agent has left when the text comes.
-  await agent.run('await theirs.claim(); await theirs.click({name: "Copy 2"}); await theirs.release()');
-  await sleep(900);
+  await agent.run('await theirs.claim(); await theirs.click({name: "Copy 3"}); await theirs.release()');
+  await chrome.evaluate(sessionId, 'n.textContent = ""; go = true');
+  for (let i = 0; i < 100 && !await chrome.evaluate(sessionId, 'n.textContent'); i += 1) await sleep(50);
   assert.equal(await users('navigator.clipboard.readText()'), 'link of 1');
   assert.equal(await chrome.evaluate(sessionId, 'n.textContent'), 'NotAllowedError');
   await copies('Copy part', 'one two');
@@ -637,7 +641,7 @@ async function person(address, browser = chrome) {
   const click = async (x, y) => { for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await mouse(type, x, y); await sleep(150); };
   const key = async (name, code, text) => { for (const type of ['keyDown', 'keyUp']) await browser.cdp('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code, ...(text && type === 'keyDown' ? { text } : {}) }, sessionId); };
   // What stands in the box: only the debugger sees through its closed border.
-  const box = async (id) => {
+  const look = async (id) => {
     const { root } = await browser.cdp('DOM.getDocument', { depth: -1, pierce: true }, sessionId);
     const find = (node, wanted) => { if (wanted(node)) return node; for (const child of [...(node.shadowRoots || []), ...(node.children || [])]) { const hit = find(child, wanted); if (hit) return hit; } return null; };
     const attribute = (node, name) => { const at = (node.attributes || []).indexOf(name); return at % 2 ? undefined : node.attributes[at + 1]; };
@@ -647,6 +651,8 @@ async function person(address, browser = chrome) {
     const { object } = await browser.cdp('DOM.resolveNode', { nodeId: part.nodeId }, sessionId);
     return (await browser.cdp('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true, functionDeclaration: 'function () { const r = this.getBoundingClientRect(); return { text: this.value ?? this.textContent, wide: this.checkVisibility() && this.width, seen: this.checkVisibility(), x: r.x + r.width / 2, y: r.y + r.height / 2 }; }' }, sessionId)).result.value;
   };
+  // The box may go between two questions about it. Then it is looked for again.
+  const box = async (id) => { for (let i = 0; ; i += 1) { try { return await look(id); } catch (error) { if (i > 20 || !/node|context/i.test(error.message)) throw error; await sleep(30); } } };
   const enter = async () => { await key('Enter', 13, '\r'); await sleep(200); };
   return {
     page, mouse, click, key, box, targetId, extension, enter, cdp: (method, params) => browser.cdp(method, params, sessionId),
