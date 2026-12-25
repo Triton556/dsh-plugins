@@ -268,8 +268,6 @@ async function checkReload(bridge) {
   if (!todo.user.some((text) => /press Reload/i.test(text))) forUser('When no agent works in Chrome, press Reload on DSH Browser Bridge in chrome://extensions, in every Chrome profile that has it: Chrome may still run its files from before the update.');
 }
 
-const bridgeVersion = () => readJson(path.join(ROOT, 'dsh-browser-bridge/plugin/package.json')).version;
-
 // --- skills --------------------------------------------------------------------
 
 // DSH reads the user's skills from <DSH_HOME>/skills. The installer of version 1 put
@@ -357,7 +355,7 @@ function checkPlugins() {
     else if (kind === 'local') {
       present += 1;
       const link = /^(link|file):/.test(have) ? path.resolve(path.dirname(file), have.replace(/^(link|file):/, '')) : null;
-      if (link && sameFile(link, folder)) say(`ok   ${name}`);
+      if (link && sameFile(link, folder)) say(`ok   ${name} ${readJson(path.join(folder, 'package.json')).version}`);
       else forUser(`${name} comes from another place (${have}). Decide which copy DSH should use.`);
     } else {
       const plain = /^[\^~]?(\d+\.\d+\.\d+)$/.exec(have);
@@ -379,7 +377,7 @@ function checkRestart() {
 }
 
 async function report() {
-  say(`\nVersion ${short(git('rev-parse', 'HEAD'))}, browser bridge ${bridgeVersion()}`);
+  say(`\nVersion ${short(git('rev-parse', 'HEAD'))}`);
   checkPlugins();
   const bridge = await bridgeParts();
   for (const { ok, text, next, who } of await bridge.check()) { if (ok) say(`ok   ${text}`); else (who === 'agent' ? forAgent : forUser)(`${text}: ${next}`); }

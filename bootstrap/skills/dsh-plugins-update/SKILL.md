@@ -23,7 +23,7 @@ follows is only what is left.
 1. Run the command.
 2. Do what stands under "Left for you, the agent", such as `plugin_manager` calls. If there is
    nothing, no further look into the files is needed.
-3. Tell the user in a few plain sentences what is new, taken from the list of changes, and pass
+3. Tell the user in a few plain sentences what is new, from the top of `__CLONE__/CHANGELOG.md`, and pass
    on what stands under "Left for the user". Usually that is one thing: restart DeepSeek Harness.
    You run inside it, so the user does that when it suits them.
 

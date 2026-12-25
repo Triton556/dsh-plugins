@@ -1,6 +1,6 @@
 {
   "name": "dsh-browser-bridge",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Browser tools for DSH agents: work in tabs of the running Chrome through an extension and a native host, without a debugging port.",
   "type": "module",
   "main": "index.js",
@@ -8,6 +8,9 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
+    "./separate-tools": "./separate-tools.mjs",
+    "./separate-tools/icon": "./icon.svg",
+    "./separate-tools/locale/*.json": "./locale/separate-tools/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
@@ -19,12 +22,17 @@
     "comments.mjs",
     "pipe.mjs",
     "skill.mjs",
+    "tool-set.mjs",
+    "separate-tools.mjs",
     "bridge.mjs",
     "client.js",
     "cordis.patch.yml",
     "SKILL.md",
     "icon.svg",
     "locale/*.json",
+    "locale/separate-tools/*.json",
+    "README.md",
+    "README.ru.md",
     "program"
   ],
   "engines": {

@@ -97,7 +97,7 @@ to judge.
 
 | Package | Build and verify |
 | --- | --- |
-| `artifact-panes` | `node --test test/*.test.mjs`; after a change in `tools/*.js` run `node tools/build.mjs` |
+| `artifact-panes` | Read `NOTES.md` first. `node --test test/*.test.mjs` and `node test/page-chrome.mjs`; after a change in `parts/`, `tools/` or `icon.svg` run `node tools/build.mjs` |
 | `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
 | `dsh-browser-bridge` | Read `DESIGN.md` first. `node --test test/unit.test.mjs`; then `node setup.mjs prepare --channel=dev`, `node test/e2e.mjs` and `node test/program-e2e.mjs` (private Chrome). `plugin/program/NOTES.md` before changing `browser_run`, `extension/src/abilities/NOTES.md` before adding an ability. `node setup.mjs check` looks at the installed bridge |
 | `bootstrap` | `node --test bootstrap/test/*.test.mjs`: installs and updates throwaway clones, and checks that documents match the code |
@@ -120,8 +120,12 @@ Users install with `bootstrap/INSTALL.md` and update by asking an agent, which r
   brings exactly that. Develop on a branch and in another worktree.
 - An update may only move forward and never overwrites local changes. The new version finishes
   the update, so a step added to `apply` runs in the same update that brings it.
-- Raise the version in `dsh-browser-bridge/plugin/package.json` and
-  `extension/manifest.json` together when the bridge changes: the check compares them.
+- Raise the version of every plugin that changes, in its `package.json`, and say in `CHANGELOG.md`
+  what the user gets. The bridge has a second one in `extension/manifest.json`. People and agents
+  tell by the version whether an update came through; `repository.test.mjs` compares with `main`.
+- The documents change in the same commit as the behaviour: `README.md` for people (DSH shows it on
+  the page of the plugin), `SKILL.md` for the agent that uses it, `NOTES.md` or `DESIGN.md` for the
+  one that changes it.
 - Nothing personal belongs in the plugins, their skills or the installer: they also run on work
   computers. `bootstrap/test/repository.test.mjs` looks for personal paths and addresses.
 

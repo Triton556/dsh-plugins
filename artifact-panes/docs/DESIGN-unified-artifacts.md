@@ -1,6 +1,7 @@
 # Design: Artifacts tabs, one pane behaviour, workspace-aware picker
 
-Status: agreed, ready for slice 1.
+Status: implemented in November 2026. This is the record of the decision; how the panel works today
+stands in `../NOTES.md`.
 Goal: every artifact is shown by **one** component with the same header and picker,
 whether the agent opened it, the file tree opened it, or the user picked it from
 the list. Several such tabs may be open at once, but never two showing the same

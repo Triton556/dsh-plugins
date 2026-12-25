@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DSH Browser Bridge",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Lets DeepSeek Harness agents work in tabs of this Chrome through a local native host, without a debugging port.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6d6BpPiWZ3/EJKu/kbyZ2hd5gOjzkifX50zfPSkvkJ5QeUNO66dwlorO3RfalYfmQrSe3AASp/PpcIUkZz9LpgNtqkdspAlQbrVPcH82Uc3kwX273dXPae9nuWllWR183yulQos/GyR93kqxEUKzR22UAaEV7RdMckFPzxE1CTJaWyaPvv9fDMFVgn5Ch812lmLJnGkjAoozZb+KQk/W+GFcLn/S+IHUDmbqR8qmYFmrhKtgUl0ubqSyF8F75h6OQgQwY3vhIPpOs3KtE2RkxnqJnQTwmCmuPoZFN6HsQN/Ga6K3Cn3DS+6wu39uZCLbOZlzu5myLYfiBrx9LMgAdQIDAQAB",
   "permissions": [

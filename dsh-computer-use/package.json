@@ -1,6 +1,6 @@
 {
   "name": "dsh-computer-use",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Windows complements to the built-in computer use of DeepSeek Harness: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control, and real input as a fallback.",
   "license": "MIT",
   "type": "module",

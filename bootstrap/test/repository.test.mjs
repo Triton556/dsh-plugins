@@ -32,11 +32,37 @@ test('every plugin explains all of its tools in its own skill', () => {
 });
 
 test('documents name only tools that exist', () => {
-  const removedOnPurpose = /DESIGN|INTEGRATION|integration-fragments|docs\/|artifacts\/|CHANGELOG|computer-use\/(README|BROWSER-BRIDGE)|^README/;
+  const removedOnPurpose = /DESIGN|integration-fragments|docs\/|artifacts\/|CHANGELOG|computer-use\/(README|BROWSER-BRIDGE)|^README/;
   for (const file of files.filter((name) => /\.(md|txt)$/.test(name) && !removedOnPurpose.test(name))) {
     for (const [name] of read(file).matchAll(/\b(browser|computer|dsh_artifact|dsh_ui_panel)_[a-z]+\b/g)) {
       assert.ok(EVERY_TOOL.has(name) || /_$/.test(name), `${file} names ${name}`);
     }
+  }
+});
+
+test('documents link only to what is there', () => {
+  const broken = [];
+  for (const file of files.filter((name) => name.endsWith('.md') && !/^docs\/|personal-skills/.test(name))) {
+    for (const [, target] of read(file).matchAll(/\]\((?!https?:|mailto:|#)([^)#\s]+)(?:#[^)]*)?\)/g)) {
+      if (!fs.existsSync(path.join(root, path.dirname(file), target))) broken.push(`${file} -> ${target}`);
+    }
+  }
+  assert.deepEqual(broken, []);
+});
+
+// Artifact Panes said 1.0.0 through 55 changes, and nobody could tell whether an update had come.
+test('a plugin that differs from main has a version of its own, and the changelog names it', (t) => {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const log = read('CHANGELOG.md');
+  let main;
+  try { main = git('merge-base', 'origin/main', 'HEAD').trim(); } catch { t.skip('main is not known here'); return; }
+  for (const [folder, title] of [['dsh-browser-bridge', 'DSH Browser Bridge'], ['artifact-panes', 'Artifact Panes'], ['dsh-computer-use', 'DSH Computer Use']]) {
+    const manifest = folder === 'dsh-browser-bridge' ? `${folder}/plugin/package.json` : `${folder}/package.json`;
+    const { version } = JSON.parse(read(manifest));
+    assert.ok(log.includes(`${title} ${version}`), `CHANGELOG.md says what is new in ${title} ${version}`);
+    // Tests and notes for developers reach nobody's DSH.
+    const changed = git('diff', '--name-only', main, '--', folder).split('\n').filter((file) => file && !/\/(test|docs)\/|(DESIGN|NOTES)\.md$/.test(file));
+    if (changed.length) assert.notEqual(version, JSON.parse(git('show', `${main}:${manifest}`)).version, `${title} changed (${changed[0]}): raise its version`);
   }
 });
 

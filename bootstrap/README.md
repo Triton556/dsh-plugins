@@ -32,9 +32,15 @@ By hand it is one command: `node bootstrap/dsh-plugins.mjs update`.
 | | Windows | macOS |
 | --- | --- | --- |
 | Browser bridge: agents work in your Chrome | yes | yes |
-| Artifact panel beside the chat | yes | yes, annotations come without a picture |
+| Comments on web pages, with a picture | yes | yes |
+| Artifact panel beside the chat | yes | yes, annotations in the panel come without a picture |
 | Computer use complements | yes | no: the built-in computer use of DSH does the work |
 | Claude-style skin | yes | yes |
+
+Agents drive Chrome with one tool, `browser_run`. The separate tools of version 2.0 are still there: the
+switch **Separate browser tools** on the page of the plugin in DSH.
+
+What changed in each version: [CHANGELOG.md](../CHANGELOG.md).
 
 Say what you do not want, such as the skin, and the agent leaves it out until you ask for it.
 

@@ -4,6 +4,7 @@
 !/.gitattributes
 !/.gitignore
 !/README.md
+!/CHANGELOG.md
 !/AGENTS.md
 !/artifact-panes/
 !/artifacts/

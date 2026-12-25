@@ -14,6 +14,7 @@ import { createLog, frameReader, startHost } from '../host/native-host.mjs';
 import { createBroker, PROTOCOL_VERSION } from '../plugin/broker.mjs';
 import { createCommentDesk } from '../plugin/comments.mjs';
 import { createRunner, siteList, workspaceFiles } from '../plugin/index.js';
+import { createToolSwitch, toolSet } from '../plugin/tool-set.mjs';
 import { readSkill } from '../plugin/skill.mjs';
 import { bridgeAddress } from '../plugin/pipe.mjs';
 import { createStatusReader } from '../plugin/status.mjs';
@@ -581,4 +582,34 @@ test('same row: the words the agent names mean this row and no other', () => {
 test('same button: numbers may run, signs may not change', () => {
   assert.ok(onlyNumbers(['Buy for 1,204.50 €'], ['Buy for 99 €']));
   for (const [one, two] of [['▶', '⏹'], ['+', '−'], ['👍', '👎'], ['Cancel', 'Delete'], ['Follow', 'Following']]) assert.ok(!onlyNumbers([one], [two]), one);
+});
+
+test('tool sets: one tool as it comes, the other set by the switch, never both', async () => {
+  assert.equal(toolSet({}), 'script');
+  assert.equal(toolSet({ tools: 'separate' }), 'separate');
+  assert.throws(() => toolSet({ tools: 'both' }), /can be "script" or "separate"/);
+
+  const here = new Set(); const seen = []; let stop;
+  const ctx = {
+    effect: (run) => { stop = run(); },
+    plugin: ({ apply }) => { const own = {}; apply(own); return { dispose: async () => { await new Promise((done) => setTimeout(done, 5)); here.delete(own.set); } }; },
+  };
+  const offer = (set) => (own) => { own.set = set; here.add(set); seen.push([...here].join('+')); };
+  const show = createToolSwitch(ctx, { script: offer('script'), separate: offer('separate') });
+  await show('script'); assert.deepEqual([...here], ['script']);
+  await show('separate'); assert.deepEqual([...here], ['separate']);
+  show('script'); show('separate'); await show('script'); // pressed in a hurry
+  assert.deepEqual([...here], ['script']);
+  assert.ok(seen.every((sets) => !sets.includes('+')), seen.join());
+  stop(); await show('separate');
+  assert.deepEqual([...here], ['script'], 'a stopped plugin offers nothing new');
+});
+
+test('tool sets: the switch is an entry of its own, off as it comes', async () => {
+  const patch = fs.readFileSync(path.join(root, 'plugin/cordis.patch.yml'), 'utf8');
+  assert.match(patch, /id: browser-bridge-separate-tools\n\s+name: dsh-browser-bridge\/separate-tools\n\s+disabled: true/);
+  const { exports } = JSON.parse(fs.readFileSync(path.join(root, 'plugin/package.json'), 'utf8'));
+  const { apply, SWITCH } = await import(new URL('../plugin/' + exports['./separate-tools'], import.meta.url));
+  const given = []; apply({ provide: (...args) => given.push(args) });
+  assert.deepEqual(given, [[SWITCH, true]]);
 });

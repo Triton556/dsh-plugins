@@ -1,0 +1,52 @@
+# What is new
+
+For people who use the plugins. Every plugin has a version of its own; DSH shows it on the page of
+the plugin. Why a line of code is as it is stands in the commits.
+
+## 25 December 2026, second release
+
+**DSH Browser Bridge 2.2.0**
+
+- A switch **Separate browser tools** on the page of the plugin in DSH. Off, as it comes, agents
+  have `browser_run`; on, the nineteen separate tools of 2.0. An agent can turn it as well.
+- The page of the plugin in DSH explains how to use it, in English and Russian.
+
+**Artifact Panes 2.0.0** (the changes came with the release before, which still said 1.0.0)
+
+- A page keeps your place, your words and opened sections when the agent changes the file.
+- Errors of a page stand in a line above it and can be handed to the agent.
+- Answers from a page wait at the message box; only your own press is an answer.
+- Links open: sites in the browser, files in a new tab of the panel.
+- Annotations can be changed before they are sent, and the mode stays on for the next place.
+- No longer there: commands to the panel through files (`open-request.json`, `ui-command.json`).
+  Any program that could write into the workspace could press every button of DSH with them.
+
+**DSH Computer Use 0.2.0**
+
+- No new behaviour; the number had not moved since the first commit. Since then: real input only as
+  a fallback to the built-in computer use, a banner before any input, Esc stops it, and the tools
+  that DSH has itself are gone.
+
+**All**
+
+- The installer names the version of every plugin.
+- The documents describe what the plugins do today.
+
+## 25 December 2026
+
+**DSH Browser Bridge 2.1.0**
+
+- `browser_run`: one tool that takes a short program, instead of nineteen tools.
+- You comment on places of a web page in Chrome, with a picture; the comments come to the message box.
+- Agents can download, drag, make PDF and video, see a page as on a phone, and read the messages and
+  failed requests of a site. The browsing history only if you allow it.
+- New icons for the extension and the plugins.
+
+Press **Reload** on the extension if its icon is still a bridge.
+
+## 24 December 2026
+
+**DSH Browser Bridge 2.0.0**
+
+- Written anew for several agents at once, on Windows and macOS.
+- One command installs, updates, checks and goes back: `bootstrap/dsh-plugins.mjs`.

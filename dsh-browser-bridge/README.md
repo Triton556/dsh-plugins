@@ -44,21 +44,27 @@ the files from here.
 
 ## Settings
 
-In the DSH profile, all optional:
+**One tool or nineteen.** Agents have one tool, `browser_run`, that takes short programs. On the page
+of the plugin in DSH (**Plugins → DSH Browser Bridge**) the switch **Separate browser tools** gives
+them a tool for every kind of step instead: more steps and tokens, but some models may find it
+easier. It works at once, for all chats, and the same switch leads back. An agent turns it with
+`plugin_manager {"action": "set_plugin", "target": "browser-bridge-separate-tools", "enabled": true}`.
+
+The separate tools open, read, click, fill, type, scroll, upload, answer dialogs and take pictures.
+Only `browser_run` can download, drag, make a PDF or a video, show a page as on a phone, and read the
+messages, the failed requests and, if you allow it, the history.
+
+**Sites.** In `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`, then restart DSH:
 
 ```yaml
 - id: browser-bridge-tools
   config:
     blockedSites: [mybank.example]     # agents neither read nor act here
     readOnlySites: [mail.example.com]  # agents only read here
-    tools: script                      # or: separate
 ```
 
-A site covers its subdomains.
-
-`tools: script` gives agents one tool, `browser_run`, that takes short programs. With
-`separate` they get a tool for every kind of step instead: more steps and tokens, but some
-models may find it easier.
+A site covers its subdomains. Who sets up profiles by file can write `tools: separate` there as well;
+with it the separate tools are what a profile begins with.
 
 ## What it can and cannot do
 
@@ -66,7 +72,7 @@ Agents can read pages and frames, click, type, fill forms, drag, scroll, answer 
 dialogs, upload files from their working folder, fetch files into it, take screenshots and
 save a page as a PDF. For a site you are developing they also see its messages, errors and
 failed requests, and can look at it as a phone does. They can film a tab into a `.webm`
-file. What an agent copies stays with the agent; your clipboard is not touched. They cannot
+file. This is what `browser_run` can do; the separate tools can do less (see Settings). What an agent copies stays with the agent; your clipboard is not touched. They cannot
 open Chrome's own pages, the Web Store or PDF files, or read cookies and saved passwords.
 The browsing history stays closed until you open it: right click on the icon of the
 extension, **Options**.
@@ -81,8 +87,9 @@ tab number and the result code. Addresses, names, values and page text are not w
 ## For developers
 
 How it works and what must stay true: [DESIGN.md](DESIGN.md). What agents read:
-[plugin/program/help.txt](plugin/program/help.txt), and with `tools: separate`
-[plugin/SKILL.md](plugin/SKILL.md).
+[plugin/program/help.txt](plugin/program/help.txt), and with the separate tools
+[plugin/SKILL.md](plugin/SKILL.md). What people read in DSH: [plugin/README.md](plugin/README.md) and
+`README.ru.md` beside it.
 
 ```
 node --test test/*.test.mjs               # no browser, 10 s

@@ -2,3 +2,7 @@
 - insert:
     - id: browser-bridge-tools
       name: dsh-browser-bridge
+    # A switch for the user: one tool for every step instead of browser_run.
+    - id: browser-bridge-separate-tools
+      name: dsh-browser-bridge/separate-tools
+      disabled: true

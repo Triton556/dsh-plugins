@@ -1,19 +1,23 @@
 # DSH plugins
 
-Plugins and tooling for **DeepSeek Harness (DSH)** — a desktop agent host. This
-repository collects the bundles we actually run in the desktop profile, with their
-engines and verification suites.
+Plugins for **DeepSeek Harness (DSH)**, a desktop app for agents. What is new:
+[CHANGELOG.md](CHANGELOG.md).
 
 ## What is inside
 
-| package | what it does |
+| Plugin | What it does |
 |---|---|
-| [`dsh-computer-use`](dsh-computer-use/) | Windows complements to the built-in computer use: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control, real input as a fallback |
-| [`dsh-browser-bridge`](dsh-browser-bridge/) | Agents work in the Chrome you already have open, each in its own background tabs: read, fill, click, upload, take screenshots. No debugging port, no restart. Windows and macOS |
-| [`artifact-panes`](artifact-panes/) | Artifact panel for the chat: tabs with HTML artifacts plus a draggable divider (blue when widening, red when narrowing) that snaps on release and commits the width outside the gesture |
-| `dsh-claude-style` | Skin: typography, spacing and the mascot/ring indicators that make the desktop app read like a Claude-style workspace |
-| [`docs/`](docs/) | Research notes, plan and stories for the GUI performance work, crash reports collected from the machine |
-| [`tools/`](tools/) | Standalone helpers: `asar.mjs` (inspect any Electron `app.asar`), PowerShell computer-use engine, health/crash collectors |
+| [`dsh-browser-bridge`](dsh-browser-bridge/) | Agents work in the Chrome you already have open, each in its own background tabs, with one tool: `browser_run` takes a short program. The nineteen separate tools of version 2.0 are [one switch away](#one-browser-tool-or-nineteen). You comment on places of a web page, and the comments come to the message box. No debugging port, no restart. Windows and macOS |
+| [`artifact-panes`](artifact-panes/) | HTML pages of the agent beside the chat. They keep your place and your words while the agent changes them, and hand your answers to the chat. Annotations on anything in the panel. Windows and macOS |
+| [`dsh-computer-use`](dsh-computer-use/) | Complements to the built-in computer use: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control, real input as a fallback. Windows only |
+
+The installer also offers the skin `dsh-claude-style`, which comes from npm, not from here.
+
+| Folder | What it holds |
+|---|---|
+| [`bootstrap/`](bootstrap/) | Install, update, check and go back |
+| [`docs/`](docs/) | Plans, research and test records, each as of its date |
+| [`tools/`](tools/) | Helpers for the owner's computer: `cua/asar.mjs` looks into an Electron `app.asar`, `health/` collects crash records on Windows |
 
 Agents working in this repository: read [`AGENTS.md`](AGENTS.md) first. It carries
 the working rules (research, design, approval, reporting) and the build/verify
@@ -24,6 +28,14 @@ steps for every package here.
 Ask a DSH agent to install this repository as [`bootstrap/INSTALL.md`](bootstrap/INSTALL.md)
 describes. Later say "update the plugins from the repository". Details:
 [`bootstrap/README.md`](bootstrap/README.md).
+
+## One browser tool or nineteen
+
+Agents drive Chrome with one tool, `browser_run`. If a model does not get along with it, open
+**Plugins → DSH Browser Bridge** in DSH and switch on **Separate browser tools**: agents then have a
+tool for each kind of step instead (`browser_open`, `browser_click`, `browser_fill`, …). Or tell an
+agent "switch the browser bridge to the separate tools". The same switch leads back. What each set
+can do: [the page of the plugin](dsh-browser-bridge/plugin/README.md).
 
 ## `dsh-computer-use` in detail
 
@@ -48,9 +60,8 @@ mouse/keyboard, only when `cua_run_code` input has no effect (WPF/UWP/WinUI) or
 for whole-screen work. `computer_uitree`, `computer_ui_action`, `computer_focus`,
 `computer_tabs` and `computer_tab` were removed as duplicates of the built-in.
 
-**Browser automation** — use [dsh-browser-bridge](dsh-browser-bridge/) for
-`browser_*` tools. The old `computer_cdp` tool is not part of this package.
-Do not start a browser with a remote debugging port.
+**Web pages** belong to [dsh-browser-bridge](dsh-browser-bridge/). Do not start a browser with a
+remote debugging port.
 
 ## On-screen indicator and consent
 
@@ -79,24 +90,17 @@ Design notes worth knowing:
 - free text travels through a UTF-8 file, so quotes, backticks and Cyrillic survive
   PowerShell command-line parsing.
 
-## `artifact-panes` in detail
-
-- one source of truth for the panel width during a gesture (a CSS variable on the
-  frame), so React is untouched until release;
-- the release commits through a deferred native setter (idle/visibility/interaction),
-  which keeps the expensive React re-render out of the pointer gesture;
-- keyboard and double-click behaviours follow the host's own divider contract
-  (min 340 px, `min(720, 75% · (innerWidth − sidebar))`, double click resets);
-- the effect layer is a narrow column that travels with the divider — a blue guide
-  when widening, red when narrowing.
-
 ## Verification
 
 Run the portable regression suites from the repository root:
 
 ```sh
 node --test artifact-panes/test/*.test.mjs dsh-browser-bridge/test/*.test.mjs bootstrap/test/*.test.mjs
-node artifact-panes/test/page-chrome.mjs   # artifacts in a private real Chrome
+node artifact-panes/test/page-chrome.mjs        # artifacts in a private real Chrome
+node dsh-browser-bridge/setup.mjs prepare --channel=dev
+node dsh-browser-bridge/setup.mjs register --channel=dev   # once on a computer
+node dsh-browser-bridge/test/e2e.mjs            # the separate tools in a private Chrome
+node dsh-browser-bridge/test/program-e2e.mjs    # browser_run and the comments
 node dsh-computer-use/tools/contract.mjs
 node dsh-computer-use/tools/text-encoding.mjs
 pwsh -NoProfile -File dsh-computer-use/tools/input-contract.ps1

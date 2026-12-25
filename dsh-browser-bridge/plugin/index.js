@@ -10,7 +10,9 @@ import { createBroker, BridgeFailure } from './broker.mjs';
 import { createCommentDesk } from './comments.mjs';
 import { createProgramRunner, PROGRAM_MS } from './program/run.mjs';
 import { registerSkill } from './skill.mjs';
+import { SWITCH } from './separate-tools.mjs';
 import { createStatusReader } from './status.mjs';
+import { createToolSwitch, toolSet } from './tool-set.mjs';
 import { deadlineFor, renderError, renderResult, renderStatus, TOOLS } from './tools.mjs';
 
 export const inject = [];
@@ -150,15 +152,6 @@ const PROGRAM_OUTPUT = {
   render: (_args, value) => [{ type: 'text', text: value.text }, ...value.images.map((attachment) => ({ type: 'image', attachment }))],
 };
 
-// "script": one tool, browser_run, that takes short programs. "separate": one tool for
-// each step. An agent gets one of the two sets, never both: side by side they only make
-// it choose, and it chose badly (DESIGN.md).
-export function toolSet(config) {
-  const wanted = config.tools ?? 'script';
-  if (!['script', 'separate'].includes(wanted)) throw new Error(`dsh-browser-bridge: tools is ${JSON.stringify(wanted)}; it can be "script" or "separate"`);
-  return wanted;
-}
-
 export function apply(ctx, config = {}) {
   const set = toolSet(config);
   const broker = createBroker({ pipe: config.pipe });
@@ -172,8 +165,6 @@ export function apply(ctx, config = {}) {
   });
 
   let programs = null;
-  // The skill explains the separate tools; browser_run carries its own help.
-  if (set === 'separate') registerSkill(ctx, 'dsh-browser-bridge');
 
   ctx.inject(['webServer'], (webCtx) => {
     import('../../bootstrap/loaded-mark.mjs').then((mark) => mark.noteLoaded(), () => { /* not a clone */ });
@@ -205,7 +196,7 @@ export function apply(ctx, config = {}) {
     }), 'dsh-browser-bridge: comments route');
   });
 
-  if (set === 'script') ctx.inject(['tools'], async (toolCtx) => {
+  const script = (own) => { own.inject(['tools'], async (toolCtx) => {
     const [help, { defineTool }] = [await readFile(path.join(HERE, 'program', 'help.txt'), 'utf8'), await loadToolsModule(ctx)];
     programs = await createPrograms(ctx, broker, config);
     const dispose = toolCtx.get('tools').register(defineTool({
@@ -220,20 +211,28 @@ export function apply(ctx, config = {}) {
       output: PROGRAM_OUTPUT,
       execute: (args, exec) => programs.run(args, exec),
     }));
-    return () => { dispose(); programs.close(); };
-  });
+    return () => { dispose(); programs.close(); programs = null; };
+  }); };
 
-  if (set === 'separate') ctx.inject(['tools'], async (toolCtx) => {
-    const run = createRunner(ctx, broker, config);
-    const { defineTool } = await loadToolsModule(ctx);
-    const disposers = TOOLS.map((tool) => toolCtx.get('tools').register(defineTool({
-      name: tool.name, description: tool.description, parameters: tool.parameters,
-      timeoutMs: 120000 + TOOL_GRACE_MS,
-      // Reading may overlap; actions keep the order the agent gave them.
-      isConcurrencySafe: () => tool.kind === 'read',
-      output: OUTPUT,
-      execute: (args, exec) => run(tool, args, exec),
-    })));
-    return () => { for (const dispose of disposers.reverse()) dispose(); };
-  });
+  const separate = (own) => {
+    registerSkill(own, 'dsh-browser-bridge'); // browser_run carries its own help instead
+    own.inject(['tools'], async (toolCtx) => {
+      const run = createRunner(ctx, broker, config);
+      const { defineTool } = await loadToolsModule(ctx);
+      const disposers = TOOLS.map((tool) => toolCtx.get('tools').register(defineTool({
+        name: tool.name, description: tool.description, parameters: tool.parameters,
+        timeoutMs: 120000 + TOOL_GRACE_MS,
+        // Reading may overlap; actions keep the order the agent gave them.
+        isConcurrencySafe: () => tool.kind === 'read',
+        output: OUTPUT,
+        execute: (args, exec) => run(tool, args, exec),
+      })));
+      return () => { for (const dispose of disposers.reverse()) dispose(); };
+    });
+  };
+
+  const show = createToolSwitch(ctx, { script, separate });
+  show(set);
+  // The switch on the page of the plugin, see separate-tools.mjs.
+  ctx.inject([SWITCH], () => { show('separate'); return () => { show(set); }; });
 }

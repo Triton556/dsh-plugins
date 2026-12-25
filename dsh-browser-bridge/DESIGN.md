@@ -8,9 +8,10 @@ agent ── browser_run ───── broker ── pipe or socket ── nat
 ```
 
 An agent has one tool, `browser_run`, that takes a short program
-([plugin/program/NOTES.md](plugin/program/NOTES.md)). With `tools: separate` in the settings
-it gets nineteen tools instead, one for every kind of step (`plugin/tools.mjs` and
-`plugin/SKILL.md`). Both ways end in the same requests to the extension. Trials with real
+([plugin/program/NOTES.md](plugin/program/NOTES.md)). When the user turns the switch **Separate
+browser tools** it gets nineteen tools instead, one for every kind of step (`plugin/tools.mjs` and
+`plugin/SKILL.md`). It never gets both: side by side they only make it choose, and it chose badly.
+Both ways end in the same requests to the extension. Trials with real
 agents decided for the program: on pages that change during the work it was as reliable, with
 half the steps and a quarter of the tokens.
 
@@ -23,6 +24,7 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
 | --- | --- |
 | `plugin/program/` | `browser_run`: the sandbox, the functions of a program, help and hints |
 | `plugin/tools.mjs` | The separate tools: names, descriptions, parameters, and the text of every answer |
+| `plugin/tool-set.mjs`, `separate-tools.mjs` | Which of the two sets agents have, and the switch for it: an entry of the plugin that DSH shows, off by default. `tools: separate` in the profile sets where it begins |
 | `plugin/index.js` | Connects the tools, the skill and the status route to DSH; adds who is calling; checks upload paths |
 | `plugin/broker.mjs` | One connection per DSH process, many requests in flight, version check, deadlines |
 | `plugin/pipe.mjs` | The address. The host imports it too, so both sides always agree |

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Separate browser tools",
+    "description": "Off: agents drive Chrome with one tool, browser_run, that takes short programs. On: with nineteen separate tools instead, one for each kind of step."
+  }
+}

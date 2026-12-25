@@ -29,7 +29,8 @@ It writes the files for Chrome, registers the native host for this user, install
 
 "Left for you, the agent" has one `plugin_manager` call for every missing plugin. Make them.
 Ask first whether the user wants the Claude-style skin; what they do not want goes into
-`--without=<plugin>` and is not offered again until somebody passes `--with=<plugin>`. Existing settings, skills and `AGENTS.md` of this computer stay untouched.
+`--without=<plugin>` and is not offered again until somebody passes `--with=<plugin>`. Existing
+settings, skills and `AGENTS.md` of this computer stay untouched.
 
 If a company registry serves npm packages, use its address for the npm line.
 
@@ -43,8 +44,8 @@ Ask for both in one message:
 
 ## 5. Check in the next session
 
-`node bootstrap/dsh-plugins.mjs check`, again outside the sandbox, ends with `Ready.` Then open a page with `browser_run`,
-read it, and close it. Tell the user what works, and that "update the plugins from the
+`node bootstrap/dsh-plugins.mjs check`, again outside the sandbox, ends with `Ready.` and names the
+version of every plugin. Then open a page with `browser_run`, read it, and close it. Tell the user what works, and that "update the plugins from the
 repository" is all they need to say later.
 
 ## When something is off
@@ -55,5 +56,6 @@ repository" is all they need to say later.
 | `left out by the user: <plugin>` | It was declined or removed here before. If the user wants it now: `install --with=<plugin>` |
 | `Chrome already uses the bridge of another copy` | The user decides which clone to keep. To switch to this one: `install --take-over` |
 | `PROTOCOL_MISMATCH` | An old part is still running: Reload in `chrome://extensions`, then restart DSH |
+| The model writes poor programs for `browser_run` | The user may prefer the separate tools: `plugin_manager {"action": "set_plugin", "target": "browser-bridge-separate-tools", "enabled": true}`, or the switch on the page of the plugin |
 | macOS asks whether Chrome may start "node" or "sh" | It starts the host of this bridge; the user allows it |
 | A plugin does not load, `Unexpected token` | A `package.json` was saved with a byte order mark; restore it with git |
