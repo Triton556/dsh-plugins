@@ -367,6 +367,12 @@ function openFixtureNote(note) {
 const latest = () => JSON.parse(globalThis.localStorage.getItem('dsh-artifact-panes:annotations'));
 const settle = async () => { flushTimers(); for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
+openFixtureNote('Half a note');
+for (const fn of documentListeners.mousedown) fn({ target: new globalThis.Element(seat), button: 0 });
+tree = render(overlay, { currentSessionId: 'sess-1' });
+assert.equal(findNodes(tree, (n) => n.type === 'textarea')[0]?.props.value, 'Half a note', 'a press beside the card loses nothing');
+byText(tree, 'Cancel')[0].props.onClick();
+render(overlay, { currentSessionId: 'sess-1' });
 openFixtureNote('A note after switch');
 assert.ok(fakeChrome.firstChild);
 tree = setVisibleSession('sess-2');
@@ -427,7 +433,7 @@ for (const sessionId of ['main', 'side']) {
   for (const fn of listeners['dsh-annotation-add']) fn({ detail: { sessionId, item }, preventDefault() { taken = true; } });
   assert.ok(taken);
 }
-const seats = Object.fromEntries(['main', 'side'].map((name) => { const own = { contains: (target) => target.seat === own, querySelector: () => fakeElement(), setAttribute() {}, removeAttribute() {}, hasAttribute: () => true, style: { setProperty() {} } }; return [name, own]; }));
+const seats = Object.fromEntries(['main', 'side'].map((name) => { const own = { menu: null, contains: (target) => target.seat === own, querySelector: (selector) => (selector.includes('data-trigger-menu') ? own.menu : fakeElement()), setAttribute() {}, removeAttribute() {}, hasAttribute: () => true, style: { setProperty() {} } }; return [name, own]; }));
 firstSeat = seats.main;
 const drafts = { main: 'hello', side: '' };
 const sentFrom = [];
@@ -437,9 +443,34 @@ for (const name of ['main', 'side']) {
   const props = { sessionId: name, getDraft: () => drafts[name], setDraft: (value) => { drafts[name] = value; }, submit: () => { sentFrom.push(name); drafts[name] = ''; } };
   render(component, props); render(component, props);
 }
-for (const fn of documentListeners.keydown) fn({ key: 'Enter', target: new globalThis.Element(seats.main), preventDefault() {}, stopPropagation() {} });
+// The editor of DSH: what nobody stopped before it sends the message.
+const reached = [];
+globalThis.KeyboardEvent = class { constructor(type, values) { Object.assign(this, values); } };
+const editor = new globalThis.Element(seats.main);
+editor.dispatchEvent = (event) => {
+  let stopped = false;
+  for (const fn of documentListeners.keydown) fn(Object.assign(event, { target: editor, preventDefault() {}, stopPropagation() { stopped = true; } }));
+  if (stopped) return;
+  reached.push(event.ctrlKey === true);
+  if (!seats.main.menu) { sentFrom.push('main'); drafts.main = ''; }
+};
+const enter = (values) => editor.dispatchEvent(new globalThis.KeyboardEvent('keydown', { key: 'Enter', ...values }));
+seats.main.menu = {};
+enter();
+assert.deepEqual([reached, drafts.main], [[false], 'hello'], 'in an open menu Enter takes the marked row');
+seats.main.menu = null;
+// The same button is Stop or Continue: its press goes by untouched.
+for (const glyph of ['svg rect', '_continueIcon']) {
+  const button = new globalThis.Element(seats.main);
+  button.querySelector = (selector) => (selector.includes(glyph) ? {} : null);
+  let stopped = false;
+  for (const fn of documentListeners.click) fn({ target: button, preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, false, glyph);
+}
+enter({ ctrlKey: true });
 const written = drafts.main;
 flushTimers();
+assert.deepEqual(reached, [false, true], 'DSH itself gets the press, as it was made');
 assert.deepEqual(sentFrom, ['main'], 'Enter sends from its own message box alone');
 assert.equal(latest().main, undefined);
 assert.equal(latest().side.length, 1);
