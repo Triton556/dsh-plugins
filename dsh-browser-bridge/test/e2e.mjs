@@ -1072,6 +1072,27 @@ await alone('a stopped extension leaves no debugger behind, and a crashed one co
   assert.match(await steady.call('ax', { tabId }), /"First"/, 'back by itself');
 });
 
+await alone('a question of the page can be answered after Chrome has stopped the extension', async () => {
+  const steady = agent('steady');
+  const tabId = await steady.open('/dialogs?stopped');
+  const asked = async () => { assert.match(await steady.call('click', { tabId, ref: await steady.ref(tabId, '"Confirm"') }), /Delete it\?/); await chrome.stopWorker(chrome.extensionId); await sleep(1500); };
+  await asked();
+  const from = Date.now();
+  assert.match(await steady.refused('ax', { tabId }), /DIALOG_OPEN.*Delete it/);
+  await steady.call('dialog', { tabId });
+  assert.ok(Date.now() - from < 9000, `${Date.now() - from} ms`);
+  assert.equal(await page('/dialogs?stopped', 'answer'), true);
+  assert.match(await steady.call('ax', { tabId }), /"Confirm"/, 'and the work goes on');
+  // Now the user answers it, and nothing of it is left behind.
+  const own = (await chrome.targets((one) => one.url.includes('/dialogs?stopped')))[0].targetId;
+  await chrome.cdp('Page.enable', {}, await chrome.session(own));
+  await asked();
+  await chrome.cdp('Page.handleJavaScriptDialog', { accept: false }, await chrome.session(own));
+  assert.match(await steady.call('ax', { tabId }), /"Confirm"/);
+  const notes = await chrome.workerEval(chrome.extensionId, "chrome.storage.session.get(null).then((all) => Object.keys(all).filter((key) => key.startsWith('dialog ')))");
+  assert.deepEqual(notes, []);
+});
+
 await alone('the installer can reload the extension and sees that it happened', async () => {
   await chrome.developerMode();
   const before = (await broker.versions()).extension.loadedAt;

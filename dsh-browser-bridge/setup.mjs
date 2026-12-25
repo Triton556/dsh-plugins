@@ -162,7 +162,7 @@ export async function check(channel = 'default', root = ROOT) {
   else add(false, '', `Chrome uses the host of another copy, ${points}`, `decide which copy to keep; to use this one: ${setup} register${flag}`);
 
   const reload = `press Reload on DSH Browser Bridge in chrome://extensions; if nothing changes, it was loaded from another folder: remove it and load ${place.extension}`;
-  const broker = createBroker({ pipe: process.env.DSH_BRIDGE_PIPE || place.pipe });
+  const broker = createBroker({ pipe: process.env.DSH_BRIDGE_PIPE || place.pipe, backMs: 3000 });
   try {
     const { host, extension } = await broker.versions();
     const { version } = readJson(path.join(root, 'plugin', 'package.json'));

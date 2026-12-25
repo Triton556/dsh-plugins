@@ -12,6 +12,7 @@ the plugin. Why a line of code is as it is stands in the commits.
   as uncertain and never sent twice.
 - On a busy computer a click on a link could be answered with the old page, or without the file that
   came. It now waits for the page itself.
+- A question of a page can still be answered after such a stop.
 - After such a stop Chrome's bar about the debugger no longer stays over a page nobody works in.
 - The log says why a connection ended.
 - A file that macOS does not let DSH take from Downloads gives a clear message after five seconds,

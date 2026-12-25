@@ -239,7 +239,7 @@ function registerHost(setup) {
 // Does Chrome run the extension files that are on disk? The version alone does not
 // say it: a change without a new version number is a change too.
 async function extensionIsReloaded({ createBroker }) {
-  const broker = createBroker();
+  const broker = createBroker({ backMs: 0 }); // the loop below asks again
   try { return (await broker.versions()).extension.loadedAt > state.reloadDue; } catch { return false; } finally { broker.close(); }
 }
 

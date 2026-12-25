@@ -111,7 +111,7 @@ test('host: the second one waits, is reported, and takes over', async () => {
 test('host: refuses broken and oversized requests, tells clients when Chrome leaves', async () => {
   const host = hostWith(greet);
   await ready(host);
-  const ask = (text) => new Promise((resolve) => { const socket = net.connect(bridgeAddress(host.name)); let data = ''; socket.on('data', (chunk) => { data += chunk; if (data.includes('\n')) { resolve(JSON.parse(data)); socket.destroy(); } }); socket.write(text); });
+  const ask = (text) => new Promise((resolve) => { const socket = net.connect(bridgeAddress(host.name)); let data = ''; socket.on('data', (chunk) => { data += chunk; if (data.includes('\n')) { resolve(JSON.parse(data.split('\n')[0])); socket.destroy(); } }); socket.write(text); });
   assert.equal((await ask('nonsense\n')).error.code, 'INVALID_REQUEST');
   assert.equal((await ask('{"op":"x"}\n')).error.code, 'INVALID_REQUEST');
   assert.equal((await ask('x'.repeat(950 * 1024))).error.code, 'REQUEST_TOO_LARGE');
@@ -148,7 +148,7 @@ test('broker: no browser, older parts, lost connection, reconnect', async () => 
   const host = hostWith(greet, name);
   await ready(host);
   const action = broker.request({ op: 'click' }, { acting: true });
-  const reading = broker.request({ op: 'ax' });
+  const reading = broker.request({ op: 'ax' }, { acting: false });
   const checks = [assert.rejects(action, { code: 'UNCERTAIN' }), assert.rejects(reading, { code: 'BROWSER_NOT_RUNNING' })];
   await sleep(80);
   await host.end();
@@ -168,7 +168,7 @@ test('broker: Chrome stops the extension and starts it again, and nobody hears o
   const broker = createBroker({ pipe: name });
   const reading = broker.request({ op: 'ax' }, { acting: false });
   const action = assert.rejects(broker.request({ op: 'click' }, { acting: true }), { code: 'UNCERTAIN' });
-  const unnamed = assert.rejects(broker.request({ op: 'click' }), { code: 'BROWSER_NOT_RUNNING' }); // who does not say that it reads is not repeated
+  const unnamed = assert.rejects(broker.request({ op: 'click' }), { code: 'UNCERTAIN' }); // whoever does not say that it reads may have done something
   await sleep(60);
   await first.end();
   await Promise.all([action, unnamed]);
@@ -217,6 +217,27 @@ test('broker: once closed it neither waits nor sends anything more', async () =>
   await sleep(150);
   assert.deepEqual(second.seen.filter(({ op }) => op !== 'hello'), [], 'at most a connection that was being made says hello');
   await second.end();
+});
+
+test('broker: a stop that nobody noticed is waited for as well, also by a broker that is new', async () => {
+  const name = freshName();
+  const answers = (message, reply) => greet(message, reply) || reply({ ok: true, data: message.op });
+  const first = hostWith(answers, name);
+  await ready(first);
+  const broker = createBroker({ pipe: name, backMs: 600 });
+  await broker.request({ op: 'click' });
+  await first.end();
+  const second = hostWith(answers, name); // comes and goes while no agent asks
+  await ready(second);
+  await sleep(700);
+  await second.end();
+  const later = [broker, createBroker({ pipe: name, backMs: 600 })];
+  const asked = later.map((one) => one.request({ op: 'ax' }, { acting: false }));
+  await sleep(200);
+  const third = hostWith(answers, name);
+  assert.deepEqual(await Promise.all(asked), ['ax', 'ax']);
+  for (const one of later) one.close();
+  await third.end();
 });
 
 test('broker: a user who has closed Chrome is told so after a short wait, then at once', async () => {
@@ -268,7 +289,7 @@ test('broker: a cancelled call is cancelled in the browser too', async () => {
   await ready(host);
   const broker = createBroker({ pipe: host.name });
   const control = new AbortController();
-  const call = assert.rejects(broker.request({ op: 'wait' }, { signal: control.signal }), { code: 'CANCELLED' });
+  const call = assert.rejects(broker.request({ op: 'wait' }, { acting: false, signal: control.signal }), { code: 'CANCELLED' });
   await sleep(60);
   control.abort();
   await call;
@@ -284,7 +305,7 @@ test('broker: a stopped action is uncertain, a stopped reading is only cancelled
   const broker = createBroker({ pipe: host.name });
   const control = new AbortController();
   const click = assert.rejects(broker.request({ op: 'click' }, { acting: true, signal: control.signal }), { code: 'UNCERTAIN' });
-  const read = assert.rejects(broker.request({ op: 'ax' }, { signal: control.signal }), { code: 'CANCELLED' });
+  const read = assert.rejects(broker.request({ op: 'ax' }, { acting: false, signal: control.signal }), { code: 'CANCELLED' });
   await sleep(80);
   control.abort();
   await Promise.all([click, read]);
@@ -298,7 +319,7 @@ test('host: an answer meant for the host before it reaches nobody', async () => 
   const first = hostWith((message, reply) => { if (!greet(message, reply)) old.push(message.id); }, name);
   await ready(first);
   const one = createBroker({ pipe: name, backMs: 100 });
-  const lost = assert.rejects(one.request({ op: 'wait' }), { code: 'BROWSER_NOT_RUNNING' });
+  const lost = assert.rejects(one.request({ op: 'wait' }, { acting: false }), { code: 'BROWSER_NOT_RUNNING' });
   await sleep(80);
   await first.end();
   await lost;
@@ -374,7 +395,7 @@ test('version 1 of the host is recognised without connecting to it', { skip: pro
   let visitors = 0;
   const old = net.createServer(() => { visitors += 1; });
   await new Promise((resolve) => old.listen(`\\\\.\\pipe\\${name}`, resolve));
-  const broker = createBroker({ pipe: name });
+  const broker = createBroker({ pipe: name, backMs: 100 });
   await assert.rejects(broker.request({ op: 'tabs' }), (error) => error.code === 'PROTOCOL_MISMATCH' && /press Reload/.test(error.next));
   assert.equal(visitors, 0);
   await new Promise((resolve) => old.close(resolve));

@@ -11,6 +11,7 @@ import { quietly } from './util.js';
 
 const PROTOCOL = '1.3';
 export const IDLE_DETACH_MS = 60000;
+const FIRST_ANSWER_MS = 5000;
 const COMMAND_MS = 20000; // a computer busy with builds may need seconds for one command
 
 const tabs = new Map(); // tabId -> TabSession
@@ -47,6 +48,7 @@ class TabSession {
     this.frameNews = 0;          // grows whenever a frame comes or changes its page
     this.busy = 0;
     this.keep = new Set();       // what in this tab lasts only as long as the session
+    this.inherited = false;      // taken over from a stopped worker, for the open question only
     this.leaving = false;        // control has ended; the session goes with the last call
     this.recording = null;       // the film that is being made of it (abilities/video.js)
     this.hearers = new Set();    // abilities that listen to the events of this tab
@@ -125,7 +127,7 @@ export async function withSession(tabId, fn) {
   try { return await fn(tab); }
   finally {
     tab.busy -= 1;
-    if (!tab.gone && tab.busy === 0) { if (tab.leaving) detach(tabId); else scheduleDetach(tab); }
+    if (!tab.gone && tab.busy === 0) { if (tab.leaving || (tab.inherited && !tab.dialog)) detach(tabId); else scheduleDetach(tab); }
   }
 }
 
@@ -134,7 +136,7 @@ export async function withSession(tabId, fn) {
 // would hold the session, and with it Chrome's bar over the tab of the user, for ever.
 export async function letGo(tabId) {
   const tab = tabs.get(tabId);
-  if (!tab) return;
+  if (!tab) { await dropKept(tabId); return; }
   tab.keep.clear();
   tab.recording = null;
   if (tab.busy) tab.leaving = true; else await detach(tabId);
@@ -163,13 +165,53 @@ async function open(tabId) {
 
 // Chrome keeps the sessions of a worker that it has stopped, and nobody else would ever end them: the
 // bar would stay over the page, and the user's own file buttons would stay held back.
+// A page that asks something is different: only the session that saw the question can answer it.
+const kept = new Map(); // tabId -> the question, until somebody works in that tab or it is answered
+const noteOf = (tabId) => `dialog ${tabId}`;
+const noteDialog = (tabId, dialog) => quietly(() => (dialog ? chrome.storage.session.set({ [noteOf(tabId)]: dialog }) : chrome.storage.session.remove(noteOf(tabId))));
 const leftovers = (async () => {
-  const targets = await quietly(() => chrome.debugger.getTargets()) || [];
-  await Promise.all(targets.filter((one) => one.attached && one.tabId).map(({ tabId }) => quietly(() => chrome.debugger.detach({ tabId }))));
+  const [targets, notes] = await Promise.all([quietly(() => chrome.debugger.getTargets()), quietly(() => chrome.storage.session.get(null))]);
+  await Promise.all((targets || []).filter((one) => one.attached && one.tabId).map(({ tabId }) => {
+    const question = notes?.[noteOf(tabId)];
+    if (question) { kept.set(tabId, question); return undefined; }
+    return quietly(() => chrome.debugger.detach({ tabId }));
+  }));
 })();
+async function dropKept(tabId) {
+  await leftovers;
+  if (kept.delete(tabId)) await quietly(() => chrome.debugger.detach({ tabId }));
+}
 
 async function start(tab) {
   await leftovers;
+  const question = kept.get(tab.tabId);
+  if (question) {
+    kept.delete(tab.tabId);
+    tab.inherited = true;
+    onSessionStart(tab);
+    tab.dialog = question;
+    return;
+  }
+  await attach(tab);
+  onSessionStart(tab);
+  try {
+    // While a new tab leaves its empty page, Chrome now and then loses a command without a word.
+    try { await prepare(tab, FIRST_ANSWER_MS); }
+    catch (error) {
+      if (error.code !== 'PAGE_NOT_RESPONDING' || tab.gone) throw error;
+      await quietly(() => chrome.debugger.detach({ tabId: tab.tabId }));
+      await attach(tab);
+      await prepare(tab, COMMAND_MS);
+    }
+  } catch (error) {
+    // Nobody would ever detach a session that did not get this far.
+    tab.gone = error;
+    await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => {});
+    throw error;
+  }
+}
+
+async function attach(tab) {
   try { await chrome.debugger.attach({ tabId: tab.tabId }, PROTOCOL); }
   catch (error) {
     // "Already attached": the service worker restarted while Chrome kept the session.
@@ -183,24 +225,19 @@ async function start(tab) {
       throw new BridgeError('TAB_UNAVAILABLE', `Chrome does not let the bridge into this tab: ${known.message}`, { next: 'Use another tab.' });
     }
   }
-  onSessionStart(tab);
-  try {
-    await Promise.all([
-      // First and without waiting for the others: a request that a new page makes before this is
-      // never seen, and then nobody waits for it (settle.js). The answers are not kept.
-      send(tab, 'Network.enable', { maxTotalBufferSize: 100000, maxResourceBufferSize: 10000 }),
-      send(tab, 'Page.enable'),
-      send(tab, 'Inspector.enable'),
-    ]);
-    const { frameTree } = await send(tab, 'Page.getFrameTree');
-    tab.mainFrameId = frameTree.frame.id;
-    await autoAttach(tab, '');
-  } catch (error) {
-    // Nobody would ever detach a session that did not get this far.
-    tab.gone = error;
-    await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => {});
-    throw error;
-  }
+}
+
+async function prepare(tab, timeoutMs) {
+  await Promise.all([
+    // First and without waiting for the others: a request that a new page makes before this is
+    // never seen, and then nobody waits for it (settle.js). The answers are not kept.
+    send(tab, 'Network.enable', { maxTotalBufferSize: 100000, maxResourceBufferSize: 10000 }, { timeoutMs }),
+    send(tab, 'Page.enable', {}, { timeoutMs }),
+    send(tab, 'Inspector.enable', {}, { timeoutMs }),
+  ]);
+  const { frameTree } = await send(tab, 'Page.getFrameTree', {}, { timeoutMs });
+  tab.mainFrameId = frameTree.frame.id;
+  await autoAttach(tab, '');
 }
 
 function autoAttach(tab, sessionId) {
@@ -218,6 +255,7 @@ function end(tab, reason) {
   tab.gone = reason;
   clearTimeout(tab.idleTimer);
   if (tabs.get(tab.tabId) === tab) tabs.delete(tab.tabId);
+  if (tab.dialog) noteDialog(tab.tabId, null);
   tab.interrupt(reason);
   onSessionEnd(tab);
 }
@@ -245,17 +283,22 @@ export function listenToChrome() {
 
   chrome.debugger.onEvent.addListener((source, method, params) => {
     const tab = source && tabs.get(source.tabId);
+    // The user has answered it before the agent asked again.
+    if (!tab && method === 'Page.javascriptDialogClosed') { noteDialog(source.tabId, null); dropKept(source.tabId); }
     if (!tab) return;
     const sessionId = source.sessionId || '';
     for (const hear of [...tab.hearers]) hear(method, params || {}, sessionId);
     switch (method) {
       case 'Page.javascriptDialogOpening':
         tab.dialog = { type: params.type || 'alert', message: String(params.message || ''), defaultPrompt: params.defaultPrompt || '' };
+        noteDialog(tab.tabId, tab.dialog);
         tab.interrupt(dialogError(tab));
         onDialog(tab.tabId);
         break;
       case 'Page.javascriptDialogClosed':
         tab.dialog = null;
+        noteDialog(tab.tabId, null);
+        if (tab.inherited) send(tab, 'Page.getFrameTree').then(({ frameTree }) => { tab.mainFrameId = frameTree.frame.id; }).catch(() => {});
         break;
       case 'Page.fileChooserOpened':
         tab.fileChooser = { frame: { sessionId, frameId: params.frameId }, backendNodeId: params.backendNodeId, multiple: params.mode === 'selectMultiple' };
@@ -323,6 +366,8 @@ export function listenToChrome() {
   chrome.tabs.onRemoved.addListener((tabId) => {
     const tab = tabs.get(tabId);
     if (tab) end(tab, closedError());
+    kept.delete(tabId);
+    noteDialog(tabId, null);
     forgetRequests(tabId);
   });
 }

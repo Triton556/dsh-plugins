@@ -136,8 +136,10 @@ is opened and Chrome is never restarted, so tabs and sign-ins survive.
     waits up to ten seconds for the next one, asks a reading again (only what its caller marks with
     `acting: false`), and sends an action once more only when it certainly never left. An action
     that was under way stays `UNCERTAIN`: nobody knows how far it came. When the user has closed
-    Chrome, one call waits these ten seconds and the next ones do not. A new worker first ends the
-    debugger sessions and the film page that the stopped one left.
+    Chrome, one call waits these ten seconds and the next ones do not, until somebody has answered. A new worker first ends the
+    debugger sessions and the film page that the stopped one left. A page that asks something is left
+    attached: only the session that saw the question can answer it, so the question is noted in
+    `chrome.storage.session` and the new worker takes that session over until it is answered.
     Why Chrome stops it is told by the log of the host: `"event":"extension","fresh":true` means
     that the worker was stopped, `false` that only the connection had ended, for the reason in
     `ended`. A port to a native host keeps a worker alive, on Windows for hours. On one Mac with the
