@@ -1276,7 +1276,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
       'color:var(--dsh-ann-accent-fg);font-size:9px;font-weight:700}',
       '.dsh-ann-pending-card[data-hover="true"]{background:color-mix(in srgb,var(--dsh-ann-accent) 8%,transparent)}',
       '.dsh-ann-pop{position:fixed;z-index:2147483003;box-sizing:border-box;width:340px;max-width:calc(100vw - 16px);',
-      'max-height:min(430px,calc(100vh - 24px));display:flex;flex-direction:column;',
+      'display:flex;flex-direction:column;',
       'border:1px solid var(--dsw-alias-border-subtle,rgba(127,127,127,.35));border-radius:12px;',
       'background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base,#fff));color:var(--dsw-alias-label-primary,inherit);',
       'box-shadow:0 22px 60px rgba(0,0,0,.22),0 3px 10px rgba(0,0,0,.08);',
@@ -3263,7 +3263,8 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         const width = 340;
         const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
         const bottom = Math.max(8, window.innerHeight - rect.top + 8);
-        setPopoverPos({ left, bottom });
+        // It opens upwards. In an empty chat the box stands in the middle of the window.
+        setPopoverPos({ left, bottom, maxHeight: Math.max(120, Math.min(430, window.innerHeight - bottom - 12)) });
         setOpen(true);
       }, [sessionId]);
 
@@ -3559,7 +3560,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         ref: popRef,
         className: 'dsh-ann-pop',
         'data-dsh-annotation': '',
-        style: { left: popoverPos.left, bottom: popoverPos.bottom },
+        style: popoverPos,
         onMouseEnter: onPopEnter,
         onMouseLeave: onPopLeave,
       },
@@ -3611,7 +3612,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
                   highlightPins('');
                   // The card opens at the pin. A web page has none here: then where the list was.
                   try {
-                    window.dispatchEvent(new CustomEvent('dsh-annotation-edit', { detail: { item, sessionId, ...(item.url ? { place: popoverPos } : null) } }));
+                    window.dispatchEvent(new CustomEvent('dsh-annotation-edit', { detail: { item, sessionId, ...(item.url ? { place: { left: popoverPos.left, bottom: popoverPos.bottom } } : null) } }));
                   } catch (e) {}
                 },
               }, h(PencilGlyph)),
