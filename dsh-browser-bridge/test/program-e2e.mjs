@@ -650,8 +650,8 @@ async function person(address, browser = chrome) {
   const enter = async () => { await key('Enter', 13, '\r'); await sleep(200); };
   return {
     page, mouse, click, key, box, targetId, extension, enter, cdp: (method, params) => browser.cdp(method, params, sessionId),
-    // What a press on the button of the extension does.
-    press: async () => { await browser.workerEval(extension, `chrome.tabs.query({}).then((all) => { chrome.action.onClicked.dispatch(all.find((tab) => tab.url.endsWith('${address}'))); return true; })`); await sleep(400); },
+    // What a press on the button of the extension does: the box comes, or it goes.
+    press: async () => { const was = Boolean(await box()); await browser.workerEval(extension, `chrome.tabs.query({}).then((all) => { chrome.action.onClicked.dispatch(all.find((tab) => tab.url.endsWith('${address}'))); return true; })`); for (const end = Date.now() + 8000; Date.now() < end && Boolean(await box()) === was;) await sleep(50); await sleep(150); },
     clickOn: async (selector) => { const [x, y] = await page(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`); await click(x, y); },
     pressIn: async (id) => { const { x, y } = await box(id); await click(x, y); },
     // A place whose picture stands in the card; gives its width. Under load Chrome may be slower
