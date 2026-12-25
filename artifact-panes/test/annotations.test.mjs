@@ -93,10 +93,11 @@ function fakeElement() {
     append: () => {}, insertBefore: () => {}, removeChild: () => {},
     querySelectorAll: () => [],
     getBoundingClientRect: () => ({ left: 100, top: 100, width: 80, height: 24, right: 180, bottom: 124 }),
-    contains: () => false,
+    contains: () => false, remove: () => {}, getAttribute: () => null, matches: () => false, getClientRects: () => [], children: [],
   };
   // self-return keeps every lookup a usable element (a chip button needs rect/query)
   el.querySelector = () => el;
+  Object.defineProperty(el, 'parentElement', { get: () => el.parent || (el.parent = fakeElement()) });
   return el;
 }
 const secondPanel = {
@@ -109,7 +110,8 @@ const composerParent = fakeElement();
 const documentListeners = {};
 // A dock stands inside the seat of its own message box.
 globalThis.Element = class { constructor(seat) { this.seat = seat; } closest() { return this; } };
-const seat = { contains: (target) => target.seat === seat, querySelector: () => composerParent };
+globalThis.getComputedStyle = () => ({});
+const seat = { contains: (target) => target.seat === seat, querySelector: () => composerParent, setAttribute() {}, removeAttribute() {}, hasAttribute: () => true, style: { setProperty() {} } };
 const drawnIn = (own) => ({ closest: (selector) => (selector === '[data-composer-seat]' ? own : null) });
 let drawingIn = seat;
 let firstSeat = seat;
@@ -284,17 +286,20 @@ assert.ok(byText(tree, 'Save').length === 1, 'the picked element opens the note 
 // 3. The dock lists the pending annotation and sends it with the user's text.
 let draft = 'поправь кнопку';
 let submitted = false;
+let accepts = false; // no model chosen: DSH leaves the draft as it is
+let sentText = '';
+const waiting = () => JSON.parse(globalThis.localStorage.getItem('dsh-artifact-panes:annotations'))['sess-1'];
 tree = render(dock, {
   sessionId: 'sess-1',
   getDraft: () => draft,
   setDraft: (text) => { draft = text; },
-  submit: () => { submitted = true; },
+  submit: () => { submitted = true; if (accepts) { sentText = draft; draft = ''; } },
 });
 tree = render(dock, {
   sessionId: 'sess-1',
   getDraft: () => draft,
   setDraft: (text) => { draft = text; },
-  submit: () => { submitted = true; },
+  submit: () => { submitted = true; if (accepts) { sentText = draft; draft = ''; } },
 });
 const chip = findNodes(tree, (n) => n.props && n.props.className === 'dsh-ann-chip')[0];
 assert.ok(chip, 'dock chip is rendered for the pending annotation');
@@ -304,19 +309,26 @@ tree = render(dock, {
   sessionId: 'sess-1',
   getDraft: () => draft,
   setDraft: (text) => { draft = text; },
-  submit: () => { submitted = true; },
+  submit: () => { submitted = true; if (accepts) { sentText = draft; draft = ''; } },
 });
 tree = render(dock, {
   sessionId: 'sess-1',
   getDraft: () => draft,
   setDraft: (text) => { draft = text; },
-  submit: () => { submitted = true; },
+  submit: () => { submitted = true; if (accepts) { sentText = draft; draft = ''; } },
 });
 const [send] = byText(tree, 'Send with annotations');
 assert.ok(send, 'send button is rendered');
 send.props.onClick();
 flushTimers();
 assert.equal(submitted, true, 'the composer submits right after the draft is written');
+assert.equal(draft, 'поправь кнопку', 'a refused message leaves the words of the user, not the block for the agent');
+assert.equal(waiting().length, 1, 'and the annotation waits on');
+accepts = true;
+send.props.onClick();
+flushTimers();
+assert.equal(waiting(), undefined, 'an accepted message takes the annotation along');
+draft = sentText;
 assert.ok(draft.includes('<<<DSH_ANNOTATIONS>>>'), 'the annotation block is appended');
 assert.ok(draft.includes('<<</DSH_ANNOTATIONS>>>'), 'the block is closed');
 assert.ok(draft.startsWith('поправь кнопку'), 'the user text stays first');
@@ -415,7 +427,7 @@ for (const sessionId of ['main', 'side']) {
   for (const fn of listeners['dsh-annotation-add']) fn({ detail: { sessionId, item }, preventDefault() { taken = true; } });
   assert.ok(taken);
 }
-const seats = Object.fromEntries(['main', 'side'].map((name) => { const own = { contains: (target) => target.seat === own, querySelector: () => fakeElement() }; return [name, own]; }));
+const seats = Object.fromEntries(['main', 'side'].map((name) => { const own = { contains: (target) => target.seat === own, querySelector: () => fakeElement(), setAttribute() {}, removeAttribute() {}, hasAttribute: () => true, style: { setProperty() {} } }; return [name, own]; }));
 firstSeat = seats.main;
 const drafts = { main: 'hello', side: '' };
 const sentFrom = [];
@@ -431,6 +443,20 @@ flushTimers();
 assert.deepEqual(sentFrom, ['main'], 'Enter sends from its own message box alone');
 assert.equal(latest().main, undefined);
 assert.equal(latest().side.length, 1);
+// Sent from the list without a word: the chat gets a name one can read.
+drawingIn = seats.side;
+let nameless = '';
+{
+  const component = (props) => dock(props);
+  const props = { sessionId: 'side', getDraft: () => drafts.side, setDraft: (value) => { drafts.side = value; }, submit: () => { nameless = drafts.side; drafts.side = ''; } };
+  render(component, props);
+  const own = render(component, props);
+  findNodes(own, (n) => n.props && n.props.className === 'dsh-ann-chip')[0].props.onClick({ preventDefault() {} });
+  flushTimers();
+  byText(render(component, props), 'Send with annotations')[0].props.onClick();
+  flushTimers();
+}
+assert.ok(nameless.startsWith('1 annotation: Make it green\n\n<<<DSH_ANNOTATIONS>>>'), nameless.slice(0, 60));
 assert.equal(written.split('<<</DSH_ANNOTATIONS>>>').length, 2, 'the site cannot end the block');
 const message = rule.match(written, 0);
 assert.equal(written.slice(message.end), '');

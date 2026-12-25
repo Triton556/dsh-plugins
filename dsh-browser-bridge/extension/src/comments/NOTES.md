@@ -7,7 +7,11 @@ button of the extension ── picker.js in the page ── index.js keeps it �
 
 The user presses the button, clicks a place, writes a few words, and finds the comment at the
 message box of DSH when they come back. The agent gets the words together with address, tab
-and `{role, name, row}`, which it can use as a target as it is.
+and `{role, name, row}`, which it can use as a target as it is, and the path of a picture.
+
+`picture.js` cuts the picture out of `chrome.tabs.captureVisibleTab`. The picker takes it right
+after the click, with its outline and without its box, shows it in the card, and the user can
+remove it there or later in DSH.
 
 What must stay true:
 
@@ -18,6 +22,14 @@ What must stay true:
   sends its own copy of the note, which follows the field only when `beforeinput` announced
   just that. What a page can still do from inside a key press of the user is take words away,
   and the user sees it.
+- **The picture shows no more than the words tell**: fields and frames in it are painted over,
+  unless the user pointed at that very one. DSH gets none of a site that is closed to agents
+  (`withPictures`), also when only a frame that was chosen shows such a site.
+- **The box is made transparent for the picture, never hidden**: it keeps the focus, and the first
+  letters go into the note. A picture that fails or takes too long costs nothing but itself.
+- **The card draws the picture on a canvas.** As an image many sites would refuse it (`img-src`).
+- **Pictures lie beside the list** in `chrome.storage.local`: the list is read every few seconds.
+  When the disk takes no picture, it still takes the words.
 - **While a note is open, the keyboard belongs to it.** Dialogs with a focus trap pull the focus
   back and menus close when it leaves, so the page does not hear that it left. A modal dialog of
   our own would do the same with less code, but it makes the rest of the page dead, and an agent
@@ -58,5 +70,6 @@ What must stay true:
 With two Chrome profiles open DSH works with one of them. Comments made in the other stay there
 until the first is closed. The host tells the extension which one it is, and the picker says so.
 
-Not there yet: a picture of the place, places inside frames (the whole frame is chosen), and
-editing a comment after it was added.
+A comment is edited in DSH, beside the message box.
+
+Not there yet: places inside frames (the whole frame is chosen).

@@ -491,10 +491,11 @@ test('comments from pages: of several windows one gets it, and none is lost with
 });
 
 test('comments in the extension: kept on the disk, all of them, also after a failed write', async () => {
-  const listeners = {}; const disk = {}; let full = false;
+  const listeners = {}; const disk = {}; let full = false; let tight = false;
   const event = (name) => ({ addListener: (fn) => { listeners[name] = fn; } });
   globalThis.chrome = {
-    storage: { local: { get: async (key) => structuredClone({ [key]: disk[key] }), set: async (value) => { if (full) throw new Error('QUOTA_BYTES'); Object.assign(disk, structuredClone(value)); } } },
+    storage: { local: { get: async (keys) => structuredClone(Object.fromEntries([keys].flat().map((key) => [key, disk[key]]))), set: async (value) => { if (full || (tight && Object.keys(value).length > 1)) throw new Error('QUOTA_BYTES'); Object.assign(disk, structuredClone(value)); }, remove: async (keys) => { for (const key of keys) delete disk[key]; } } },
+    webNavigation: { getAllFrames: async () => [{ url: 'https://shop.example/' }, { url: 'https://bank.example/pay' }] },
     runtime: { id: 'x', onConnect: event('connect'), onMessage: event('message') }, action: { onClicked: event('press') },
   };
   try {
@@ -512,6 +513,21 @@ test('comments in the extension: kept on the disk, all of them, also after a fai
     assert.deepEqual(disk.comments.map(({ note }) => note), Array.from({ length: 72 }, (_, i) => String(i)));
     await commentCommands.comments({ args: { done: disk.comments.slice(1).map(({ id }) => id) } });
     assert.equal(await waitingComments(), 1);
+    // Pictures: beside the list, gone with the comment, never of a site that is closed to agents.
+    const [{ id: first }] = disk.comments;
+    await commentCommands.comments({ args: { done: [first] } });
+    const picture = 'data:image/jpeg;base64,/9j/';
+    const pictured = (note, tag, value = picture) => new Promise((resolve) => { listeners.message({ comment: { note, tag, picture: value } }, { id: 'x', tab: { id: 3, url: 'https://shop.example/', title: 'Shop' } }, resolve); });
+    for (const [note, tag, value] of [['button', 'button'], ['frame', 'iframe'], ['forged', 'button', 'https://evil.example/x.jpg']]) assert.equal((await pictured(note, tag, value)).ok, true);
+    tight = true;
+    assert.equal((await pictured('no room', 'button')).ok, true, 'a full disk takes the words');
+    tight = false;
+    const seen = async (blockedSites) => (await commentCommands.comments({ args: {}, policy: { blockedSites } })).comments.map((one) => [one.note, one.picture === picture]);
+    assert.deepEqual(await seen([]), [['button', true], ['frame', true], ['forged', false], ['no room', false]]);
+    assert.deepEqual(await seen(['bank.example']), [['button', true], ['frame', false], ['forged', false], ['no room', false]], 'the frame shows a closed site');
+    assert.ok((await seen(['shop.example'])).every(([, has]) => !has));
+    await commentCommands.comments({ args: { done: disk.comments.map(({ id }) => id) } });
+    assert.deepEqual(disk, { comments: [] }, 'nothing stays behind');
     // The picker decides whether it goes: its first letter may be on the way.
     const picker = () => { const own = {}; const port = { name: 'comments', sender: { tab: { id: 3 } }, onMessage: { addListener: (fn) => { own.say = fn; } }, onDisconnect: { addListener: (fn) => { own.close = fn; } }, postMessage: (message) => own.asked(message) }; listeners.connect(port); return own; };
     const willing = picker(); willing.asked = ({ leave }) => { if (leave) willing.close(); };
@@ -522,6 +538,15 @@ test('comments in the extension: kept on the disk, all of them, also after a fai
     busy.close();
     await makeWay(3);
   } finally { delete globalThis.chrome; }
+});
+
+test('the picture of a place: the place with its neighbourhood, inside the window', async () => {
+  const { around } = await import('../extension/src/comments/picture.js');
+  const view = { width: 1200, height: 800 };
+  assert.deepEqual(around({ x: 600, y: 400, width: 80, height: 30 }, view), { x: 380, y: 275, width: 520, height: 280 });
+  assert.deepEqual(around({ x: 0, y: 780, width: 80, height: 30 }, view), { x: 0, y: 520, width: 520, height: 280 }, 'at the edge');
+  assert.deepEqual(around({ x: 100, y: -500, width: 1000, height: 5000 }, view), { x: 36, y: 0, width: 1128, height: 800 }, 'longer than the window');
+  assert.deepEqual(around({ x: 10, y: 10, width: 80, height: 30 }, { width: 300, height: 200 }), { x: 0, y: 0, width: 300, height: 200 }, 'a small window');
 });
 
 test('same row: nothing is guessed', () => {

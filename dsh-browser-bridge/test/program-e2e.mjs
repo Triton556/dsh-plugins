@@ -56,6 +56,7 @@ Object.assign(PAGES, {
   '/pay': `<body style="margin:0"><button style="width:100vw;height:100vh" onclick="parent.postMessage('pressed','*')">Pay</button>`,
   '/frames': `<h1>Frames</h1><iframe id=same title=Shop src=/pay width=300 height=150></iframe><p style="height:1500px"></p><iframe id=other title=Payment width=300 height=150></iframe><script>pressed=0;onmessage=()=>pressed++;other.src=location.href.replace('127.0.0.1','localhost').replace(/frames.*/,'pay')</script>`,
   '/editor': `<section><p style="margin:0;width:200px">Order <b>#</b>1002</p><div id=mail contenteditable aria-label="Your mail" style="width:200px">Dear Anna, my salary is 5000</div><textarea aria-label=Note>hunter</textarea><button id=place role=combobox aria-label=Place>Omsk</button><select><option>Omsk</select><button id=send>Send</button><hr id=edge style="border:0;height:90px;pointer-events:none"></section>`,
+  '/private': `<body style="margin:20px;background:#fff"><button id=red style="width:100px;height:40px;background:#f00;border:0"></button><input id=name value="hunter2" style="display:block;width:200px;height:30px;margin:10px 0;background:#0f0;border:0"><input id=empty placeholder="Your name" style="display:block;width:200px;height:30px;margin:10px 0;background:#00f;border:0"><iframe src=/pay style="width:200px;height:40px;border:0"></iframe>`,
   '/modal': `<h1>Modal</h1><input id=field><button id=also onclick="hit++">Also</button><dialog id=second>Second</dialog><dialog id=own><button id=inside>Inside</button></dialog><script>hit=0;own.showModal()</script>`,
 });
 // Pages of the clipboard. A frame of another site stands for an advertisement.
@@ -90,7 +91,7 @@ const server = http.createServer((request, response) => {
   if (request.url === '/slow') { setTimeout(() => response.end('ok'), 600); return; }
   let html = PAGES[new URL(request.url, 'http://x').pathname];
   if (request.url.startsWith('/write')) html += `<iframe src="${other()}/ad?in=${request.url}" allow="clipboard-read; clipboard-write"></iframe>`;
-  response.writeHead(html ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', ...(request.url.endsWith('strict') ? { 'content-security-policy': "require-trusted-types-for 'script'" } : {}) });
+  response.writeHead(html ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', ...(request.url.endsWith('strict') ? { 'content-security-policy': "require-trusted-types-for 'script'; img-src 'none'" } : {}) });
   response.end(html ? `<!doctype html><meta charset=utf-8><title>Page ${request.url}</title>${html}` : 'not found');
 });
 await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
@@ -608,7 +609,7 @@ async function person(address, browser = chrome) {
     const part = host && (id ? find(host, (node) => attribute(node, 'id') === id) : host);
     if (!part) return null;
     const { object } = await browser.cdp('DOM.resolveNode', { nodeId: part.nodeId }, sessionId);
-    return (await browser.cdp('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true, functionDeclaration: 'function () { const r = this.getBoundingClientRect(); return { text: this.value ?? this.textContent, seen: this.checkVisibility(), x: r.x + r.width / 2, y: r.y + r.height / 2 }; }' }, sessionId)).result.value;
+    return (await browser.cdp('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true, functionDeclaration: 'function () { const r = this.getBoundingClientRect(); return { text: this.value ?? this.textContent, wide: this.checkVisibility() && this.width, seen: this.checkVisibility(), x: r.x + r.width / 2, y: r.y + r.height / 2 }; }' }, sessionId)).result.value;
   };
   const enter = async () => { await key('Enter', 13, '\r'); await sleep(200); };
   return {
@@ -624,6 +625,15 @@ async function person(address, browser = chrome) {
     comments: async (count = 0, from = broker) => { for (let i = 0; ; i += 1) { const mine = (await from.request({ op: 'comments', args: {} })).comments.filter((comment) => comment.url === base + address); if (mine.length >= count || i > 30) return mine; await sleep(100); } },
     leave: () => browser.cdp('Target.closeTarget', { targetId }),
   };
+}
+
+// A Chrome of its own, for a case that needs the tab in front or restarts the extension.
+async function ownChrome(name, run) {
+  const own = `${PIPE}-${name}`;
+  const browser = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible, pipe: own });
+  const link = createBroker({ pipe: own });
+  const ready = async () => { for (let i = 0; i < 200; i += 1) { try { return await link.versions(); } catch { link.close(); await sleep(150); } } throw new Error('the extension does not answer'); };
+  try { await run({ browser, link, ready }); } finally { link.close(); await browser.close(); }
 }
 
 it('a comment of the user waits until DSH has it, and the page takes no part', async () => {
@@ -655,6 +665,37 @@ it('a comment of the user waits until DSH has it, and the page takes no part', a
   assert.equal(await user.box(), null, 'a second press ends it');
   await user.leave();
 });
+
+it('a comment brings a picture of the place, without what stands in fields and frames', () => ownChrome('picture', async ({ browser, link, ready }) => {
+  await ready();
+  const user = await person('/private?strict', browser);
+  const pictured = async () => { for (let i = 0; i < 40 && !(await user.box('picture'))?.wide; i += 1) await sleep(100); return (await user.box('picture')).wide; };
+  // The colours in the middle of these places, as the picture shows them.
+  const colours = (picture, places) => browser.workerEval(user.extension, `(async () => { const image = await createImageBitmap(await (await fetch(${JSON.stringify(picture)})).blob()); const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d'); canvas.drawImage(image, 0, 0); return ${JSON.stringify(places)}.map(([x, y]) => [...canvas.getImageData(x, y, 1, 1).data].slice(0, 3).map((one) => Math.round(one / 51)).join('')); })()`);
+  await user.press();
+  await user.clickOn('#red');
+  await user.write('Smaller');
+  assert.equal(await pictured(), 520 * await user.page('devicePixelRatio'), 'it is shown, although the page allows no pictures');
+  await user.save();
+  await user.clickOn('#name');
+  await user.write('Longer');
+  await pictured();
+  await user.save();
+  await user.clickOn('#red');
+  await user.write('No picture');
+  await pictured();
+  await user.pressIn('drop');
+  await user.save();
+  const [first, second, third] = await user.comments(3, link);
+  const dense = await user.page('devicePixelRatio');
+  // red button, filled field, empty field, frame (its page is a button, light grey)
+  const places = [[40, 30], [200, 85], [200, 125], [200, 170]].map((place) => place.map((one) => one * dense));
+  assert.deepEqual(await colours(first.picture, places), ['500', '444', '005', '444']);
+  assert.deepEqual((await colours(second.picture, places)).slice(0, 2), ['500', '050'], 'the field the user pointed at is shown');
+  assert.equal(third.picture, undefined);
+  const { comments } = await link.request({ op: 'comments', policy: { blockedSites: ['127.0.0.1'] }, args: {} });
+  assert.deepEqual(comments.map((one) => 'picture' in one), [false, false, false], 'no picture of a site that is closed to agents');
+}));
 
 it('a comment is written in a dialog that holds the focus, and the page hears nothing of it', async () => {
   const user = await person('/trap');
@@ -797,42 +838,36 @@ it('a comment and its box are not in the picture of the page', async () => {
   await user.leave();
 });
 
-it('a comment outlives a restart of the extension, also a half written one', async () => {
-  const own = `${PIPE}-restart`;
-  const browser = await startChrome({ extensionDir: layout('dev').extension, nativeHost: layout('dev').manifest, visible, pipe: own });
-  const link = createBroker({ pipe: own });
-  const ready = async () => { for (let i = 0; i < 200; i += 1) { try { return await link.versions(); } catch { link.close(); await sleep(150); } } throw new Error('the extension does not answer'); };
-  try {
-    await browser.developerMode();
-    await ready();
-    const user = await person('/list?restart', browser);
-    await user.press();
-    await user.clickOn('li button');
-    await user.write('First');
-    await user.save();
-    await user.clickOn('li button');
-    await user.write('Second');
-    assert.equal((await user.box('note')).text, 'Second');
-    await link.request({ op: 'extension.reload' });
-    link.close();
-    await sleep(1500);
-    await ready();
-    assert.deepEqual((await user.comments(1, link)).map(({ note }) => note), ['First']);
-    assert.deepEqual([(await user.box('note')).text, (await user.box('note')).seen], ['Second', true]);
-    // The old picker notices by its clock that nobody is there any more.
-    const says = async () => (await user.box('say')).text;
-    for (let i = 0; i < 100 && !/Copy your words|Скопируйте/.test(await says()); i += 1) await sleep(100);
-    assert.match(await says(), /Copy your words|Скопируйте/);
-    await user.enter();
-    assert.equal((await user.box('note')).text, 'Second', 'it says so instead of throwing the words away');
-    assert.deepEqual(await user.page('hits'), []);
-    await user.clickOn('li button:last-child');
-    assert.deepEqual(await user.page('hits'), ['B-3 all'], 'nobody can ask this picker to make way, so it does not hold the page');
-    await user.pressIn('cancel');
-    await sleep(700);
-    assert.equal(await user.box(), null);
-  } finally { link.close(); await browser.close(); }
-});
+it('a comment outlives a restart of the extension, also a half written one', () => ownChrome('restart', async ({ browser, link, ready }) => {
+  await browser.developerMode();
+  await ready();
+  const user = await person('/list?restart', browser);
+  await user.press();
+  await user.clickOn('li button');
+  await user.write('First');
+  await user.save();
+  await user.clickOn('li button');
+  await user.write('Second');
+  assert.equal((await user.box('note')).text, 'Second');
+  await link.request({ op: 'extension.reload' });
+  link.close();
+  await sleep(1500);
+  await ready();
+  assert.deepEqual((await user.comments(1, link)).map(({ note }) => note), ['First']);
+  assert.deepEqual([(await user.box('note')).text, (await user.box('note')).seen], ['Second', true]);
+  // The old picker notices by its clock that nobody is there any more.
+  const says = async () => (await user.box('say')).text;
+  for (let i = 0; i < 100 && !/Copy your words|Скопируйте/.test(await says()); i += 1) await sleep(100);
+  assert.match(await says(), /Copy your words|Скопируйте/);
+  await user.enter();
+  assert.equal((await user.box('note')).text, 'Second', 'it says so instead of throwing the words away');
+  assert.deepEqual(await user.page('hits'), []);
+  await user.clickOn('li button:last-child');
+  assert.deepEqual(await user.page('hits'), ['B-3 all'], 'nobody can ask this picker to make way, so it does not hold the page');
+  await user.pressIn('cancel');
+  await sleep(700);
+  assert.equal(await user.box(), null);
+}));
 
 // Side by side, but not more than the computer can draw: forty tabs that open at once on
 // three cores test nothing but patience.

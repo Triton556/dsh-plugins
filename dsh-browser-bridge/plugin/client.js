@@ -87,7 +87,7 @@ window.__ModuleLoader__.load({
       const { role, name, row } = comment.target || {};
       const item = {
         id: 'web-' + comment.id, from: 'browser', title: comment.title, url: comment.url, tabId: comment.tabId, target: comment.target,
-        path: '', tag: role || comment.tag, idAttr: '', classes: '', selector: comment.selector, rect: comment.rect, text: comment.text || name || '', html: '', note: comment.note, screenshot: '',
+        path: '', tag: role || comment.tag, idAttr: '', classes: '', selector: comment.selector, rect: comment.rect, text: comment.text || name || '', html: '', note: comment.note, screenshot: '', ...(comment.picture ? { picture: comment.picture } : {}),
       };
       const event = new CustomEvent('dsh-annotation-add', { cancelable: true, detail: { sessionId, item } });
       // Who takes the comment says so by preventDefault().

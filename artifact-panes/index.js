@@ -780,7 +780,8 @@ export function apply(ctx) {
 
   const shotFolder = '.dsh/artifact-panes/shots'
   const shotStamp = '[0-9]{4}(?:-[0-9]{2}){2}T(?:[0-9]{2}-){3}[0-9]{3}Z'
-  const shotName = new RegExp('^(preview-)?' + shotStamp + '[.]png$')
+  const shotName = new RegExp('^(preview-)?' + shotStamp + '[.](png|jpg)$')
+  const MAX_PICTURE = 4 * 1024 * 1024
   async function scopedShotFolder(root, create) {
     const base = await realpath(root)
     let dir = base
@@ -838,12 +839,43 @@ export function apply(ctx) {
     },
   }), 'artifact-panes: screenshot route')
 
+  // A picture that another plugin took of the annotated place. It joins the ones taken here.
+  async function keepPicture(req, res, sessionId) {
+    if (!shotSessionId(sessionId)) { sendJson(res, 400, { ok: false, error: 'sessionId is required' }); return }
+    // A foreign web page cannot send this type without asking first.
+    if (req.headers['content-type'] !== 'image/jpeg') { sendJson(res, 415, { ok: false, error: 'image/jpeg only' }); return }
+    const chunks = []
+    let size = 0
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > MAX_PICTURE) { sendJson(res, 413, { ok: false, error: 'the picture is too large' }); return }
+      chunks.push(chunk)
+    }
+    const picture = Buffer.concat(chunks)
+    if (picture.length < 3 || picture.readUIntBE(0, 3) !== 0xffd8ff) { sendJson(res, 400, { ok: false, error: 'not a jpeg' }); return }
+    const root = await annotationShotRoot(sessionId, false)
+    if (!root) { sendJson(res, 404, { ok: false, error: 'workspace not resolved' }); return }
+    try {
+      const dir = await scopedShotFolder(root, true)
+      // Two pictures can come in the same millisecond; neither may write over the other.
+      for (let at = Date.now(); ; at += 1) {
+        const name = new Date(at).toISOString().replace(/[:.]/g, '-') + '.jpg'
+        try { await writeFile(join(dir, name), picture, { flag: 'wx' }) } catch (error) { if (error.code === 'EEXIST') continue; throw error }
+        sendJson(res, 200, { ok: true, path: shotFolder + '/' + name })
+        return
+      }
+    } catch (error) {
+      sendJson(res, 500, { ok: false, error: error && error.message ? String(error.message) : 'the picture was not saved' })
+    }
+  }
+
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/artifact-panes/shot',
     handler: async (req, res) => {
-      if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
       const query = new URL(req.url || '/', 'http://127.0.0.1').searchParams
+      if (req.method === 'POST') { await keepPicture(req, res, query.get('sessionId')); return }
+      if (req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
       const prefix = shotFolder + '/'
       const requested = query.get('path') || ''
       const basename = requested.startsWith(prefix) ? requested.slice(prefix.length) : ''
@@ -860,7 +892,7 @@ export function apply(ctx) {
         const file = await realpath(join(dir, basename))
         if (!within(dir, file) || !(await stat(file)).isFile()) throw new Error('invalid screenshot file')
         const buffer = await readFile(file)
-        res.writeHead(200, { 'Content-Type': diagnostic ? 'application/json' : 'image/png', 'Cache-Control': 'no-store', 'Content-Length': buffer.length })
+        res.writeHead(200, { 'Content-Type': diagnostic ? 'application/json' : match[2] === 'jpg' ? 'image/jpeg' : 'image/png', 'Cache-Control': 'no-store', 'Content-Length': buffer.length })
         res.end(buffer)
       } catch (error) {
         sendJson(res, 404, { ok: false, error: 'not found' })

@@ -188,7 +188,7 @@ export function apply(ctx, config = {}) {
     }), 'dsh-browser-bridge: status route');
     // Comments the user made on pages. GET hands out what waits, POST {done: [ids]} says what
     // has reached a message box; only then the extension lets go of it.
-    const desk = createCommentDesk(broker);
+    const desk = createCommentDesk(broker, { policy: policyOf(config) });
     webCtx.effect(() => webCtx.get('webServer').register({
       kind: 'exact', path: COMMENTS_PATH,
       handler: async (req, res) => {

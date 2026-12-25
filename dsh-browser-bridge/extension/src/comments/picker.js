@@ -12,8 +12,8 @@
 
   const RU = /^ru\b/i.test(navigator.language);
   const T = RU
-    ? { hint: 'Нажмите на место, к которому есть замечание', done: 'Готово', what: 'Что здесь не так или что нужно сделать?', add: 'Добавить', cancel: 'Отмена', added: (n) => `Добавлено: ${n}. Замечания ждут у поля ввода в DSH`, elsewhere: (n) => `Добавлено: ${n}. DSH сейчас работает с другим профилем Chrome; замечания останутся здесь, пока тот открыт`, failed: 'Не сохранилось. Скопируйте текст, обновите страницу и попробуйте ещё раз' }
-    : { hint: 'Click the place you want to comment on', done: 'Done', what: 'What is wrong here, or what should be done?', add: 'Add', cancel: 'Cancel', added: (n) => `Added: ${n}. They wait at the message box in DSH`, elsewhere: (n) => `Added: ${n}. DSH works with another Chrome profile now; they stay here until that one is closed`, failed: 'It was not saved. Copy your words, reload the page and try again' };
+    ? { hint: 'Нажмите на место, о котором хотите написать', done: 'Готово', what: 'Что здесь не так или что нужно сделать?', add: 'Добавить', cancel: 'Отмена', drop: 'Убрать снимок', added: (n) => `Добавлено: ${n}. Ждут у поля ввода в DSH`, elsewhere: (n) => `Добавлено: ${n}. DSH сейчас работает с другим профилем Chrome; они останутся здесь, пока тот открыт`, failed: 'Не сохранилось. Скопируйте текст, обновите страницу и попробуйте ещё раз' }
+    : { hint: 'Click the place you want to comment on', done: 'Done', what: 'What is wrong here, or what should be done?', add: 'Add', cancel: 'Cancel', drop: 'Remove the picture', added: (n) => `Added: ${n}. They wait at the message box in DSH`, elsewhere: (n) => `Added: ${n}. DSH works with another Chrome profile now; they stay here until that one is closed`, failed: 'It was not saved. Copy your words, reload the page and try again' };
 
   const host = document.createElement('div');
   host.id = `dsh-${Math.random().toString(36).slice(2)}`; // the extension finds the box by it
@@ -31,20 +31,23 @@
     #card{display:none;width:320px;margin:0;padding:10px}
     #card::backdrop{background:none}
     textarea{display:block;width:100%;height:76px;resize:vertical;border:1px solid #c3c9d8;border-radius:6px;padding:7px 8px;background:#fff;color:inherit;outline-color:#4d6bfe}
+    #shot{display:none;position:relative;width:fit-content;margin-top:8px}
+    #shot canvas{display:block;max-width:100%;max-height:130px;border:1px solid #d5d9e4;border-radius:6px}
+    #drop{position:absolute;top:5px;right:5px;padding:0;width:22px;height:22px;line-height:20px;font-size:12px}
     #row{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
     button{border:1px solid #c3c9d8;border-radius:6px;background:#fff;color:inherit;padding:5px 12px;cursor:pointer}
     button.main{background:#4d6bfe;border-color:#4d6bfe;color:#fff}
     @media(prefers-color-scheme:dark){#bar,#card,textarea,button{background:#23262f;color:#eceef4;border-color:#454b5c}button.main{background:#4d6bfe;border-color:#4d6bfe}}
   </style><div id=plates></div><div id=box></div><div id=tag></div>
   <div id=bar role=status><span id=say></span><button id=done></button></div>
-  <dialog id=card><textarea id=note maxlength=4000></textarea><div id=row><button id=cancel></button><button id=add class=main></button></div></dialog>`;
+  <dialog id=card><textarea id=note maxlength=4000></textarea><div id=shot><canvas id=picture></canvas><button id=drop>✕</button></div><div id=row><button id=cancel></button><button id=add class=main></button></div></dialog>`;
   const $ = (id) => root.getElementById(id);
   const note = $('note'); const card = $('card');
-  $('say').textContent = T.hint; $('done').textContent = T.done; note.placeholder = T.what; note.setAttribute('aria-label', T.what); $('add').textContent = T.add; $('cancel').textContent = T.cancel;
+  $('say').textContent = T.hint; $('done').textContent = T.done; note.placeholder = T.what; note.setAttribute('aria-label', T.what); $('add').textContent = T.add; $('cancel').textContent = T.cancel; $('drop').title = T.drop; $('drop').setAttribute('aria-label', T.drop);
 
   // --- the state: choosing a place, writing about it, sending ---
 
-  let chosen = null;   // { element, place, before } while the user writes; before had the focus
+  let chosen = null;   // { element, place, before, picture } while the user writes; before had the focus
   let words = '';      // what the user wrote
   let sending = false; // a comment is on its way once
   let count = 0;
@@ -188,13 +191,45 @@
     outline(element); cover();
     const r = element.getBoundingClientRect();
     card.style.display = 'block'; words = note.value = '';
+    beside(r);
+    write();
+    photograph(chosen, r);
+  }
+  function beside(r) {
     const height = card.offsetHeight; const below = r.bottom + 10;
     Object.assign(card.style, { left: `${Math.max(8, Math.min(r.left, innerWidth - 330))}px`, top: `${below + height < innerHeight ? below : Math.max(8, Math.min(r.top - height - 10, innerHeight - height - 8))}px` });
-    write();
   }
+
+  // The picture shows the page as the user saw it, with the outline and without our box. The
+  // box is only made transparent, so the first letters already go into the note. What stands
+  // in fields and frames is painted over, unless the user pointed at that very one.
+  const PICTURE_MS = 1500;
+  const clearly = (seen) => { for (const id of ['bar', 'card', 'tag']) $(id).style.filter = seen ? '' : 'opacity(0)'; $('box').style.background = seen ? '' : 'none'; };
+  const holds = (e) => e.matches(FRAMES.join()) || (e.matches('input') ? !/^(button|submit|reset|checkbox|radio|range|color|image|file|hidden)$/.test(e.type) && e.value : isField(e) && (e.value || e.innerText || '').trim());
+  async function photograph(mine, r) {
+    const blank = everywhere(FIELD, ...FRAMES).filter((e) => e !== mine.element && holds(e)).map((e) => e.getBoundingClientRect()).filter((one) => one.width && one.height).map(({ x, y, width, height }) => ({ x, y, width, height }));
+    clearly(false);
+    await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 200); });
+    let picture = null;
+    try { picture = await Promise.race([chrome.runtime.sendMessage({ picture: { rect: mine.place.rect, blank, view: { width: innerWidth, height: innerHeight } } }), new Promise((done) => { setTimeout(done, PICTURE_MS); })]); } catch { /* the words count */ }
+    clearly(true);
+    if (chosen !== mine || !picture) return;
+    // Drawn, not loaded: many sites allow no pictures but their own.
+    const bytes = Uint8Array.from(atob(picture.slice(picture.indexOf(',') + 1)), (letter) => letter.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes]));
+    if (chosen !== mine) return;
+    mine.picture = picture;
+    const canvas = $('picture');
+    canvas.width = image.width; canvas.height = image.height;
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    $('shot').style.display = 'block';
+    beside(r);
+  }
+  function drop() { chosen.picture = null; $('shot').style.display = 'none'; write(); }
   function dismiss() {
     const { before } = chosen;
-    chosen = null; words = ''; tell();
+    chosen = null; words = ''; tell(); clearly(true);
+    $('shot').style.display = 'none';
     // The page never learned that the focus had gone (see `went` below), so it goes back.
     card.close(); before?.focus({ preventScroll: true }); note.blur();
     card.style.display = 'none'; outline(null); cover();
@@ -204,7 +239,7 @@
     if (!words.trim()) { write(); return; }
     note.readOnly = sending = true;
     let saved = null;
-    try { saved = await chrome.runtime.sendMessage({ comment: { note: words.trim(), ...chosen.place } }); } catch { /* the extension was reloaded under the page */ }
+    try { saved = await chrome.runtime.sendMessage({ comment: { note: words.trim(), ...chosen.place, picture: chosen.picture } }); } catch { /* the extension was reloaded under the page */ }
     note.readOnly = sending = false;
     if (!saved?.ok) { $('say').textContent = T.failed; return; }
     count += 1;
@@ -248,7 +283,7 @@
   // does a listener here; this finds the part of the box that is meant. A click made with a
   // key has no place, it belongs to the part with the focus.
   const partOf = (event) => ('clientX' in event && !(event.type === 'click' && !event.detail) ? root.elementFromPoint(event.clientX, event.clientY) : root.activeElement);
-  const actions = { done: end, cancel: dismiss, add };
+  const actions = { done: end, cancel: dismiss, add, drop };
   let pressed = null;
   let typing = null;
   let forged = false;

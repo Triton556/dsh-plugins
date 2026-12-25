@@ -3,12 +3,15 @@
 //
 // No debugger and no agent takes part, so Chrome shows no bar, and the picker works on
 // every ordinary page. The user points at one thing and says something about it; that is
-// their own act, so it also works on sites that are closed to agents. Nothing but that one
-// thing leaves the page, and never the value of a field.
+// their own act, so it also works on sites that are closed to agents. Their words about that one
+// thing leave the page, and a picture of it, but never the value of a field; of a closed site
+// DSH gets no picture.
 
 import { send } from '../debugger.js';
 import { BridgeError } from '../errors.js';
+import { frameProblem } from '../policy.js';
 import { quietly, sleep } from '../util.js';
+import { pictureOf } from './picture.js';
 
 // A picker answers at once, but not on a busy computer or in a page that hangs.
 const LEAVE_MS = 3000;
@@ -18,11 +21,22 @@ const HIDE_MS = 3000;
 const read = async () => (await chrome.storage.local.get('comments')).comments || [];
 // One after the other: two quick comments must not write over each other.
 let last = Promise.resolve();
-const change = (fn) => {
-  const next = last.then(async () => { const comments = fn(await read()); await chrome.storage.local.set({ comments }); return comments; });
+const change = (fn, more = {}) => {
+  const next = last.then(async () => { const comments = fn(await read()); await chrome.storage.local.set({ comments, ...more }); return comments; });
   last = next.catch(() => {}); // one that could not be written does not hold up the others
   return next;
 };
+
+// The pictures lie beside the list: it is read every few seconds, they only once.
+const pictureKey = (id) => `picture:${id}`;
+const isPicture = (value) => typeof value === 'string' && value.startsWith('data:image/jpeg;base64,');
+async function withPictures(comments, policy) {
+  const kept = comments.some((one) => one.pictured) ? await chrome.storage.local.get(comments.map((one) => pictureKey(one.id))) : {};
+  return comments.map(({ pictured, frames, ...comment }) => {
+    const picture = kept[pictureKey(comment.id)];
+    return picture && ![comment.url, ...(frames || [])].some((url) => frameProblem(url, policy)) ? { ...comment, picture } : comment;
+  });
+}
 
 const clip = (value, size) => String(value ?? '').slice(0, size);
 
@@ -90,25 +104,39 @@ export function listenForComments() {
     }
   });
   chrome.runtime.onMessage.addListener((message, sender, answer) => {
-    if (sender.id !== chrome.runtime.id || !sender.tab || !message || !message.comment) return undefined;
-    const { note, target = {}, tag, idAttr, classes, selector, text, rect } = message.comment;
-    const comment = {
-      id: crypto.randomUUID(), at: Date.now(), tabId: sender.tab.id, url: clip(sender.tab.url, 500), title: clip(sender.tab.title, 200),
-      note: clip(note, 4000), target: { role: clip(target.role, 40), name: clip(target.name, 200), ...(target.row ? { row: clip(target.row, 200) } : {}) },
-      tag: clip(tag, 40), idAttr: clip(idAttr, 80), classes: clip(classes, 160), selector: clip(selector, 400), text: clip(text, 300),
-      rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null,
-    };
-    change((list) => [...list, comment]).then(() => answer({ ok: true, elsewhere }), () => answer({ ok: false }));
+    if (sender.id !== chrome.runtime.id || !sender.tab || !message) return undefined;
+    if (message.picture) { pictureOf(sender.tab.id, message.picture).then(answer, () => answer(null)); return true; }
+    if (!message.comment) return undefined;
+    keep(message.comment, sender.tab).then(() => answer({ ok: true, elsewhere }), () => answer({ ok: false }));
     return true; // the answer comes later
   });
+}
+
+async function keep({ note, target = {}, tag, idAttr, classes, selector, text, rect, picture }, tab) {
+  const comment = {
+    id: crypto.randomUUID(), at: Date.now(), tabId: tab.id, url: clip(tab.url, 500), title: clip(tab.title, 200),
+    note: clip(note, 4000), target: { role: clip(target.role, 40), name: clip(target.name, 200), ...(target.row ? { row: clip(target.row, 200) } : {}) },
+    tag: clip(tag, 40), idAttr: clip(idAttr, 80), classes: clip(classes, 160), selector: clip(selector, 400), text: clip(text, 300),
+    rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : null,
+  };
+  if (isPicture(picture)) {
+    // A frame that was chosen shows a site of its own, which may be closed to agents.
+    const frames = /^(iframe|frame|object|embed)$/.test(tag) ? (await chrome.webNavigation.getAllFrames({ tabId: tab.id })).map((frame) => frame.url) : [];
+    // The disk may be too full for a picture and still take the words.
+    try { return await change((list) => [...list, { ...comment, pictured: true, frames }], { [pictureKey(comment.id)]: picture }); } catch { /* without it */ }
+  }
+  return change((list) => [...list, comment]);
 }
 
 export const waitingComments = async () => (await read()).length;
 
 // Gives what waits. A comment goes only when DSH says that it has it.
 export const commentCommands = {
-  async comments({ args = {} }) {
+  async comments({ args = {}, policy }) {
     const done = new Set(args.done || []);
-    return { comments: done.size ? await change((list) => list.filter((one) => !done.has(one.id))) : await read() };
+    if (!done.size) return { comments: await withPictures(await read(), policy) };
+    await change((list) => list.filter((one) => !done.has(one.id)));
+    await chrome.storage.local.remove([...done].map(pictureKey));
+    return { comments: [] };
   },
 };

@@ -419,6 +419,29 @@ function response() {
   await rm(process.env.DSH_HOME, { recursive: true, force: true });
 }
 
+// A picture that another plugin brings: into the folder of its chat, and readable from there.
+{
+  const send = async (query, body, type = 'image/jpeg') => {
+    const { out, res } = response();
+    await routes.get('/artifact-panes/shot').handler({ method: 'POST', url: '/artifact-panes/shot' + query, headers: { 'content-type': type }, [Symbol.asyncIterator]: async function* () { yield body; } }, res);
+    return { code: out.code, ...safeParse(String(out.body)) };
+  };
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const [one, two] = await Promise.all([send('?sessionId=sess-1', jpeg), send('?sessionId=sess-1', jpeg)]);
+  assert.equal(one.code, 200);
+  assert.match(one.path, /^[.]dsh\/artifact-panes\/shots\/[\dTZ-]+[.]jpg$/);
+  assert.notEqual(one.path, two.path, 'two in the same millisecond');
+  assert.deepEqual(await readFile(path.join(root, one.path)), jpeg);
+  const { out, res } = response();
+  await routes.get('/artifact-panes/shot').handler({ method: 'GET', url: '/artifact-panes/shot?sessionId=sess-1&path=' + encodeURIComponent(one.path) }, res);
+  assert.deepEqual([out.code, out.headers['Content-Type']], [200, 'image/jpeg']);
+  assert.equal((await send('', jpeg)).code, 400, 'whose picture?');
+  assert.equal((await send('?sessionId=nobody', jpeg)).code, 404);
+  assert.equal((await send('?sessionId=sess-1', Buffer.from('<svg onload=1>'))).code, 400);
+  assert.equal((await send('?sessionId=sess-1', jpeg, 'text/plain')).code, 415, 'a foreign page could send this type');
+  assert.equal((await send('?sessionId=sess-1', Buffer.concat([jpeg, Buffer.alloc(4 * 1024 * 1024)]))).code, 413);
+}
+
 function safeParse(text) {
   try { return JSON.parse(text); } catch (e) { return undefined; }
 }
