@@ -92,3 +92,12 @@ test('nothing personal in the files', () => {
   }
   assert.deepEqual(found, []);
 });
+
+// DSH leaves out a plugin whose range does not fit, and an update of DSH comes by itself. When 0.4 came,
+// "<0.4.0" would have switched off all three, though only one small part had to change.
+test('no plugin shuts itself out of a newer DSH', () => {
+  for (const manifest of ['artifact-panes/package.json', 'dsh-browser-bridge/plugin/package.json', 'dsh-computer-use/package.json']) {
+    const { engines, peerDependencies } = JSON.parse(read(manifest));
+    for (const range of [engines?.dsh, ...Object.entries(peerDependencies).filter(([name]) => name.startsWith('@deepseek-ai/dsh')).map(([, range]) => range)].filter(Boolean)) assert.match(range, /^>=[\w.-]+$/, manifest);
+  }
+});

@@ -13,11 +13,18 @@ page.js ── reads the file, follows its changes ── seat.js ── a frame
 | `keeper.js` | a script tag before everything of the page | through a port of its own: loads, presses, problems, links; answers to save and restore |
 | `fields.js` | the page, with keeper.js | what the user put in, and the same fields in the next version |
 | `press.js` | the presses that keeper.js reports | may this open something, may this be an answer |
+| `files.js` | the remote function of DSH, the folder of a chat | the bytes of a file, the address of its tab, its short name |
 | `outbox.js` | the draft of DSH, what waits, the press of the user | the block in the message; which items went out |
 
 These files are the source. `node tools/build.mjs` writes them into `client.js`.
 
 What must stay true:
+
+- **Only `files.js` knows how DSH names files.** Up to 0.3 a path may be relative to the folder of the
+  chat; since 0.4 it is whole and stands in an object. It tries the new rule once and keeps what the
+  first answer tells. Outside of it a page of the chat is always `artifacts/…`: the list, the answers
+  and the agent compare these names. A tab has the address DSH itself would give it, or the same page
+  stands there twice.
 
 - **The policy and all our scripts are the very first thing in the page** (`withCsp`), before its own
   doctype and comments. Every search for "the right place" was wrong once: `<header>` was taken for

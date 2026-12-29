@@ -1,6 +1,6 @@
 {
   "name": "dsh-browser-bridge",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Browser tools for DSH agents: work in tabs of the running Chrome through an extension and a native host, without a debugging port.",
   "type": "module",
   "main": "index.js",
@@ -53,6 +53,6 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.4.0"
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1"
   }
 }

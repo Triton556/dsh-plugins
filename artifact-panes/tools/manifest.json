@@ -28,8 +28,8 @@
     },
     {
       "name": "client.js",
-      "bytes": 21006,
-      "sha256": "ba86b8edd620106b3e71c37c54580551180acd7bcd5ec7597d43f24b00ac96ec"
+      "bytes": 21145,
+      "sha256": "c73e836617c45eb1edfef7d147a90800bf873069e47d452e82eb107e687703c3"
     },
     {
       "name": "capture.js",
@@ -38,8 +38,8 @@
     },
     {
       "name": "coordinator.js",
-      "bytes": 2349,
-      "sha256": "d619236671e6d9603c00041005b50ef99f9c9f9be6d48325da221c297424132f"
+      "bytes": 2362,
+      "sha256": "6b845f328048bafe371c9b26d46fad1c128d2f0538e984e868b7b8179c2cb7f5"
     },
     {
       "name": "iframe-dispatcher.js",
@@ -48,13 +48,13 @@
     },
     {
       "name": "client-bundle.js",
-      "bytes": 37864,
-      "sha256": "ce587edb69b89311a0f80f719ad6a9584457045410f2d5d9d52e6a24ca5d6fd0"
+      "bytes": 38016,
+      "sha256": "dd7328143bc7cb9cb343d2667021fad205aa0243ffda5ee3ec1b174b5d0c0312"
     },
     {
       "name": "integration-fragments.txt",
-      "bytes": 65207,
-      "sha256": "f08b68b75b68a97432bdfe1a03963101973be557e23925dd08c4acc5c67492b3"
+      "bytes": 65359,
+      "sha256": "3a7cf43f5641a7860f9116041e304bf1cb2a9b2e95f74569a81ed118c3a7a815"
     },
     {
       "name": "tool-schemas.json",

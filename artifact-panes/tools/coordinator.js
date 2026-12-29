@@ -4,7 +4,7 @@ import { artifactPath, fail } from './contracts.js';
 
 // One poller for the mounted caller session. Retained frames reconnect when a
 // session returns, without loading any chat or activating an OS window.
-export function createRuntimeCoordinator({ win = window, ctx, providers = {}, captureProvider = null, allowedBrowserOrigins = [], onStatus }) {
+export function createRuntimeCoordinator({ win = window, ctx, files, providers = {}, captureProvider = null, allowedBrowserOrigins = [], onStatus }) {
   const descriptors = new Map(); let current, runtime;
   const attach = descriptor => runtime?.frames.attach(descriptor);
   const sync = () => {
@@ -12,7 +12,7 @@ export function createRuntimeCoordinator({ win = window, ctx, providers = {}, ca
     if (id === current) return;
     runtime?.stop(); runtime = null; current = id;
     if (typeof id !== 'string' || !id) return;
-    runtime = createClientRuntime({win,ctx,sessionId:id,captureFactory:createCaptureAdapter,captureProvider,allowedBrowserOrigins,onStatus,providers:{...providers,reload:async (entry,operation)=>{
+    runtime = createClientRuntime({win,ctx,files,sessionId:id,captureFactory:createCaptureAdapter,captureProvider,allowedBrowserOrigins,onStatus,providers:{...providers,reload:async (entry,operation)=>{
       const descriptor = descriptors.get(entry.tabId);
       if (!descriptor || descriptor.sessionId !== id || typeof descriptor.reload !== 'function') fail('UNSUPPORTED_ACTION','Fresh-file reload callback is not integrated');
       await descriptor.reload(operation);

@@ -3,6 +3,20 @@
 For people who use the plugins. Every plugin has a version of its own; DSH shows it on the page of
 the plugin. Why a line of code is as it is stands in the commits.
 
+## 29 December 2026, for DSH 0.4
+
+**Artifact Panes 2.1.0**
+
+- DSH 0.4 names files of a chat by their whole path. Because of that the agent could no longer open or
+  read pages in the panel, and an HTML file opened from DSH itself stayed empty. Both work again, in
+  DSH 0.3 as well.
+- A page has one tab, whether you open it from the list of artifacts or DSH opens it.
+
+**DSH Browser Bridge 2.3.1**, **DSH Computer Use 0.2.1**
+
+- Nothing new to use. All three plugins said that they are only for DSH below 0.4.0, so the final 0.4.0
+  would have left them out.
+
 ## 25 December 2026, third release
 
 **DSH Browser Bridge 2.3.0**, after a day of work on a Mac

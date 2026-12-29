@@ -188,7 +188,7 @@ const TAB_APPEARS_MS = 3000;
 const ANSWER_MARGIN_MS = 1000;
 // A page that hangs does not tell its errors; the opening itself is still worth an answer.
 const PROBLEMS_MS = 1000;
-function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, providers = {}, focusSafe = () => false }) {
+function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, named = (id, path) => path, providers = {}, focusSafe = () => false }) {
   const assertSession = id => { if (mountedSession() !== id) fail('SESSION_NOT_VISIBLE','Caller session is not mounted; no chat switch was made'); };
   const artifactTabs = async sessionId => {
     const rows=await readTabs(sessionId),known=[...frames.frames.values()].filter(e=>e.sessionId===sessionId),ids=new Set([...rows.filter(t=>t.safeKind==='artifact').map(t=>t.id),...known.map(e=>e.tabId)]);
@@ -238,7 +238,7 @@ function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, provide
         if (a.reload && !providers.reload) fail('UNSUPPORTED_ACTION','Native reload hook is not integrated');
         const before = (await readTabs(sessionId)).filter(t => t.safeKind === 'artifact');
         const previousIds = new Set(before.map(t=>t.id));
-        const address = 'dsh-resource://file/session/' + encodeURIComponent(sessionId) + '/' + a.path.split('/').map(encodeURIComponent).join('/');
+        const address = 'dsh-resource://file/session/' + encodeURIComponent(sessionId) + '/' + named(sessionId, a.path).split('/').map(s => encodeURIComponent(s).replace(/%3A/gi,':')).join('/');
         const current = sidebar.active();
         if (a.placement === 'current' && current && !before.some(t => t.id === current.id)) fail('TARGET_OUT_OF_SCOPE','Current tab is not an artifact');
         issued = true;
@@ -357,22 +357,22 @@ function startClient({ sessionId, readBootstrap, adapter, fetch, endpoint = '/ar
   return { stop() { stopped = true; detach(); abort.abort(); } };
 }
 
-async function readWorkspaceBootstrap(ctx, sessionId, signal) {
+async function readWorkspaceBootstrap(read, sessionId, signal) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(sessionId));
   const key = [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,24);
-  const value = await ctx.remote.workspaceFiles.readBytes(sessionId,'.dsh/artifact-panes/tools-v1/'+key+'.json',{},signal);
+  const value = await read({sessionId,path:'.dsh/artifact-panes/tools-v1/'+key+'.json'},signal);
   if (!value || value.ok === false || !value.value?.data || value.value.data.length > 4096) fail('BRIDGE_UNAVAILABLE','Private bootstrap is not available yet; run artifact_list first');
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(value.value.data));
 }
 
-function nativeTabMetadata(sidebar, sessionId) {
+function nativeTabMetadata(sidebar, sessionId, short = (id, path) => path) {
   if (typeof sidebar.tabsIn !== 'function') fail('UNSUPPORTED_PANEL','Native tabsIn source contract changed');
   const active = sidebar.active()?.id;
   return sidebar.tabsIn(sessionId).map(t => {
     let artifact;
     try {
       const prefix = 'dsh-resource://file/session/' + encodeURIComponent(sessionId) + '/';
-      if (t.kind === 'artifact' && t.contentId.startsWith(prefix)) artifact = artifactPath(t.contentId.slice(prefix.length).split('/').map(decodeURIComponent).join('/'));
+      if (t.kind === 'artifact' && t.contentId.startsWith(prefix)) artifact = artifactPath(short(sessionId, t.contentId.slice(prefix.length).split('/').map(decodeURIComponent).join('/')));
     } catch {}
     return {id:t.id, safeKind:artifact?'artifact':['files','browser','terminal'].includes(t.kind)?t.kind:'other',active:t.id===active,...(artifact?{path:artifact}:{})};
   });
@@ -391,13 +391,13 @@ function createNativeBrowserProvider(sidebar, { allowedOrigins = [] } = {}) {
   };
 }
 
-function createClientRuntime({ win = window, ctx, sessionId, providers = {}, captureProvider = null, captureFactory, allowedBrowserOrigins = [], onStatus }) {
+function createClientRuntime({ win = window, ctx, files, sessionId, providers = {}, captureProvider = null, captureFactory, allowedBrowserOrigins = [], onStatus }) {
   const frames = new FrameRegistry(win), sidebar = ctx.sidebarRight;
   if (typeof captureFactory !== 'function') throw new Error('Supply packaged createCaptureAdapter');
-  const panel = createPanelAdapter({sidebar,frames,mountedSession:()=>sidebar.mounted.getSnapshot(),readTabs:id=>nativeTabMetadata(sidebar,id),providers:{browser:createNativeBrowserProvider(sidebar,{allowedOrigins:allowedBrowserOrigins}),...providers},focusSafe:()=>win.document.hasFocus()&&[...frames.frames.values()].some(e=>win.document.activeElement===e.iframe)});
+  const panel = createPanelAdapter({sidebar,frames,mountedSession:()=>sidebar.mounted.getSnapshot(),readTabs:id=>nativeTabMetadata(sidebar,id,files.short),named:files.named,providers:{browser:createNativeBrowserProvider(sidebar,{allowedOrigins:allowedBrowserOrigins}),...providers},focusSafe:()=>win.document.hasFocus()&&[...frames.frames.values()].some(e=>win.document.activeElement===e.iframe)});
   const capture = captureFactory({frames,provider:captureProvider});
   const adapter = {execute:(cmd,signal)=>{if(sidebar.mounted.getSnapshot()!==cmd.sessionId)fail('SESSION_NOT_VISIBLE','Caller session is not mounted');return cmd.name==='dsh_artifact_screenshot'?capture(cmd):panel.execute(cmd,signal);}};
-  const client = startClient({sessionId,readBootstrap:(id,signal)=>readWorkspaceBootstrap(ctx,id,signal),adapter,fetch:win.fetch.bind(win),crypto:win.crypto,onStatus});
+  const client = startClient({sessionId,readBootstrap:(id,signal)=>readWorkspaceBootstrap(files.read,id,signal),adapter,fetch:win.fetch.bind(win),crypto:win.crypto,onStatus});
   return {frames,stop(){client.stop();frames.dispose();}};
 }
 
@@ -423,7 +423,7 @@ function createCaptureAdapter({ frames, provider = null }) {
 
 // One poller for the mounted caller session. Retained frames reconnect when a
 // session returns, without loading any chat or activating an OS window.
-function createRuntimeCoordinator({ win = window, ctx, providers = {}, captureProvider = null, allowedBrowserOrigins = [], onStatus }) {
+function createRuntimeCoordinator({ win = window, ctx, files, providers = {}, captureProvider = null, allowedBrowserOrigins = [], onStatus }) {
   const descriptors = new Map(); let current, runtime;
   const attach = descriptor => runtime?.frames.attach(descriptor);
   const sync = () => {
@@ -431,7 +431,7 @@ function createRuntimeCoordinator({ win = window, ctx, providers = {}, capturePr
     if (id === current) return;
     runtime?.stop(); runtime = null; current = id;
     if (typeof id !== 'string' || !id) return;
-    runtime = createClientRuntime({win,ctx,sessionId:id,captureFactory:createCaptureAdapter,captureProvider,allowedBrowserOrigins,onStatus,providers:{...providers,reload:async (entry,operation)=>{
+    runtime = createClientRuntime({win,ctx,files,sessionId:id,captureFactory:createCaptureAdapter,captureProvider,allowedBrowserOrigins,onStatus,providers:{...providers,reload:async (entry,operation)=>{
       const descriptor = descriptors.get(entry.tabId);
       if (!descriptor || descriptor.sessionId !== id || typeof descriptor.reload !== 'function') fail('UNSUPPORTED_ACTION','Fresh-file reload callback is not integrated');
       await descriptor.reload(operation);
@@ -466,6 +466,62 @@ const ARTIFACT_KEEPER_TAG = "<script>(()=>{\"use strict\";// The fields of a pag
 const ARTIFACTS_ICON = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2236%22%20height%3D%2236%22%20viewBox%3D%220%200%2036%2036%22%20fill%3D%22none%22%3E%0A%20%20%3C!--%20The%20chat%2C%20and%20beside%20it%20a%20page%20made%20by%20the%20agent.%20--%3E%0A%20%20%3Cdefs%3E%0A%20%20%20%20%3ClinearGradient%20id%3D%22chat%22%20x1%3D%220%22%20y1%3D%226.5%22%20x2%3D%220%22%20y2%3D%2229.5%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%0A%20%20%20%20%20%20%3Cstop%20stop-color%3D%22%2345C3E6%22%2F%3E%0A%20%20%20%20%20%20%3Cstop%20offset%3D%221%22%20stop-color%3D%22%233A8FE8%22%2F%3E%0A%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%20%20%3ClinearGradient%20id%3D%22page%22%20x1%3D%220%22%20y1%3D%226.5%22%20x2%3D%220%22%20y2%3D%2229.5%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%0A%20%20%20%20%20%20%3Cstop%20stop-color%3D%22%235AA6FF%22%2F%3E%0A%20%20%20%20%20%20%3Cstop%20offset%3D%221%22%20stop-color%3D%22%233F58EA%22%2F%3E%0A%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%3C%2Fdefs%3E%0A%20%20%3Cpath%20d%3D%22M4%2011.1A4.6%204.6%200%200%201%208.6%206.5L10%206.5A1.4%201.4%200%200%201%2011.4%207.9L11.4%2028.1A1.4%201.4%200%200%201%2010%2029.5L8.6%2029.5A4.6%204.6%200%200%201%204%2024.9Z%22%20fill%3D%22url(%23chat)%22%2F%3E%0A%20%20%3Cpath%20d%3D%22M13.6%207.9A1.4%201.4%200%200%201%2015%206.5L27.4%206.5A4.6%204.6%200%200%201%2032%2011.1L32%2024.9A4.6%204.6%200%200%201%2027.4%2029.5L15%2029.5A1.4%201.4%200%200%201%2013.6%2028.1Z%22%20fill%3D%22url(%23page)%22%2F%3E%0A%20%20%3Cpath%20d%3D%22M17.8%2011.7h10%22%20stroke%3D%22%23fff%22%20stroke-linecap%3D%22round%22%20stroke-width%3D%222.1%22%2F%3E%0A%20%20%3Crect%20x%3D%2216.8%22%20y%3D%2215.2%22%20width%3D%225.4%22%20height%3D%225.4%22%20rx%3D%221.3%22%20fill%3D%22%23fff%22%2F%3E%0A%20%20%3Cpath%20d%3D%22M25.2%2016.4h2.6M25.2%2019.5h2.6M17.8%2024.4h10%22%20stroke%3D%22%23fff%22%20stroke-linecap%3D%22round%22%20stroke-width%3D%221.9%22%2F%3E%0A%3C%2Fsvg%3E";
 window.DSHArtifactParts=(()=>{
 "use strict";
+// How DSH names and reads the files of a chat. Its rule changed: up to 0.3 a path could be relative to
+// the folder of the chat, since 0.4 it is the whole path, in an object. Nobody else in the panel has
+// to know which DSH this is.
+
+const isAbsolute = (path) => /^(?:[A-Za-z]:)?[\\/]/.test(path);
+const slashes = (path) => String(path).replace(/\\/g, '/');
+
+// The path below a folder, or null. Windows does not tell capitals from small letters.
+function pathBelow(root, path) {
+  if (!root) return null;
+  const folder = slashes(root).replace(/\/+$/, '') + '/';
+  const head = slashes(path).slice(0, folder.length);
+  const same = /^[A-Za-z]:\//.test(folder) || folder.startsWith('//') ? head.toLowerCase() === folder.toLowerCase() : head === folder;
+  return same ? slashes(path).slice(folder.length) : null;
+}
+
+// `readBytes`: the remote function of DSH. `rootOf(sessionId, signal)`: the folder of a chat, or ''.
+function createSessionFiles({ readBytes, rootOf }) {
+  const roots = new Map();
+  let whole = null; // true: DSH wants whole paths. null: not known before the first answer.
+
+  async function root(sessionId, signal) {
+    if (!roots.get(sessionId)) roots.set(sessionId, await rootOf(sessionId, signal));
+    return roots.get(sessionId);
+  }
+  const join = (folder, path) => (isAbsolute(path) ? path : `${slashes(folder).replace(/\/+$/, '')}/${path.replace(/^(?:\.\/)+/, '')}`);
+  // DSH checks what it is called with before anything else, so this says only which rule it has.
+  const misread = (answer) => answer?.ok === false && answer.error?.code === 'gateway/input-invalid';
+
+  return {
+    // Whether a path has to be taken apart first: only the folder of the chat tells.
+    isAbsolute,
+    root,
+    async read({ sessionId, path }, signal) {
+      const older = () => readBytes(sessionId, path, {}, signal);
+      if (whole === false) return older();
+      const folder = isAbsolute(path) ? '' : await root(sessionId, signal);
+      if (!folder && !isAbsolute(path)) return whole ? { ok: false, error: { message: 'DSH does not tell the folder of this chat' } } : older();
+      const answer = await readBytes(sessionId, { path: join(folder, path) }, {}, signal);
+      if (whole || !misread(answer)) { whole = true; return answer; }
+      const old = await older();
+      if (!misread(old)) whole = false;
+      return old;
+    },
+    // As DSH itself names the file, so that a page has one tab, whoever opens it.
+    named(sessionId, path) {
+      const folder = roots.get(sessionId);
+      return whole && folder ? join(folder, slashes(path)) : path;
+    },
+    // As the agent and the list name it: below the folder of the chat, if it is there.
+    short(sessionId, path) {
+      return isAbsolute(path) ? pathBelow(roots.get(sessionId), path) ?? path : path;
+    },
+  };
+}
+
 // Takes what waits beside the message box along with the user's next message: annotations,
 // answers given on a page, errors of a page. It only adds a block to the draft; sending is
 // done by DSH, by the very press of the user.
@@ -956,11 +1012,12 @@ function createArtifactPage(React, { word, policy, toBlob, fingerprint, answers,
   };
 }
 
-return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,problemLine,cleanProblems,beside});
+return Object.freeze({createSessionFiles,createOutbox,createPress,createSeat,createArtifactPage,problemLine,cleanProblems,beside});
 })();
 // ---- End of parts ----
 
     let artifactToolsCoordinator = null;
+    let sessionFiles = null; // parts/files.js
 
 
     const NS = 'artifactPanes';
@@ -976,6 +1033,8 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
         if (!address.startsWith(PREFIX)) return undefined;
         const end = address.search(/[?#]/);
         const [scope, ...rest] = address.slice(PREFIX.length, end === -1 ? undefined : end).split('/');
+        // A file on another computer: DSH shows it itself. Read here it would be another file.
+        if (end !== -1 && /[?&]host=[^&#]/.test(address.slice(end))) return undefined;
         if (scope === 'session') {
           const [id, ...segments] = rest;
           if (id === undefined || id === '' || segments.length === 0) return undefined;
@@ -1024,10 +1083,11 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
 
     /** Build the session file address for an absolute or workspace-relative path. */
     function sessionFileAddress(sessionId, path) {
-      const segments = path.replace(/\\/g, '/').split('/')
+      const whole = sessionFiles.named(sessionId, path).replace(/\\/g, '/');
+      const segments = whole.split('/')
         .filter((s) => s !== '')
         .map((s) => encodeURIComponent(s).replace(/%3A/gi, ':'));
-      return PREFIX + 'session/' + encodeURIComponent(sessionId) + '/' + segments.join('/');
+      return PREFIX + 'session/' + encodeURIComponent(sessionId) + '/' + (/^\/+/.exec(whole)?.[0] || '') + segments.join('/');
     }
 
     /** Build the address of a file read by workspace root (no live session). */
@@ -2202,13 +2262,30 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
       }, [open]);
     }
 
+    // True once it is known where the chat lies, or that nobody knows.
+    function useSessionRoot(sessionId, path) {
+      const needed = Boolean(sessionId) && sessionFiles.isAbsolute(path);
+      const [known, setKnown] = React.useState('');
+      React.useEffect(() => {
+        if (!needed) return undefined;
+        const own = new AbortController();
+        const done = () => { if (!own.signal.aborted) setKnown(sessionId); };
+        sessionFiles.root(sessionId, own.signal).then(done, done);
+        return () => own.abort();
+      }, [needed, sessionId]);
+      return !needed || known === sessionId;
+    }
+
     function ArtifactBody(props) {
       const { useTabInfo, useResource, read, resources, openResource } = props;
       ensureStyles();
       const { tab } = useTabInfo();
       const parts = parseFileAddress(tab.contentId);
-      const { scope, sessionId = '', root = '', path = '' } = parts || {};
+      const { scope, sessionId = '', root = '', path: given = '' } = parts || {};
       if (sessionId) lastSessionId = sessionId;
+      // DSH names a file by its whole path. Lists, answers and the agent name it as the chat does.
+      const settled = useSessionRoot(sessionId, given);
+      const path = scope === 'session' ? sessionFiles.short(sessionId, given) : given;
       // Holds the stream of the file open; the page itself goes by the bytes.
       if (useResource) useResource(tab.contentId); else useFallbackResource(resources, tab.contentId);
 
@@ -2257,6 +2334,7 @@ return Object.freeze({createOutbox,createPress,createSeat,createArtifactPage,pro
       const onTell = React.useCallback((problems) => tellProblems(sessionId, path, title, problems), [sessionId, path, title]);
 
       if (!parts) return h('div', { style: S.message }, 'Unsupported address');
+      if (!settled) return h('div', { ref: paneRef, className: 'dap-pane', style: S.pane });
       const isClosed = scope === 'workspace';
       return h('div', { ref: paneRef, className: 'dap-pane', style: S.pane },
         h('div', { ref: barRef, style: { flexShrink: 0 } }, h(Header, {
@@ -5661,7 +5739,8 @@ return { installDivider };
           } catch (e) {}
           return () => {};
         }, 'artifact-panes: gui auth probe');
-        const read = (file, signal) => ctx.remote.workspaceFiles.readBytes(file.sessionId, file.path, {}, signal);
+        sessionFiles = window.DSHArtifactParts.createSessionFiles({ rootOf: hostSessionRoot, readBytes: (...given) => ctx.remote.workspaceFiles.readBytes(...given) });
+        const { read } = sessionFiles;
         const resources = ctx.resources;
         ctx.effect(() => {
           openAddress = ctx.sidebarRight && ctx.sidebarRight.openResource ? (address) => ctx.sidebarRight.openResource(address) : null;
@@ -5675,6 +5754,7 @@ return { installDivider };
           artifactToolsCoordinator = window.DSHArtifactToolsV1.createRuntimeCoordinator({
             win: window,
             ctx,
+            files: sessionFiles,
             captureProvider: null,
             allowedBrowserOrigins: [],
             providers: {},

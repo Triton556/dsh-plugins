@@ -64,7 +64,7 @@ const TAB_APPEARS_MS = 3000;
 const ANSWER_MARGIN_MS = 1000;
 // A page that hangs does not tell its errors; the opening itself is still worth an answer.
 const PROBLEMS_MS = 1000;
-export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, providers = {}, focusSafe = () => false }) {
+export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, named = (id, path) => path, providers = {}, focusSafe = () => false }) {
   const assertSession = id => { if (mountedSession() !== id) fail('SESSION_NOT_VISIBLE','Caller session is not mounted; no chat switch was made'); };
   const artifactTabs = async sessionId => {
     const rows=await readTabs(sessionId),known=[...frames.frames.values()].filter(e=>e.sessionId===sessionId),ids=new Set([...rows.filter(t=>t.safeKind==='artifact').map(t=>t.id),...known.map(e=>e.tabId)]);
@@ -114,7 +114,7 @@ export function createPanelAdapter({ sidebar, frames, mountedSession, readTabs, 
         if (a.reload && !providers.reload) fail('UNSUPPORTED_ACTION','Native reload hook is not integrated');
         const before = (await readTabs(sessionId)).filter(t => t.safeKind === 'artifact');
         const previousIds = new Set(before.map(t=>t.id));
-        const address = 'dsh-resource://file/session/' + encodeURIComponent(sessionId) + '/' + a.path.split('/').map(encodeURIComponent).join('/');
+        const address = 'dsh-resource://file/session/' + encodeURIComponent(sessionId) + '/' + named(sessionId, a.path).split('/').map(s => encodeURIComponent(s).replace(/%3A/gi,':')).join('/');
         const current = sidebar.active();
         if (a.placement === 'current' && current && !before.some(t => t.id === current.id)) fail('TARGET_OUT_OF_SCOPE','Current tab is not an artifact');
         issued = true;
@@ -233,22 +233,22 @@ export function startClient({ sessionId, readBootstrap, adapter, fetch, endpoint
   return { stop() { stopped = true; detach(); abort.abort(); } };
 }
 
-export async function readWorkspaceBootstrap(ctx, sessionId, signal) {
+export async function readWorkspaceBootstrap(read, sessionId, signal) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(sessionId));
   const key = [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,24);
-  const value = await ctx.remote.workspaceFiles.readBytes(sessionId,'.dsh/artifact-panes/tools-v1/'+key+'.json',{},signal);
+  const value = await read({sessionId,path:'.dsh/artifact-panes/tools-v1/'+key+'.json'},signal);
   if (!value || value.ok === false || !value.value?.data || value.value.data.length > 4096) fail('BRIDGE_UNAVAILABLE','Private bootstrap is not available yet; run artifact_list first');
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(value.value.data));
 }
 
-export function nativeTabMetadata(sidebar, sessionId) {
+export function nativeTabMetadata(sidebar, sessionId, short = (id, path) => path) {
   if (typeof sidebar.tabsIn !== 'function') fail('UNSUPPORTED_PANEL','Native tabsIn source contract changed');
   const active = sidebar.active()?.id;
   return sidebar.tabsIn(sessionId).map(t => {
     let artifact;
     try {
       const prefix = 'dsh-resource://file/session/' + encodeURIComponent(sessionId) + '/';
-      if (t.kind === 'artifact' && t.contentId.startsWith(prefix)) artifact = artifactPath(t.contentId.slice(prefix.length).split('/').map(decodeURIComponent).join('/'));
+      if (t.kind === 'artifact' && t.contentId.startsWith(prefix)) artifact = artifactPath(short(sessionId, t.contentId.slice(prefix.length).split('/').map(decodeURIComponent).join('/')));
     } catch {}
     return {id:t.id, safeKind:artifact?'artifact':['files','browser','terminal'].includes(t.kind)?t.kind:'other',active:t.id===active,...(artifact?{path:artifact}:{})};
   });
@@ -267,12 +267,12 @@ export function createNativeBrowserProvider(sidebar, { allowedOrigins = [] } = {
   };
 }
 
-export function createClientRuntime({ win = window, ctx, sessionId, providers = {}, captureProvider = null, captureFactory, allowedBrowserOrigins = [], onStatus }) {
+export function createClientRuntime({ win = window, ctx, files, sessionId, providers = {}, captureProvider = null, captureFactory, allowedBrowserOrigins = [], onStatus }) {
   const frames = new FrameRegistry(win), sidebar = ctx.sidebarRight;
   if (typeof captureFactory !== 'function') throw new Error('Supply packaged createCaptureAdapter');
-  const panel = createPanelAdapter({sidebar,frames,mountedSession:()=>sidebar.mounted.getSnapshot(),readTabs:id=>nativeTabMetadata(sidebar,id),providers:{browser:createNativeBrowserProvider(sidebar,{allowedOrigins:allowedBrowserOrigins}),...providers},focusSafe:()=>win.document.hasFocus()&&[...frames.frames.values()].some(e=>win.document.activeElement===e.iframe)});
+  const panel = createPanelAdapter({sidebar,frames,mountedSession:()=>sidebar.mounted.getSnapshot(),readTabs:id=>nativeTabMetadata(sidebar,id,files.short),named:files.named,providers:{browser:createNativeBrowserProvider(sidebar,{allowedOrigins:allowedBrowserOrigins}),...providers},focusSafe:()=>win.document.hasFocus()&&[...frames.frames.values()].some(e=>win.document.activeElement===e.iframe)});
   const capture = captureFactory({frames,provider:captureProvider});
   const adapter = {execute:(cmd,signal)=>{if(sidebar.mounted.getSnapshot()!==cmd.sessionId)fail('SESSION_NOT_VISIBLE','Caller session is not mounted');return cmd.name==='dsh_artifact_screenshot'?capture(cmd):panel.execute(cmd,signal);}};
-  const client = startClient({sessionId,readBootstrap:(id,signal)=>readWorkspaceBootstrap(ctx,id,signal),adapter,fetch:win.fetch.bind(win),crypto:win.crypto,onStatus});
+  const client = startClient({sessionId,readBootstrap:(id,signal)=>readWorkspaceBootstrap(files.read,id,signal),adapter,fetch:win.fetch.bind(win),crypto:win.crypto,onStatus});
   return {frames,stop(){client.stop();frames.dispose();}};
 }
