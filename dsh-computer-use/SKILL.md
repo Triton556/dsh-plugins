@@ -1,6 +1,6 @@
 ---
 name: computer-use-complements
-description: "Windows only: what the built-in cua_run_code does not do - pictures of covered windows, OCR, video and frame recording, clipboard, starting an app off-screen, moving and parking windows, waiting for a window, and real mouse and keyboard when background input has no effect."
+description: "Windows only: what the built-in cua_run_code does not do - pictures of covered windows, OCR, video and frame recording, clipboard, starting an app off-screen, moving and parking windows, and waiting for a window."
 ---
 
 # Complements to the built-in computer use
@@ -23,7 +23,7 @@ accessibility tree and acts in the background, with the user's consent per app. 
 | Move, park or resize a window | `computer_window` |
 | Wait for a window or a text in it | `computer_wait` |
 | List windows | `computer_windows` |
-| Reach an app that ignores background input (WPF, UWP, WinUI) | `computer_click`, `computer_type`, `computer_key`, `computer_scroll`, `computer_drag` |
+| Reach an app that ignores background input | `cua_run_code` with `useSystemInput: true` |
 
 Every answer has `ok` and `text`; pictures and clips also come as an image.
 
@@ -42,15 +42,15 @@ whether it was found or the time ran out.
 screens. It still draws, so `computer_shot` with `method: "print"` shows it. `computer_window` with
 `op: "unpark"` brings it back.
 
-## Real mouse and keyboard
+## Clicks and keys
 
-They take the focus or the whole screen from the user, so they come last.
+These tools send none. Everything goes through `cua_run_code`:
 
-- With `window` or `pid` the window comes to the front and coordinates count from its corner.
-- Without a target the input goes to the whole screen. Ask the user to leave the computer alone, then
-  pass `user_ready: true`.
-- Coordinates belong to one picture: pass its `frame_id`. `STALE_FRAME` means the window changed; take a
-  new picture.
-- "Input sent" says that Windows accepted it. Look at the window to learn what the app did.
-- The user stops everything with ESC; the next call then reports `STOPPED`. Ask how to go on.
-- For letters outside English use `computer_type` with `unicode: true`.
+- Start in the background: `invoke` and `setValue` on an element of the accessibility tree.
+- No effect? `useSystemInput: true` uses the real mouse or keyboard. DSH asks the user at the first
+  such call of a chat. After a yes it does not ask again: ask in the chat before you take over once more.
+- On Windows `typeText`, `paste` and `scroll` always use the real input, without that question.
+- A subagent never gets the real input, and the user can switch it off: then the option is missing.
+- Refused, or nobody answered: tell the user what is left to do and go on with the rest.
+- `PERMISSION_DENIED` means that the app runs with higher rights. Ask the user to do that step.
+- Never send clicks or keys from a shell script instead: nobody was asked, and nobody can stop it.

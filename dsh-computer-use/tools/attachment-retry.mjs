@@ -51,12 +51,7 @@ async function verify(label, dims, imageLimits, rejection, savedDims, expectImag
   assert(shot, 'computer_shot must register');
   const result = await shot.execute({ window: 'Fake fixture', path });
   assert.equal(result.ok, true);
-  // The fake engine emits no frame receipt, so a window shot appends the
-  // "No frame ID" notice after the path.
-  const lines = result.text.split('\n');
-  assert.equal(lines[0], path);
-  assert.match(lines[1] || '', /^No frame ID: /);
-  assert.equal(lines.length, 2);
+  assert.equal(result.text, path);
   assert.deepEqual(readFileSync(path), original, 'retry must not overwrite the original');
   if (expectImage) {
     assert(result.image, 'the valid image must be attached');

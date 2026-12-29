@@ -1,7 +1,7 @@
 {
   "name": "dsh-computer-use",
-  "version": "0.2.1",
-  "description": "Windows complements to the built-in computer use of DeepSeek Harness: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control, and real input as a fallback.",
+  "version": "0.3.0",
+  "description": "Windows complements to the built-in computer use of DeepSeek Harness: pictures of covered windows, OCR, recording, clipboard, off-screen launch and window control.",
   "license": "MIT",
   "type": "module",
   "keywords": ["deepseek-harness", "dsh", "cordis", "computer-use", "cua", "automation"],

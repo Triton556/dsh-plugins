@@ -3,6 +3,7 @@
 // happens when the service appears later (the real boot order).
 //
 // Usage: node tools/contract.mjs
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 
 // The plugin imports the host package lazily; map it to the stub for this run so
@@ -46,17 +47,14 @@ function makeContext() {
 console.log('contract');
 check('module exports apply', typeof apply === 'function');
 check('module exports inject list', Array.isArray(inject));
-// 14 tools: the duplicates of the built-in cua_run_code (uitree, ui_action, focus,
-// tabs, tab) were removed; computer_* only complements the built-in stack.
-check('tool catalogue has 14 tools', TOOLS.length === 14, `${TOOLS.length}`);
-for (const gone of ['computer_uitree', 'computer_ui_action', 'computer_focus', 'computer_tabs', 'computer_tab', 'computer_cdp']) {
-  check(`${gone} is not in the catalogue`, !TOOLS.some((t) => t.name === gone));
+// Input belongs to the built-in cua_run_code, which asks the user before it takes the real mouse or
+// keyboard. A second way to click would go around that question.
+check('tool catalogue has 9 tools', TOOLS.length === 9, `${TOOLS.length}`);
+for (const gone of ['click', 'drag', 'type', 'key', 'scroll', 'uitree', 'ui_action', 'focus', 'tabs', 'tab', 'cdp']) {
+  check(`computer_${gone} is not in the catalogue`, !TOOLS.some((t) => t.name === `computer_${gone}`));
 }
-for (const name of ['computer_click', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll']) {
-  const spec = TOOLS.find((t) => t.name === name);
-  check(`${name} is described as a fallback`, !!spec && /^Fallback only: use cua_run_code first/.test(spec.description));
-  check(`${name} keeps the user_ready gate`, !!spec && !!spec.parameters.user_ready);
-}
+const engineSource = readFileSync(new URL('./cua.ps1', import.meta.url), 'utf8');
+check('the engine has no way to send input', !/mouse_event|SendInput|SendKeys|SetCursorPos|keybd_event|SetForegroundWindow/.test(engineSource));
 
 const { ctx, registered, effects, injections } = makeContext();
 const applyDisposer = apply(ctx, {});

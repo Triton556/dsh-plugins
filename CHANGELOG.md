@@ -3,6 +3,19 @@
 For people who use the plugins. Every plugin has a version of its own; DSH shows it on the page of
 the plugin. Why a line of code is as it is stands in the commits.
 
+## 29 December 2026, second release
+
+**DSH Computer Use 0.3.0**
+
+- The plugin no longer clicks or types. The built-in computer use of DSH does that. Before an agent
+  takes your real mouse in a chat for the first time, DSH asks you. The second way to click that the
+  plugin had did not ask, and it often failed because its on-screen frame was slow to appear.
+- Gone with it: `computer_click`, `computer_drag`, `computer_type`, `computer_key`,
+  `computer_scroll`, and the frame with the cursor.
+- Still there: pictures of covered windows, reading text in pictures, recording, clipboard, starting
+  apps, moving windows and waiting for them.
+- Waiting for a text in a window now waits for the text. It used to stop as soon as the window was there.
+
 ## 29 December 2026, for DSH 0.4
 
 **Artifact Panes 2.1.0**

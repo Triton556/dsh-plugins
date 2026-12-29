@@ -143,13 +143,12 @@ Choose the tool by target:
    `computer_launch { park: true }`, `computer_shot { window, method: "print" }`,
    `computer_window`, `computer_wait`, `computer_windows`. Never raise a window
    just to look at it.
-4. Real mouse/keyboard (`computer_click` / `computer_type` / `computer_key` /
-   `computer_scroll` / `computer_drag`) -> fallback only: when `cua_run_code`
-   input had no effect (WPF/UWP/WinUI) or the user asked for whole-screen
-   control. Whole-screen input needs the user's go-ahead (`user_ready: true`).
+4. Real mouse/keyboard -> `cua_run_code` with `useSystemInput: true`, only when
+   background input had no effect. DSH asks the user at the first such
+   call of a chat; later ask in the chat yourself. Without an answer leave that
+   step to the user. Never send clicks or keys from a shell script.
 
-Full recipes: skill `computer-use`. Mouse and keyboard drive the real desktop -
-never fight the human for the cursor, and ask before acting on destructive UI.
+Full recipes: skill `computer-use-complements`. Ask before acting on destructive UI.
 
 ### Chrome: never restart the browser to control it (hard rule)
 

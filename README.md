@@ -9,7 +9,7 @@ Plugins for **DeepSeek Harness (DSH)**, a desktop app for agents. What is new:
 |---|---|
 | [`dsh-browser-bridge`](dsh-browser-bridge/) | Agents work in the Chrome you already have open, each in its own background tabs, with one tool: `browser_run` takes a short program. The nineteen separate tools of version 2.0 are [one switch away](#one-browser-tool-or-nineteen). You comment on places of a web page, and the comments come to the message box. No debugging port, no restart. Windows and macOS |
 | [`artifact-panes`](artifact-panes/) | HTML pages of the agent beside the chat. They keep your place and your words while the agent changes them, and hand your answers to the chat. Annotations on anything in the panel. Windows and macOS |
-| [`dsh-computer-use`](dsh-computer-use/) | Complements to the built-in computer use: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control, real input as a fallback. Windows only |
+| [`dsh-computer-use`](dsh-computer-use/) | Complements to the built-in computer use: pictures of covered windows, OCR, recording, clipboard, off-screen launch, window control. Windows only |
 
 The installer also offers the skin `dsh-claude-style`, which comes from npm, not from here.
 
@@ -44,7 +44,7 @@ and screenshots/clips also return an inline attachment so the image shows up in 
 chat.
 
 The built-in DSH computer use (`cua_run_code`) is the primary desktop stack for
-native apps; this package only complements it (14 tools).
+native apps; this package only complements it (9 tools).
 
 **Observation** — `computer_windows`, `computer_shot` (window-relative crops,
 occlusion-proof `PrintWindow` capture), `computer_ocr`, `computer_clipboard`,
@@ -54,29 +54,11 @@ that the chat can display).
 **Windows and apps** — `computer_window` (move/resize/min/max/topmost/untopmost/
 park), `computer_launch` (optional off-screen start).
 
-**Fallback input** — `computer_click`, `computer_drag`, `computer_type`
-(unicode-aware), `computer_key` (SendKeys syntax), `computer_scroll`: real
-mouse/keyboard, only when `cua_run_code` input has no effect (WPF/UWP/WinUI) or
-for whole-screen work. `computer_uitree`, `computer_ui_action`, `computer_focus`,
-`computer_tabs` and `computer_tab` were removed as duplicates of the built-in.
+**Clicks and keys** belong to `cua_run_code`, which asks the user once per chat before it
+takes the real mouse or keyboard. This package had tools of its own for that until 0.3.0.
 
 **Web pages** belong to [dsh-browser-bridge](dsh-browser-bridge/). Do not start a browser with a
 remote debugging port.
-
-## On-screen indicator and consent
-
-- Window-targeted pointer and keyboard input must still be in the foreground
-  at dispatch. A pointer point must also hit the selected window; otherwise
-  the tool reports the reason without sending input to a different window.
-- Whole-screen input requires the user's confirmation via `user_ready: true`.
-  The Windows indicator shows a desktop banner for the duration of the call.
-- Window-targeted input uses a narrow halo around the active target, not around
-  every monitor. Pointer tools mark the absolute dispatch point. Successful
-  scoped actions have a short completion linger; failures and passive
-  inspection do not leave the desktop banner up.
-- The indicator is click-through and does not activate itself. ESC cancellation
-  is handled by the Windows indicator daemon. Use semantic UIA actions where
-  possible for interaction that does not move the real cursor.
 
 Design notes worth knowing:
 
@@ -102,13 +84,11 @@ node dsh-browser-bridge/setup.mjs register --channel=dev   # once on a computer
 node dsh-browser-bridge/test/e2e.mjs            # the separate tools in a private Chrome
 node dsh-browser-bridge/test/program-e2e.mjs    # browser_run and the comments
 node dsh-computer-use/tools/contract.mjs
-node dsh-computer-use/tools/text-encoding.mjs
-pwsh -NoProfile -File dsh-computer-use/tools/input-contract.ps1
+node dsh-computer-use/tools/live.mjs           # every tool on a window of its own, Windows only
 ```
 
-For the isolated indicator contract and live Windows follow-up, see the
-[plugin QA runbook](docs/qa/plugin-reliability.md). The PowerShell input
-contract uses fake native symbols and sends no actual input.
+The first round of tests, with its Windows follow-up, is kept in
+[docs/qa](docs/qa/plugin-reliability.md).
 
 ## License
 

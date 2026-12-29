@@ -1,6 +1,8 @@
 # Exercise the production capture functions with fake Win32 and GDI. This
 # never reads the desktop; it also runs on Linux PowerShell 7.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 does not load it by itself, PowerShell 7 does.
+if (-not ('System.Drawing.Imaging.ImageFormat' -as [type])) { Add-Type -AssemblyName System.Drawing }
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'cua.ps1'), [ref]$null, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }

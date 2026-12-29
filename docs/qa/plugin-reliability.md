@@ -1,5 +1,8 @@
 # Plugin reliability QA
 
+**A record of November 2026.** What it says about clicks, keys, Escape and the
+indicator of Computer Use describes tools that version 0.3.0 removed, with their tests.
+
 **Scope:** Artifact Panes, Computer Use, and Browser Bridge, from main
 `af03c74dc60df3ab4c830c7522a7ab04493dddb2`. Isolated Linux profile only;
 no account login, model calls, changes to the owner's PC, registry, or Chrome
@@ -46,10 +49,7 @@ profile. This is not a Windows desktop acceptance result.
 ```sh
 node --test artifact-panes/test/*.test.mjs dsh-browser-bridge/test/*.test.mjs
 node dsh-computer-use/tools/contract.mjs
-node dsh-computer-use/tools/text-encoding.mjs
 test_tmp="$(mktemp -d)"
-TMPDIR="$test_tmp" DSH_CUA_TEST_TEMP="$test_tmp" node dsh-computer-use/tools/overlay-contract.mjs
-pwsh -NoProfile -File dsh-computer-use/tools/input-contract.ps1
 pwsh -NoProfile -File dsh-computer-use/tools/capture-contract.ps1
 TEMP="$test_tmp" TMPDIR="$test_tmp" DSH_CUA_TEST_TEMP="$test_tmp" pwsh -NoProfile -File dsh-computer-use/tools/video-contract.ps1
 DSH_REAL_TOOLS=/path/to/@deepseek-ai/dsh-tools/lib/index.js node dsh-computer-use/tools/real-schema.mjs

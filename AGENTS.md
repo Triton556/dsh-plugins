@@ -9,7 +9,7 @@ second, code third, and report every step.
 | Path | What it is |
 | --- | --- |
 | `artifact-panes/` | DSH sidebar plugin that renders workspace HTML artifacts. File rewrites are applied immediately; there is no "Apply" step. |
-| `dsh-computer-use/` | Complements to the built-in `cua_run_code` (the primary desktop stack): occlusion-proof screenshots, OCR, video/frame recording, clipboard, parked launch, window move/park, and real mouse/keyboard as a fallback. |
+| `dsh-computer-use/` | Complements to the built-in `cua_run_code` (the primary desktop stack): occlusion-proof screenshots, OCR, video/frame recording, clipboard, parked launch, window move/park. Sends no clicks or keys: input belongs to the built-in. |
 | `dsh-browser-bridge/` | Browser automation over an MV3 extension plus a native messaging host: accessibility snapshots and trusted input in an already running browser, with no debug port. |
 | `bootstrap/` | `dsh-plugins.mjs`: install, update, check and rollback on Windows and macOS; `INSTALL.md` for the installing agent; `skills/` installed with it; `personal-layer.ps1` and `personal-skills/` for the owner's own second PC |
 | `docs/`, `artifacts/`, `tools/` | Reference docs, sample artifacts, helper scripts. |
@@ -98,7 +98,7 @@ to judge.
 | Package | Build and verify |
 | --- | --- |
 | `artifact-panes` | Read `NOTES.md` first. `node --test test/*.test.mjs` and `node test/page-chrome.mjs`; after a change in `parts/`, `tools/` or `icon.svg` run `node tools/build.mjs` |
-| `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node --check index.js`. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
+| `dsh-computer-use` | PowerShell engine `tools/cua.ps1`; `node tools/contract.mjs`, then `node tools/live.mjs` on Windows. There is no CDP tool: browser automation lives in `dsh-browser-bridge`. |
 | `dsh-browser-bridge` | Read `DESIGN.md` first. `node --test test/unit.test.mjs`; then `node setup.mjs prepare --channel=dev`, `node test/e2e.mjs` and `node test/program-e2e.mjs` (private Chrome). `plugin/program/NOTES.md` before changing `browser_run`, `extension/src/abilities/NOTES.md` before adding an ability. `node setup.mjs check` looks at the installed bridge |
 | `bootstrap` | `node --test bootstrap/test/*.test.mjs`: installs and updates throwaway clones, and checks that documents match the code |
 
